@@ -104,7 +104,7 @@ resubmission with the same commit and recipe is harvested again. The previous ha
 on the cluster, so phases whose done-check already passes are skipped. To recompute them, change the
 recipe (a new `expsha`) or remove the old outputs first.
 
-The harvest is capped at `AE_HARVEST_MAX_KB` per experiment (default 2 MB). If a job wants to
+The harvest is capped at `AE_HARVEST_MAX_KB` per experiment (default 20 MB). If a job wants to
 return more, fix the job; raise the cap only as a deliberate decision. Checkpoints and datasets
 never come home.
 

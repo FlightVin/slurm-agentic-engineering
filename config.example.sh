@@ -72,7 +72,7 @@ AE_MAX_GPUS_PER_USER=24              # MaxTRESPU gres/gpu on preempt_qos
 AE_MAX_SUBMIT=100                    # MaxSubmitPU on preempt_qos (refused beyond it)
 
 # --- harvest --------------------------------------------------------------
-AE_HARVEST_MAX_KB=2048               # per-experiment cap on what comes back to the laptop.
+AE_HARVEST_MAX_KB=20480              # per-experiment cap on what comes back to the laptop.
                                      # If a job wants more, fix the job to emit a summary.
 
 # --- sharing a git remote or cluster account with another agent ----------

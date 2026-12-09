@@ -183,7 +183,7 @@ git-ignores the workspace, so a pull never touches your project state.
    exits, its phase must call `scontrol requeue`. `templates/exp.sh` shows how.
 4. **Monitor.** `ae status` asks Slurm. `ae-watch` (a plain script) wakes the agent only when a job
    fails or completes.
-5. **Harvest.** `ae harvest` copies `$AE_RESULTS` home (≤ 2 MB per experiment) and appends to
+5. **Harvest.** `ae harvest` copies `$AE_RESULTS` home (≤ 20 MB per experiment) and appends to
    `state/FINDINGS.md`. It records the job ID, so a rerun with the same commit and recipe is
    harvested again.
 
@@ -233,7 +233,7 @@ tinker briefs and agent logs (`inv/`). `ae report <id>` prints a tinker's report
 | `AE_INV_PREFIX` | optional | tinker branch prefix (default `inv`); set a unique one when another agent shares the git remote |
 | `AE_DBG_EXCLUDE` | optional | nodes no standby may use, e.g. a node with a known GPU fault |
 | `AE_MAX_GPUS_PER_USER`, `AE_MAX_SUBMIT` | no | 24, 100 (`preempt_qos`) |
-| `AE_HARVEST_MAX_KB` | no | per-experiment harvest cap, 2048 |
+| `AE_HARVEST_MAX_KB` | no | per-experiment harvest cap, 20480 (20 MB) |
 | `AE_AGENT_CMD` | no | tinker agent command (default `claude --permission-mode acceptEdits`) |
 
 ## Commands

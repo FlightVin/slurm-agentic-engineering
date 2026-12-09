@@ -39,7 +39,7 @@ load_config() {
     : "${AE_DBG_NAME:=ae-dbg}" "${AE_DBG_GPUS:=1}" "${AE_DBG_CPUS:=4}" "${AE_DBG_TIME:=24:00:00}" "${AE_DBG_POOL:=0}"
     : "${AE_DBG_CPU_NAME:=ae-dbg-cpu}" "${AE_DBG_CPU_CPUS:=4}" "${AE_DBG_CPU_TIME:=12:00:00}" "${AE_DBG_CPU_POOL:=2}"
     : "${AE_DBG_GEN_NAME:=ae-dbg-gen}" "${AE_DBG_GEN_GPUS:=1}" "${AE_DBG_GEN_CPUS:=4}" "${AE_DBG_GEN_TIME:=24:00:00}" "${AE_DBG_GEN_POOL:=0}"
-    : "${AE_MAX_GPUS_PER_USER:=0}" "${AE_MAX_SUBMIT:=100}" "${AE_HARVEST_MAX_KB:=2048}"
+    : "${AE_MAX_GPUS_PER_USER:=0}" "${AE_MAX_SUBMIT:=100}" "${AE_HARVEST_MAX_KB:=20480}"
     : "${AE_DBG_EXCLUDE:=}" "${AE_INV_PREFIX:=inv}"
     # Tinker branches are $AE_INV_PREFIX/<id>. Change the prefix when another agent works in the
     # same git remote, so branch names cannot collide. Local and remote brief dirs stay inv/<id>.
