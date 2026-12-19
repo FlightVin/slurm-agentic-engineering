@@ -1,4 +1,16 @@
 #!/usr/bin/env bash
 # MOCK rsync (-a -e ssh host:src/ dst/): copies the directory contents locally.
+# MOCK_RSYNC_FAIL=1: a failed transfer (nothing copied, exit 23).
+# MOCK_RSYNC_PARTIAL=1: one file copied, then exit 23 (a transfer cut off half-way).
+# MOCK_RSYNC_EMPTY=1: exit 0 and copy nothing (a transfer that silently brought nothing).
+[ "${MOCK_RSYNC_FAIL:-0}" = 1 ] && exit 23
+[ "${MOCK_RSYNC_EMPTY:-0}" = 1 ] && exit 0
 a=(); while [ $# -gt 0 ]; do case "$1" in -e) shift 2;; -*) shift;; *) a+=("${1#*:}"); shift;; esac; done
-mkdir -p "${a[1]}"; cp -R "${a[0]}". "${a[1]}"
+mkdir -p "${a[1]}"
+if [ "${MOCK_RSYNC_PARTIAL:-0}" = 1 ]; then
+    f=$(ls -1 "${a[0]}" | head -1); [ -n "$f" ] && cp -R "${a[0]}$f" "${a[1]}"; exit 23
+fi
+cp -R "${a[0]}". "${a[1]}" || exit 23     # like rsync: a failed copy (e.g. a missing source) fails
+# MOCK_RSYNC_IMMUTABLE=1 (macOS): the copied files cannot be moved afterwards (chflags uchg).
+[ "${MOCK_RSYNC_IMMUTABLE:-0}" = 1 ] && chflags -R uchg "${a[1]}"/* 2>/dev/null
+exit 0

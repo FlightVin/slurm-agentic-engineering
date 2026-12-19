@@ -11,5 +11,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ ${#cmd[@]} -eq 0 ] && exit 0
+# MOCK_SSH_FAIL_MATCH=<text>: the connection drops (exit 255) for commands that contain <text>.
+if [ -n "${MOCK_SSH_FAIL_MATCH:-}" ]; then case "${cmd[*]}" in *"$MOCK_SSH_FAIL_MATCH"*) exit 255;; esac; fi
 if [ $nostdin = 1 ]; then HOME="$MOCK_REMOTE_HOME" bash -c "${cmd[*]}" < /dev/null
 else HOME="$MOCK_REMOTE_HOME" bash -c "${cmd[*]}"; fi

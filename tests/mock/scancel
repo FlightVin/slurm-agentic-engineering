@@ -1,3 +1,5 @@
 #!/usr/bin/env bash
-# MOCK scancel: records its arguments.
+# MOCK scancel: records its arguments. MOCK_SCANCEL_FAIL=1: it fails.
 echo "scancel $*" >> "${MOCK_SLURM:-/tmp}/ctl-calls"
+[ "${MOCK_SCANCEL_FAIL:-0}" = 1 ] && { echo "scancel: error: mock failure" >&2; exit 1; }
+exit 0

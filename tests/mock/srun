@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# MOCK srun: records its arguments and succeeds (the tinker "starts"). MOCK_SRUN_FAIL=1: it fails.
+echo "srun $*" >> "${MOCK_SLURM:-/tmp}/ctl-calls"
+[ "${MOCK_SRUN_FAIL:-0}" = 1 ] && { echo "srun: error: mock failure" >&2; exit 1; }
+echo "  agent running (mock)"

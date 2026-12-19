@@ -1,14 +1,25 @@
 #!/usr/bin/env bash
-# MOCK sacct: answers from the mock job table for -j ids, honouring -o field order.
-S="$MOCK_SLURM"; ids=""; fmt="JobID,State"
-while [ $# -gt 0 ]; do case "$1" in -j) ids="$2"; shift 2;; -o) fmt="$2"; shift 2;; *) shift;; esac; done
+# MOCK sacct: answers from the mock job table ("id|name|state|exit|user|start"; user defaults
+# to $USER, start to a timestamp -- "None" means the job never started: NodeList is then
+# "None assigned") for -j ids, honouring -o field order. Several lines for one id are the
+# attempts of a requeued job (sacct -D), in order.
+S="$MOCK_SLURM"; ids=""; fmt="JobID,State"; dup=0
+since=""
+while [ $# -gt 0 ]; do case "$1" in -j) ids="$2"; shift 2;; -o) fmt="$2"; shift 2;; -D) dup=1; shift;; -S) since="$2"; shift 2;; *) shift;; esac; done
+# Like sacct: -S is local time, and a start after now is an error.
+case "$since" in [0-9]*) ;; *) since="";; esac     # relative forms (now-24hours) are always in the past
+if [ -n "$since" ] && [ "$since" \> "$(date +%Y-%m-%dT%H:%M:%S)" ]; then
+    echo "sacct: error: Start time ($since) requested is after end time" >&2; exit 1
+fi
 ids=${ids//\'/}
 [ -f "$S/jobs" ] || exit 0
-while IFS='|' read -r id name st ec; do
+while IFS='|' read -r id name st ec user start; do
   case ",$ids," in *",$id,"*) ;; *) continue;; esac
   out=""; IFS=, read -ra F <<<"$fmt"
   for f in "${F[@]}"; do f=${f%%%*}
-    case "$f" in JobID) v=$id;; JobName) v=$name;; State) v=$st;; ExitCode) v=$ec;; *) v="";; esac
+    case "$f" in JobID) v=$id;; JobName) v=$name;; State) v=$st;; ExitCode) v=$ec;; User) v=${user:-$USER};; Start) v=${start:-2026-12-19T00:00:00};;
+      NodeList) case "$start" in None) v="None assigned";; NOINFO) v="";; *) v=mocknode1;; esac;; *) v="";; esac
     out="${out:+$out|}$v"; done
-  echo "$out"
-done < "$S/jobs"
+  echo "$id	$out"
+done < "$S/jobs" | if [ "$dup" = 1 ]; then cut -f2-; else   # like sacct: without -D, only the last attempt
+    awk -F'\t' '{last[$1]=$2; if (!($1 in seen)) {seen[$1]=1; order[++n]=$1}} END {for (i=1;i<=n;i++) print last[order[i]]}'; fi

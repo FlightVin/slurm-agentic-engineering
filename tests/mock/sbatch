@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # MOCK sbatch: assigns a job id and RUNS the job script synchronously (no queue).
 S="$MOCK_SLURM"; mkdir -p "$S"; script=""; parsable=0
+# MOCK_SBATCH_FAIL=1: sbatch refuses the job.
+[ "${MOCK_SBATCH_FAIL:-0}" = 1 ] && { echo "sbatch: error: mock failure" >&2; exit 1; }
 for x in "$@"; do case "$x" in --test-only) exit 1;; --parsable) parsable=1;; -*) ;; *) script="$x";; esac; done
 id=$(( $(cat "$S/next" 2>/dev/null || echo 1000) + 1 )); echo $id > "$S/next"
 echo "$*" >> "$S/sbatch-args"

@@ -1,3 +1,33 @@
 #!/usr/bin/env bash
-# MOCK squeue: jobs run synchronously, so nothing is ever queued.
+# MOCK squeue: jobs run synchronously, so nothing is queued -- except the jobs a test lists in
+# $MOCK_SLURM/live, one "<id>|<name>|<STATE>|<partition>|<user>" per line (partition and user
+# optional; the user defaults to $USER).
+# Honours -j, -n, -t (short or long state names), -p and -o (%i %j %T %P %r %b %u; others print -).
+# Like Slurm: without -t, only active jobs are listed -- except with -j, which also lists a job
+# that has just finished (COMPLETED, FAILED, ...), so callers must pass -t to mean "live".
+L="${MOCK_SLURM:-/tmp}/live"; ids=""; names=""; states=""; part=""; fmt="%i"; users=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -j) ids="$2"; shift 2;; -n) names="$2"; shift 2;; -t) states="$2"; shift 2;;
+        -p) part="$2"; shift 2;; -o) fmt="$2"; shift 2;; -u) users="$2"; shift 2;; *) shift;;
+    esac
+done
+[ -n "${MOCK_SQUEUE_ERROR:-}" ] && { echo "squeue: error: $MOCK_SQUEUE_ERROR" >&2; exit 1; }
+[ -f "$L" ] || exit 0
+[ -n "$states" ] || [ -n "$ids" ] || states="PD,R,S,CG,CF"
+short() { case "$1" in RUNNING) echo R;; PENDING) echo PD;; COMPLETING) echo CG;; CONFIGURING) echo CF;;
+                       SUSPENDED) echo S;; REQUEUED) echo RQ;; REQUEUE_HOLD) echo RH;; REQUEUE_FED) echo RF;;
+                       SPECIAL_EXIT) echo SE;; STOPPED) echo ST;; RESIZING) echo RS;; SIGNALING) echo SI;;
+                       STAGE_OUT) echo SO;; PREEMPTED) echo PR;; COMPLETED) echo CD;; FAILED) echo F;; CANCELLED) echo CA;; *) echo "$1";; esac; }
+while IFS='|' read -r id name st p user; do
+    [ -n "$id" ] || continue
+    [ -z "$ids" ]    || case ",$ids," in *",$id,"*) ;; *) continue;; esac
+    [ -z "$names" ]  || case ",$names," in *",$name,"*) ;; *) continue;; esac
+    [ -z "$states" ] || case ",$states," in *",$(short "$st"),"*|*",$st,"*) ;; *) continue;; esac
+    [ -z "$part" ]   || [ "$p" = "$part" ] || continue
+    [ -z "$users" ]  || case ",$users," in *",${user:-$USER},"*) ;; *) continue;; esac
+    o="$fmt"; o=${o//%i/$id}; o=${o//%j/$name}; o=${o//%T/$st}; o=${o//%P/$p}; o=${o//%r/None}
+    o=${o//%b/gpu:1}; o=${o//%u/${user:-$USER}}; o=$(echo "$o" | sed 's/%[A-Za-z]/-/g')
+    echo "$o"
+done < "$L"
 exit 0
