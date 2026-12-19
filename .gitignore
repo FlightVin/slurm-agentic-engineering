@@ -1,4 +1,7 @@
-# ---- project WORKSPACE (created by `ae init` from templates/project/; never part of the harness) ----
+# ---- LEGACY workspace paths ----
+# Research state now lives in a research workspace in the host repository (research/<name>/),
+# and `ae` never writes here. These patterns only keep a not-yet-migrated legacy workspace
+# out of the harness history (README, "Migrate a legacy workspace").
 /config.sh
 /PROJECT.md
 /cluster/
@@ -10,6 +13,13 @@
 /reports/
 /context/
 /.reset-backups/
+# ... and the new layout's names: `ae paths` reports such misplaced files; they are never committed here
+/project/
+/logs/
+/artifacts/
+/handover/
+/research/
+/.ae-workspace
 /.ae-watch-wm
 # ---- runtime / local artifacts ----
 .claude/settings.local.json

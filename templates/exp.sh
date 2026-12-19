@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Experiment definition. This file is the ONLY thing you author per experiment.
+# Experiment definition, saved as <workspace>/artifacts/exp/<expid>.sh. This file is the ONLY
+# thing you author per experiment.
 # `ae submit` inlines it into a generated, self-contained job script.
 #
 # Header (parsed by ae; defaults come from config.sh):
@@ -13,18 +14,21 @@
 #             gpus=0 always runs on preempt_cpu_qos regardless of part=
 #   exclude=<nodes>  constraint=<features, e.g. VRAM_80GB|VRAM_96GB>  mem=<size>
 #   gtype=<GRES type, case-sensitive: A6000 L40S A100_80GB H100 H200 6000Ada ...>
-#   For flex-attention jobs, exclude the RTX_PRO_6000 nodes (list in cluster/CARD.md).
+#   For flex-attention jobs, exclude the RTX_PRO_6000 nodes (list in project/cluster/CARD.md).
 #EXP gpus=1 cpus=4 time=02:00:00
 
 # HYPOTHESIS: <what this run is supposed to tell you. One or two lines.>
 
 # Available from the preamble:
-#   $AE_RUNDIR   scratch, compute-side, keyed <sha>-<expsha>; survives a requeue
+#   $AE_RUNDIR   scratch, compute-side, keyed <code id>-<expsha>; survives a requeue
 #                of THIS run only -- a different run or experiment cannot find it
-#   $AE_RESULTS  write SMALL distillates here -- only this dir is harvested
+#   $AE_RESULTS  write SMALL distillates here -- only this dir is harvested. It is keyed like
+#                $AE_RUNDIR, so a later job of the same code and recipe finds earlier outputs:
+#                key a done-check by $SLURM_JOB_ID when every job must redo the phase
+#   $AE_AFTER_JOBS  the job ids of --after (space-separated), for a precondition check
 #
 # WHERE TO WRITE WHAT (the cross-experiment contract):
-#   consumed by a LATER experiment  -> a PROJECT path (see PROJECT.md), e.g.
+#   consumed by a LATER experiment  -> a PROJECT path (see project/PROJECT.md), e.g.
 #                                      $PROJ_DATA/<name>/ckpt.pt
 #   read by you on the laptop       -> $AE_RESULTS (small; harvested; <= AE_HARVEST_MAX_KB)
 #   throwaway scratch for this run  -> $AE_RUNDIR
@@ -32,7 +36,7 @@
 # On Babel $PROJ_DATA lives under /data/user_data/$USER (500 GB, shared between compute
 # nodes, NOT mounted on the login node) -- which is why distillates go to $AE_RESULTS.
 # Never write checkpoints to $AE_RUNDIR: it is under /home (100 GB, shared by every job).
-#   $AE_ROOT     the remote harness root; stable across runs (see selftest/)
+#   $AE_ROOT     this workspace's AE_REMOTE_ROOT on the cluster; stable across runs (see selftest/)
 #
 # EXPORT any variable a phase uses. `phase` runs a child shell; a set-but-not-
 # exported variable is an ERROR there (the preamble runs phases under `bash -u`).
@@ -59,7 +63,7 @@
 #           exit \$rc
 #       "
 
-export PROJ_DATA="${PROJ_DATA:-/data/user_data/$USER/<project>}"   # from PROJECT.md "Data and paths"
+export PROJ_DATA="${PROJ_DATA:-/data/user_data/$USER/<project>}"   # from project/PROJECT.md "Data and paths"
 
 phase example "test -f $AE_RESULTS/summary.json" "
     echo 'replace me with real work'

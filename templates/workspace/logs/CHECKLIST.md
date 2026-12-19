@@ -20,4 +20,5 @@
 - [ ] <task>
 
 ## Reporting
-- [ ] Final analysis written, audited, committed
+- [ ] `reports/report.md` current with every durable finding (agent.md "Research reports")
+- [ ] Final report audited (agent.md "Auditing claims") and committed

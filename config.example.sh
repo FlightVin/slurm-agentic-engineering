@@ -1,10 +1,11 @@
 # ==========================================================================
 # SITE CONFIG -- tuned for CMU Babel. The ONLY file with cluster-specific values.
 #
-# `ae init` copies this to <workspace>/config.sh (the workspace defaults to the
-# slurm-agentic-engineering/ directory itself). Fill in the two PER-PROJECT values;
-# `ae` refuses to run while any required value is empty. Everything else is Babel's
-# measured configuration (cluster/BABEL.md, cluster/CARD.md) and works as-is.
+# `ae -w <workspace> init` writes this to <workspace>/project/config.sh and fills in the
+# WORKSPACE placeholders of "THIS WORKSPACE" below. Never copy it by hand: `ae` refuses a
+# config that still holds a placeholder. Fill in the two PER-PROJECT values; `ae` refuses to run while
+# any required value is empty. Everything else is Babel's measured configuration
+# (project/cluster/BABEL.md, project/cluster/CARD.md) and works as-is.
 # Re-check the quota numbers with `ae doctor` if Babel changes them.
 # Porting to another cluster means editing this file (and the cluster card) only.
 # ==========================================================================
@@ -14,14 +15,23 @@ AE_REMOTE_REPO=''                    # compute-side clone of THIS project, singl
                                      # $HOME expands REMOTELY, e.g. '$HOME/projects/myproject'
 AE_BRANCH=""                         # the laptop's authoritative branch (what ae submit pins)
 
+# --- THIS WORKSPACE (written by ae init; unique per research workspace) ---
+# Several workspaces can share one host repository and one cluster account. These values
+# keep their remote files, tinker branches and standby jobs apart. Change them only before
+# the first submission: live jobs and harvests use them.
+AE_REMOTE_ROOT='$HOME/ae/{{WORKSPACE_ID}}' # single-quoted: expanded REMOTELY, not locally.
+                                     # Under /home (100 GB quota): never write checkpoints here.
+AE_INV_PREFIX="inv-{{WORKSPACE_NAME}}"  # tinker branches <prefix>/<id>
+AE_DBG_CPU_NAME="ae-dbg-cpu-{{WORKSPACE_ID}}"   # standby job names (see "standby" below)
+AE_DBG_NAME="ae-dbg-{{WORKSPACE_ID}}"
+AE_DBG_GEN_NAME="ae-dbg-gen-{{WORKSPACE_ID}}"
+
 # --- connection -----------------------------------------------------------
 AE_HOST="babel"                      # ssh alias for login.babel.cs.cmu.edu; MUST use
                                      # ControlMaster (README "ssh"): unmultiplexed auth 5-31 s
 
 # --- remote layout --------------------------------------------------------
 AE_REMOTE="origin"                   # git remote shared by laptop and cluster
-AE_REMOTE_ROOT='$HOME/ae'            # single-quoted: expanded REMOTELY, not locally.
-                                     # Under /home (100 GB quota): never write checkpoints here.
 
 # --- pool 1: preempt (default) --------------------------------------------
 #   Recorded limits (verify on first run): 24 GPUs/user, 31-day wall, preemptible.
@@ -46,20 +56,18 @@ AE_GEN_MAX_SUBMIT=50                 # MaxSubmitPU
 AE_GEN_MAX_SECONDS=172800            # partition MaxTime 2-00:00:00; ae refuses longer jobs
 
 # --- standby (debug/tinkering) capacity -----------------------------------
+# Standby job names are set in "THIS WORKSPACE" above.
 # CPU standby on preempt_cpu_qos: 0 GPUs, separate quota. Hosts tinkers that need no GPU.
-AE_DBG_CPU_NAME="ae-dbg-cpu"
 AE_DBG_CPU_CPUS=4
 AE_DBG_CPU_TIME="12:00:00"
 AE_DBG_CPU_POOL=2
 # GPU standby on preempt: 1 of the preempt GPU quota each.
-AE_DBG_NAME="ae-dbg"
 AE_DBG_GPUS=1                        # MinTRES forces >= 1
 AE_DBG_CPUS=4
 AE_DBG_TIME="24:00:00"
 AE_DBG_POOL=2
 # GPU standby on general: not preemptible; 1 of the general GPU quota each.
-# Set any *_POOL to 0 to hold no standby in that tier (pool choice: cluster/CARD.md).
-AE_DBG_GEN_NAME="ae-dbg-gen"
+# Set any *_POOL to 0 to hold no standby in that tier (pool choice: project/cluster/CARD.md).
 AE_DBG_GEN_GPUS=1
 AE_DBG_GEN_CPUS=4
 AE_DBG_GEN_TIME="2-00:00:00"         # general MaxTime: a standby is worth the full wall
@@ -76,10 +84,9 @@ AE_HARVEST_MAX_KB=20480              # per-experiment cap on what comes back to 
                                      # If a job wants more, fix the job to emit a summary.
 
 # --- sharing a git remote or cluster account with another agent ----------
-# Give each project its own names so nothing collides:
-# AE_INV_PREFIX="myproj-inv"        # tinker branches <prefix>/<id> (default inv/<id>)
-# AE_REMOTE_ROOT='$HOME/ae-myproj'  # its own ~/ae on the cluster (jobs, code, work, out, results)
-# AE_DBG_NAME, AE_DBG_CPU_NAME, AE_DBG_GEN_NAME: its own standby job names
+# "THIS WORKSPACE" above already gives each workspace its own remote root, tinker branch
+# prefix and standby names. Also give expids a project prefix, and give each project its
+# own AE_REMOTE_REPO clone.
 
 # --- tinkering agent ------------------------------------------------------
 # Command that runs the compute-side agent; the prompt is passed as its last argument.

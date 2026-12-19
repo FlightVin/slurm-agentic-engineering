@@ -2,7 +2,9 @@
 
 <!-- The plug-in point for the science. The orchestrator reads this at every session start.
      Keep the top section short (~30–60 lines); append owner amendments at the end, in order,
-     each with a date and a one-line summary. Never rewrite an amendment after the fact. -->
+     each with a date and a one-line summary. Never rewrite an amendment after the fact.
+     Longer research specifications go in project/ (for example project/specs/<topic>.md);
+     link them here. -->
 
 ## Objective
 <!-- The question this project answers, in two or three sentences. -->
@@ -21,8 +23,9 @@
 - <constraint>
 
 ## Required artifacts
-<!-- Final deliverables and where they live (report path, tables, plots). -->
-- <artifact> -> <path>
+<!-- Final deliverables and where they live. Paths are relative to this workspace. -->
+- Primary research report -> reports/report.md
+- <artifact> -> <path, e.g. artifacts/figures/...>
 
 ## How a run executes
 <!-- Entry points, environment, the command an experiment's phases call. -->
@@ -38,6 +41,10 @@
 ## What a finished experiment must emit
 <!-- The small distillate written to $AE_RESULTS (harvested; stays under AE_HARVEST_MAX_KB). -->
 - <file>: <contents>
+
+## Writing standard
+All prose follows agent.md "Writing standard" and reports follow agent.md "Research reports".
+Owner additions for this project: <none>
 
 ## Amendments
 <!-- ## Amendment A1 (owner, <YYYY-MM-DD>) — <title>

@@ -1,51 +1,106 @@
 #!/usr/bin/env python3
-"""Restore a project's working documents to the pristine slurm-agentic-engineering templates.
+"""Create a research workspace, or restore its documents to the pristine slurm-agentic-engineering templates.
+
+The workspace layout comes from lib/workspace.sh (the WS_* lines); the documents come from
+templates/workspace/, which mirrors that layout. The workspace is a directory in the host
+repository, for example research/<name>/. It is never inside the harness.
 
 Safe by construction:
   * DRY RUN unless --apply is given; the plan is printed either way.
-  * Writes ONLY the explicit allowlist below. Everything else -- code, git history, the ledger
-    (state/LEDGER.jsonl), results/, log/, exp/, inv/, the harness itself -- is never opened for writing.
+  * Writes ONLY the template documents, the marker, config.sh and empty-directory .gitkeep files.
+    Everything else -- code, git history, the ledger (logs/LEDGER.jsonl), monthly logs,
+    artifacts/, handover/, the harness itself -- is never opened for writing.
   * Backs up every file it is about to overwrite to <workspace>/.reset-backups/<UTC stamp>/<path>.
   * Idempotent: a file already identical to its template is left alone (no backup, no write), so
-    a second run is a no-op. Works from a dirty git tree (it never runs git).
-  * Refuses symlinks and any destination that resolves outside the target/workspace.
+    a second run is a no-op. Works from a dirty git tree (git is only read, to find workspaces).
+  * All or nothing: the whole plan is checked first; if any check fails, nothing is written.
+  * Refuses symlinks, any destination outside the workspace, and a workspace that is the host
+    repository root, is inside the harness, or contains the harness.
 
 Modes:
-  default          reset every allowlisted document to its template (with backup)
-  --missing-only   only create documents that do not exist yet (what `ae init` runs)
-Create-only files (never overwritten, even without --missing-only): <workspace>/config.sh from
-config.example.sh, and <target>/CLAUDE.md pointing at agent.md.
+  default          reset every template document to its template (with backup)
+  --missing-only   only create what does not exist yet (what `ae init` runs)
+Create-only files (never overwritten, even without --missing-only): the workspace marker,
+.gitignore, project/config.sh (rendered from config.example.sh with this workspace's remote root,
+tinker branch prefix and standby names), and <target>/CLAUDE.md pointing at agent.md.
+
+Where a workspace may be: a directory inside --target, not --target itself, not under .git/,
+neither inside nor around the harness or another workspace. A directory without the marker is
+accepted only while it is empty or holds nothing but workspace entries (so `init` never adopts
+a code directory). A full reset (without --missing-only) needs an existing workspace, so a typo
+never creates a new one. config.sh is not created when its remote root, tinker prefix or a
+standby name is already used by another workspace of the repository.
 
 Usage:
-  python3 scripts/reset_project.py --target /path/to/project            # dry run
-  python3 scripts/reset_project.py --target /path/to/project --apply    # do it
-  python3 scripts/reset_project.py --target . --workspace ./slurm-agentic-engineering --apply --missing-only
+  python3 scripts/reset_project.py --target /path/to/host-repo --workspace research/<name>            # dry run
+  python3 scripts/reset_project.py --target /path/to/host-repo --workspace research/<name> --apply    # do it
+A relative --workspace is relative to --target, never to the working directory.
 """
 import argparse
 import datetime as dt
-import filecmp
+import hashlib
 import os
+import re
 import shutil
+import subprocess
 import sys
 
 HARNESS = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-TEMPLATES = os.path.join(HARNESS, "templates", "project")
+TEMPLATES = os.path.join(HARNESS, "templates", "workspace")
+LAYOUT_FILE = os.path.join(HARNESS, "lib", "workspace.sh")
+
+
+def load_layout(path=LAYOUT_FILE):
+    """The WS_* layout lines of lib/workspace.sh, the single source of truth for workspace paths."""
+    layout = {}
+    with open(path) as f:
+        for line in f:
+            m = re.match(r'^WS_([A-Z_]+)="([^"]*)"(\s+#.*)?\s*$', line)
+            if m:
+                layout[m.group(1)] = m.group(2)
+    return layout
+
+
+LAYOUT = load_layout()
+# create-only templates: they belong to the owner once created (none at present)
+CREATE_ONLY = ()
+# the workspace .gitignore: machine-local bookkeeping only; everything else is tracked
+GITIGNORE_TEXT = ("# Machine-local bookkeeping only. Everything else in this research workspace is research\n"
+                  "# state: the host repository tracks it.\n" + "/" + "{}\n" + ".DS_Store\n"
+                  "# a harvest copy in progress (ae harvest removes leftovers)\n.incoming-*/\n")
+
+
+def _template_docs():
+    out = []
+    for d, dirs, files in os.walk(TEMPLATES):
+        dirs.sort()
+        for f in sorted(files):
+            rel = os.path.relpath(os.path.join(d, f), TEMPLATES).replace(os.sep, "/")
+            if rel not in CREATE_ONLY:
+                out.append(rel)
+    return tuple(out)
+
 
 # workspace-relative documents that a reset restores to their template
-RESET_ALLOWLIST = (
-    "PROJECT.md",
-    "cluster/CARD.md",
-    "cluster/BABEL.md",
-    "state/STATE.md",
-    "state/CHECKLIST.md",
-    "state/FINDINGS.md",
-    "state/DECISIONS.md",
-    "state/IMPLEMENTATION-LOG.md",
-)
+RESET_ALLOWLIST = _template_docs()
 # workspace directories that must exist (created empty; never emptied)
-WORKSPACE_DIRS = ("state", "exp", "inv", "results", "log", "cluster")
+WORKSPACE_DIRS = tuple(LAYOUT[k] for k in ("PROJECT", "CLUSTER", "LOGS", "ARTIFACTS", "EXP", "INV",
+                                          "RESULTS", "HANDOVER", "REPORTS"))
+# directories that get a .gitkeep while empty, so a clone of the host repository keeps them
+KEEP_DIRS = tuple(LAYOUT[k] for k in ("EXP", "INV", "RESULTS", "HANDOVER"))
 # paths a reset must never write, whatever the arguments (defence in depth)
-PROTECTED = ("state/LEDGER.jsonl", "results", "log", "exp", "inv", ".git")
+PROTECTED = (LAYOUT["LEDGER"], LAYOUT["ARTIFACTS"], LAYOUT["HANDOVER"], ".git")
+MARKER_TEXT = ("# slurm-agentic-engineering research workspace. `ae` recognises the workspace by this file.\n"
+               f"layout={LAYOUT['LAYOUT_VERSION']}\n")
+GITIGNORE_TEXT = GITIGNORE_TEXT.format(LAYOUT["WATERMARK"])
+# top-level entries a workspace may hold before it has its marker (the owner may pre-create them)
+# files an unmarked directory may hold and still be adopted (at any depth)
+ADOPTABLE_FILES = (".gitkeep", ".DS_Store")
+# config.sh keys that must be unique per workspace, and their defaults (lib/workspace.sh)
+UNIQUE_KEYS = tuple(LAYOUT["UNIQUE_KEYS"].split())
+UNIQUE_DEFAULTS = dict(kv.replace("\\$", "$").split("=", 1) for kv in LAYOUT["UNIQUE_DEFAULTS"].split())
+# characters a workspace path may not contain: git quotes them, or sparse checkout reads them as globs
+BAD_NAME_CHARS = set('"\\*?[]') | {chr(c) for c in range(32)}
 
 
 def inside(path, root):
@@ -53,19 +108,182 @@ def inside(path, root):
     return path == root or path.startswith(root + os.sep)
 
 
+def within(path, d):
+    """True when <path>, or one of its existing ancestors, IS the directory <d> (same file).
+    Compares files, not strings: robust to letter case on case-insensitive filesystems."""
+    if not os.path.exists(d):
+        return False
+    p = os.path.abspath(path)
+    while True:
+        if os.path.exists(p) and os.path.samefile(p, d):
+            return True
+        parent = os.path.dirname(p)
+        if parent == p:
+            return False
+        p = parent
+
+
+def is_legacy(d):
+    """True when <d> holds the pre-workspace layout: an ae config.sh (it sets AE_REMOTE_REPO) or
+    ae state (state/STATE.md, state/LEDGER.jsonl) at its top, as lib/workspace.sh ws_is_legacy."""
+    if os.path.exists(os.path.join(d, LAYOUT["MARKER"])):
+        return False
+    try:
+        with open(os.path.join(d, "config.sh"), errors="replace") as f:
+            if any(re.match(r"\s*AE_REMOTE_REPO=", line) for line in f):
+                return True
+    except OSError:
+        pass
+    return any(os.path.isfile(os.path.join(d, "state", n)) for n in ("STATE.md", "LEDGER.jsonl"))
+
+
+def canon(path):
+    """<path> (absolute) with each existing part in its on-disk letter case (case-insensitive
+    filesystems keep the case the user typed)."""
+    out = os.sep
+    for part in [p for p in path.split(os.sep) if p]:
+        cand = os.path.join(out, part)
+        if os.path.isdir(out) and os.path.exists(cand):
+            try:
+                names = os.listdir(out)
+            except OSError:
+                names = []
+            if part not in names:
+                match = [n for n in names if n.lower() == part.lower()]
+                if match:
+                    cand = os.path.join(out, match[0])
+        out = cand
+    return out
+
+
+def workspaces_in(target):
+    """Absolute roots of every initialised workspace under <target>: git's tracked and untracked,
+    not ignored, files (read-only), or a directory walk when <target> is not a git work tree."""
+    marker = LAYOUT["MARKER"]
+    try:
+        out = subprocess.run(["git", "-C", target, "-c", "core.quotePath=false", "ls-files", "-z", "-co",
+                              "--exclude-standard", "--", f":(glob)**/{marker}"],
+                             capture_output=True, check=True).stdout.decode()
+        rels = [f for f in out.split("\0") if f.endswith("/" + marker)]
+        return sorted({os.path.join(target, r[: -len(marker) - 1]) for r in rels})
+    except (OSError, subprocess.CalledProcessError):
+        found = []
+        for d, dirs, files in os.walk(target):
+            dirs[:] = [x for x in dirs if x != ".git" and not within(os.path.join(d, x), HARNESS)]
+            if marker in files and d != target:
+                found.append(d)
+        return sorted(found)
+
+
+def other_workspaces(target, workspace):
+    """Every workspace of <target> except <workspace> itself."""
+    return [o for o in workspaces_in(target)
+            if not (os.path.exists(workspace) and os.path.samefile(o, workspace))]
+
+
+def nesting_errors(workspace, others):
+    return [f"{workspace} and the workspace {o} would nest; workspaces never nest"
+            for o in others if within(workspace, o) or within(o, workspace)]
+
+
 def protected(rel):
     rel = rel.replace(os.sep, "/")
     return any(rel == p or rel.startswith(p + "/") for p in PROTECTED)
 
 
+def slug(text):
+    """A name safe in a git branch, a Slurm job name and a remote path: [A-Za-z0-9._-]."""
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", text)
+    s = re.sub(r"\.{2,}", ".", s).strip("-.")
+    return s or "workspace"
+
+
+def workspace_ids(target, workspace):
+    """(name, id) of a workspace.
+    name: its path relative to the host repository, without a leading research/ ('/' -> '-').
+          Used for the tinker branch prefix; two paths can give the same name (research/x/y and
+          research/x-y), and init then refuses the second (collision check).
+    id:   <repo>-<name>-<hash>, where <hash> is 6 hex digits of the absolute workspace path, so two
+          host repositories with the same name, or names that slug alike, still differ on the
+          cluster account. Used for the remote root and the standby names."""
+    rel = os.path.relpath(workspace, target).replace(os.sep, "/")
+    if rel.startswith("research/"):
+        rel = rel[len("research/"):]
+    raw = rel.replace("/", "-")
+    name = slug(raw)
+    digest = hashlib.sha256(os.path.realpath(workspace).encode()).hexdigest()[:6]
+    return name, f"{slug(os.path.basename(target))}-{name}-{digest}"
+
+
+def inv_prefix(target, workspace):
+    """The tinker branch prefix: inv-<name>, without dots (a ref part may not end in .lock).
+    When the name lost characters (spaces, non-ASCII, dots), the hash keeps it unique."""
+    name, wid = workspace_ids(target, workspace)
+    rel = os.path.relpath(workspace, target).replace(os.sep, "/")
+    raw = rel[len("research/"):] if rel.startswith("research/") else rel
+    clean = name.replace(".", "-")
+    if clean != raw.replace("/", "-"):
+        clean = f"{clean}-{wid.rsplit('-', 1)[1]}"
+    return "inv-" + clean
+
+
+def _unique_values(text, defaults=False):
+    """The UNIQUE_KEYS values a config.sh text assigns (last assignment wins; quotes stripped).
+    With defaults, unset keys take UNIQUE_DEFAULTS, as `ae` does (lib/workspace.sh)."""
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"^\s*(?:export\s+)?(AE_[A-Z_]+)=(['\"]?)([^'\"#\s]*)\2", line)
+        if m and m.group(1) in UNIQUE_KEYS:
+            out[m.group(1)] = m.group(3)
+    if defaults:
+        for k, v in UNIQUE_DEFAULTS.items():
+            out.setdefault(k, v)
+    return out
+
+
+def config_values(path, defaults=False):
+    """The UNIQUE_KEYS values of the config.sh at <path> (see _unique_values)."""
+    try:
+        with open(path, errors="replace") as f:
+            return _unique_values(f.read(), defaults)
+    except OSError:
+        return {}
+
+
+def collisions(config_bytes, others):
+    """[(key, value, other workspace)] for every unique value, defaults included, that another
+    workspace already uses -- the same rule `ae` applies on every command."""
+    mine = _unique_values(config_bytes.decode(errors="replace"), defaults=True)
+    found = []
+    for other in others:
+        cfg = os.path.join(other, LAYOUT["CONFIG"])
+        if not os.path.isfile(cfg):
+            continue
+        theirs = config_values(cfg, defaults=True)
+        for k, v in mine.items():
+            if theirs.get(k) == v:
+                found.append((k, v, other))
+    return found
+
+
+def render_config(target, workspace):
+    name, wid = workspace_ids(target, workspace)
+    with open(os.path.join(HARNESS, "config.example.sh")) as f:
+        text = f.read()
+    return (text.replace("inv-{{WORKSPACE_NAME}}", inv_prefix(target, workspace))
+                .replace("{{WORKSPACE_ID}}", wid).replace("{{WORKSPACE_NAME}}", name).encode())
+
+
 class Plan:
-    def __init__(self, apply, backup_root):
+    def __init__(self, apply, backup_root, root=None):
         self.apply, self.backup_root, self.actions, self.errors = apply, backup_root, [], []
+        self.root = root or os.path.dirname(os.path.dirname(backup_root))
 
     def note(self, kind, path, why=""):
         self.actions.append((kind, path, why))
 
-    def write(self, src, dst, root, rel, overwrite):
+    def write(self, dst, root, rel, overwrite, src=None, data=None):
+        """Write <data>, or the bytes of <src>, to <dst> (= <root>/<rel>)."""
         if protected(rel):
             self.errors.append(f"refusing protected path {rel}")
             return
@@ -75,10 +293,14 @@ class Plan:
         if not inside(os.path.dirname(dst) or ".", root):
             self.errors.append(f"refusing {dst}: outside {root}")
             return
+        if data is None:
+            with open(src, "rb") as f:
+                data = f.read()
         if os.path.exists(dst):
-            if filecmp.cmp(src, dst, shallow=False):
-                self.note("unchanged", dst)
-                return
+            with open(dst, "rb") as f:
+                if f.read() == data:
+                    self.note("unchanged", dst)
+                    return
             if not overwrite:
                 self.note("keep", dst, "exists; create-only / --missing-only")
                 return
@@ -87,68 +309,116 @@ class Plan:
             if self.apply:
                 os.makedirs(os.path.dirname(bak), exist_ok=True)
                 shutil.copy2(dst, bak)
-                shutil.copyfile(src, dst)
+                with open(dst, "wb") as f:
+                    f.write(data)
         else:
             self.note("create", dst)
             if self.apply:
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copyfile(src, dst)
+                with open(dst, "wb") as f:
+                    f.write(data)
 
     def mkdir(self, path):
+        if os.path.islink(path) or (os.path.isdir(path) and not inside(path, self.root)):
+            self.errors.append(f"refusing {path}: a symlink, or outside the workspace")
+            return
         if os.path.isdir(path):
             return
         self.note("mkdir", path)
         if self.apply:
             os.makedirs(path, exist_ok=True)
 
+    def keep_empty(self, path):
+        """A .gitkeep in <path> while it has no entries: git does not track empty directories."""
+        if os.path.islink(path):
+            self.errors.append(f"refusing symlink {path}")
+            return
+        if os.path.isdir(path) and os.listdir(path):
+            return
+        keep = os.path.join(path, ".gitkeep")
+        self.note("create", keep)
+        if self.apply:
+            os.makedirs(path, exist_ok=True)
+            open(keep, "a").close()
+
 
 def claude_pointer(target):
-    """Project-root CLAUDE.md text with the real relative path to agent.md."""
+    """Host-root CLAUDE.md text with the real relative path to agent.md."""
     agent = os.path.join(HARNESS, "agent.md")
     rel = os.path.relpath(agent, target).replace(os.sep, "/")
-    if rel.startswith(".."):            # harness outside the project: an absolute import is clearer
+    if rel.startswith(".."):            # harness outside the host repository: an absolute import is clearer
         rel = agent
-    text = open(os.path.join(TEMPLATES, "CLAUDE.md")).read()
+    with open(os.path.join(HARNESS, "templates", "CLAUDE.md")) as f:
+        text = f.read()
     return text.replace("slurm-agentic-engineering/agent.md", rel), rel
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--target", required=True, help="project root (the git repo the harness serves)")
-    ap.add_argument("--workspace", default=None,
-                    help="workspace directory (default: <target>/slurm-agentic-engineering)")
-    mode = ap.add_mutually_exclusive_group()
-    mode.add_argument("--dry-run", action="store_true", help="print the plan only (default)")
-    mode.add_argument("--apply", action="store_true", help="perform the plan")
-    ap.add_argument("--missing-only", action="store_true", help="only create documents that do not exist")
-    ap.add_argument("--no-config", action="store_true", help="do not create config.sh")
-    ap.add_argument("--no-claude-md", action="store_true", help="do not create the project-root CLAUDE.md")
-    a = ap.parse_args(argv)
+def resolve_workspace(target, workspace, adopt=True):
+    """The absolute workspace path, or an error message. A relative path is relative to <target>.
+    adopt=False skips the check that an unmarked directory holds only workspace entries."""
+    ws = canon(os.path.realpath(os.path.join(target, workspace)))
+    if ws == target or (os.path.exists(ws) and os.path.samefile(ws, target)):
+        return None, "the workspace cannot be the host repository root; use e.g. research/<name>"
+    if within(ws, HARNESS):
+        return None, f"the workspace {ws} is inside the harness {HARNESS}; research state never goes there"
+    if within(HARNESS, ws):
+        return None, f"the workspace {ws} contains the harness {HARNESS}; use a dedicated directory"
+    if not within(ws, target):
+        return None, f"the workspace {ws} is outside the host repository {target}"
+    if within(ws, os.path.join(target, ".git")):
+        return None, f"the workspace {ws} is inside {target}/.git"
+    if os.path.exists(ws) and not os.path.isdir(ws):
+        return None, f"{ws} exists and is not a directory"
+    bad = sorted(set(os.path.relpath(ws, target)) & BAD_NAME_CHARS)
+    if bad:
+        return None, f"the workspace path may not contain {' '.join(repr(c) for c in bad)}"
+    if is_legacy(ws):
+        return None, (f"{ws} holds a legacy workspace (config.sh, state/); migrate it with "
+                      "scripts/migrate_workspace.py instead")
+    if adopt and os.path.isdir(ws) and not os.path.exists(os.path.join(ws, LAYOUT["MARKER"])):
+        # Only folders without files (as the owner may pre-create them) are adopted: any file, at
+        # any depth, could be code that the clean-tree check would then ignore. `ae paths` applies
+        # the same rule (bin/ae, "NOT A WORKSPACE").
+        foreign = []
+        for d, dirs, files in os.walk(ws):
+            foreign += [os.path.relpath(os.path.join(d, f), ws) for f in dirs + files
+                        if os.path.islink(os.path.join(d, f))]               # never follow a link out
+            foreign += [os.path.relpath(os.path.join(d, f), ws) for f in files
+                        if f not in ADOPTABLE_FILES and not os.path.islink(os.path.join(d, f))]
+        if foreign:
+            return None, (f"{ws} is not empty and holds entries that are not part of a workspace "
+                          f"({', '.join(sorted(set(foreign))[:5])}); init never adopts such a directory")
+    return ws, None
 
-    target = os.path.realpath(a.target)
-    if not os.path.isdir(target):
-        print(f"reset_project: target {target} is not a directory", file=sys.stderr)
-        return 2
-    workspace = os.path.realpath(a.workspace or os.path.join(target, "slurm-agentic-engineering"))
-    if not os.path.isdir(TEMPLATES):
-        print(f"reset_project: templates missing at {TEMPLATES}", file=sys.stderr)
-        return 2
-    if os.path.realpath(workspace) == os.path.realpath(TEMPLATES) or inside(workspace, os.path.join(HARNESS, "templates")):
-        print("reset_project: the workspace must not be inside the harness templates/", file=sys.stderr)
-        return 2
 
-    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    plan = Plan(a.apply, os.path.join(workspace, ".reset-backups", stamp))
+def build(a, target, workspace, others, stamp, apply):
+    """The plan (and the CLAUDE.md note); writes only when apply is true."""
+    plan = Plan(apply, os.path.join(workspace, LAYOUT["BACKUPS"], stamp), root=workspace)
 
     plan.mkdir(workspace)
     for d in WORKSPACE_DIRS:
         plan.mkdir(os.path.join(workspace, d))
     for rel in RESET_ALLOWLIST:
-        plan.write(os.path.join(TEMPLATES, rel), os.path.join(workspace, rel), workspace, rel,
-                   overwrite=not a.missing_only)
+        plan.write(os.path.join(workspace, rel), workspace, rel, overwrite=not a.missing_only,
+                   src=os.path.join(TEMPLATES, rel))
+    for rel in CREATE_ONLY:
+        plan.write(os.path.join(workspace, rel), workspace, rel, overwrite=False,
+                   src=os.path.join(TEMPLATES, rel))
+    plan.write(os.path.join(workspace, ".gitignore"), workspace, ".gitignore", overwrite=False,
+               data=GITIGNORE_TEXT.encode())
+    plan.write(os.path.join(workspace, LAYOUT["MARKER"]), workspace, LAYOUT["MARKER"], overwrite=False,
+               data=MARKER_TEXT.encode())
     if not a.no_config:
-        plan.write(os.path.join(HARNESS, "config.example.sh"), os.path.join(workspace, "config.sh"),
-                   workspace, "config.sh", overwrite=False)
+        cfg = os.path.join(workspace, LAYOUT["CONFIG"])
+        data = render_config(target, workspace)
+        clash = [] if os.path.exists(cfg) else collisions(data, others)
+        for k, v, other in clash:
+            plan.errors.append(f"{k}={v} is already used by the workspace {other}; "
+                               "choose another workspace name")
+        if not clash:
+            plan.write(cfg, workspace, LAYOUT["CONFIG"], overwrite=False, data=data)
+    for d in KEEP_DIRS:
+        plan.keep_empty(os.path.join(workspace, d))
 
     claude_note = None
     if not a.no_claude_md:
@@ -157,32 +427,77 @@ def main(argv=None):
         if os.path.islink(dst):
             plan.errors.append(f"refusing symlink {dst}")
         elif os.path.exists(dst):
-            if "agent.md" in open(dst, errors="replace").read():
+            with open(dst, errors="replace") as f:
+                points = "agent.md" in f.read()
+            if points:
                 plan.note("unchanged", dst, "already points at agent.md")
             else:
                 plan.note("keep", dst, "exists; add this line yourself:")
                 claude_note = f"    @{rel}"
         else:
             plan.note("create", dst, f"points at @{rel}")
-            if a.apply:
+            if apply:
                 with open(dst, "w") as f:
                     f.write(text)
 
-    verb = "APPLY" if a.apply else "DRY RUN (nothing written; add --apply)"
+    return plan, claude_note
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--target", required=True, help="host repository root (the git repo the harness serves)")
+    ap.add_argument("--workspace", required=True,
+                    help="research workspace, e.g. research/<name> (relative to --target)")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="print the plan only (default)")
+    mode.add_argument("--apply", action="store_true", help="perform the plan")
+    ap.add_argument("--missing-only", action="store_true", help="only create what does not exist")
+    ap.add_argument("--no-config", action="store_true", help="do not create project/config.sh")
+    ap.add_argument("--no-claude-md", action="store_true", help="do not create the host-root CLAUDE.md")
+    a = ap.parse_args(argv)
+
+    target = canon(os.path.realpath(a.target))
+    if not os.path.isdir(target):
+        print(f"reset_project: target {target} is not a directory", file=sys.stderr)
+        return 2
+    if not os.path.isdir(TEMPLATES):
+        print(f"reset_project: templates missing at {TEMPLATES}", file=sys.stderr)
+        return 2
+    workspace, err = resolve_workspace(target, a.workspace)
+    if err:
+        print(f"reset_project: {err}", file=sys.stderr)
+        return 2
+
+    others = other_workspaces(target, workspace)
+    pre = nesting_errors(workspace, others)
+    if not a.missing_only and not os.path.exists(os.path.join(workspace, LAYOUT["MARKER"])):
+        pre.append(f"no workspace at {workspace} to reset (create one with: ae -w <workspace> init)")
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    # Check the whole plan first; write only when every check passed.
+    plan, claude_note = build(a, target, workspace, others, stamp, apply=False)
+    plan.errors[:0] = pre
+    if a.apply and not plan.errors:
+        plan, claude_note = build(a, target, workspace, others, stamp, apply=True)
+
+    verb = ("REFUSED (nothing written)" if plan.errors
+            else "APPLY" if a.apply else "DRY RUN (nothing written; add --apply)")
+    name, wid = workspace_ids(target, workspace)
     print(f"reset_project: {verb}")
     print(f"  target:    {target}")
     print(f"  workspace: {workspace}")
-    print(f"  mode:      {'create missing only' if a.missing_only else 'reset allowlisted documents'}")
-    def shown(path):    # relative inside the project, absolute outside it (no ../../.. chains)
+    print(f"  ids:       name={name}  id={wid}  (config.sh: AE_REMOTE_ROOT, AE_INV_PREFIX, standby names)")
+    print(f"  mode:      {'create missing only' if a.missing_only else 'reset template documents'}")
+
+    def shown(path):    # relative inside the host repository, absolute outside it
         return os.path.relpath(path, target) if inside(path, target) else path
-    for kind, path, why in plan.actions:
+    for kind, path, why in ([] if plan.errors else plan.actions):   # a refusal lists only its reasons
         print(f"  {kind:9} {shown(path)}{('  (' + why + ')') if why else ''}")
     if claude_note:
         print(claude_note)
-    if any(k == "reset" for k, _, _ in plan.actions):
+    if any(k == "reset" for k, _, _ in plan.actions) and not plan.errors:
         print(f"  backups:   {shown(plan.backup_root)}" + ("" if a.apply else " (would be written)"))
     if os.path.isdir(os.path.join(target, ".git")):
-        print("  note:      git is never run; a dirty project tree is fine and stays as it was")
+        print("  note:      git is only read (to find workspaces); a dirty tree is fine and stays as it was")
     for e in plan.errors:
         print(f"  ERROR     {e}", file=sys.stderr)
     return 2 if plan.errors else 0

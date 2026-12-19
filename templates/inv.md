@@ -1,4 +1,4 @@
-# inv/{{ID}} — {{QUESTION}}
+# Tinker brief {{ID}} — {{QUESTION}}
 
 ## Objective
 <What must be TRUE when this is done. Two or three lines. Be specific enough

@@ -1,6 +1,6 @@
 # Babel cluster card
-Everything you need in normal operation. Full reference: `cluster/BABEL.md` (850+ lines —
-grep it, never load it). The limits below are the values configured in `config.sh` (recorded
+Everything you need in normal operation. Full reference: `project/cluster/BABEL.md` (850+ lines —
+grep it, never load it). The limits below are the values configured in `project/config.sh` (recorded
 2026-09/10). **They are claims until verified:** the first run verifies them and records the
 result in "Verified on this account" below. This card makes no statement about queue wait
 times; measure them (agent.md "First run").
@@ -23,11 +23,11 @@ in practice (`BABEL.md` Addendum A). Ignore them.
 
 ## Choosing a pool
 The harness does not prescribe a pool. For each experiment, choose by one of these:
-1. **The owner's stated preference** (record it in `PROJECT.md` as an amendment), or
+1. **The owner's stated preference** (record it in `project/PROJECT.md` as an amendment), or
 2. **The fastest result**, from the measurements in "Verified on this account" and current
    queue state (`part=auto`, `bin/ae-capacity`, `squeue` pending counts).
 
-State the choice and its reason in `state/DECISIONS.md`.
+State the choice and its reason in `logs/DECISIONS.md`.
 
 Suggestions (current owner preferences — not rules; the owner or the measurements override them):
 - Prototype and smoke-test on `general` (not preemptible); run jobs longer than 2 days on `preempt`.
@@ -65,7 +65,7 @@ Mechanics (facts, not advice):
   `6000Ada A100_40GB A100_80G A100_80GB A6000 H100 H200 L40 L40S RTX_PRO_6000`.
 - **`sbatch --test-only` does not check `MinTRES`/`MaxTRESPU`** — those pend rather than reject.
 - **`sacct` drops `Comment`** (`AccountingStoreFlags` unset): the commit sha cannot be recovered
-  from Slurm. That is why `state/LEDGER.jsonl` exists.
+  from Slurm. That is why `logs/LEDGER.jsonl` exists.
 - **`scp` does not expand `$HOME`** (SFTP); `ssh` does. **`ssh` eats stdin** in `while read`
   loops — use `ssh -n`.
 - A held job with reason `launch_failed_requeued_held` pends forever; `ae pool` releases it.
