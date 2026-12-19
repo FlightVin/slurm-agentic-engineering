@@ -2,6 +2,8 @@
 
 Read and follow @agent.md — it is the canonical operating manual for this harness.
 
-Start every session with its "Session bootstrap". On the first start in a new project
-(`bin/ae paths` reports the config as MISSING), do its "First run" procedure: the owner has
-only cloned this harness into the project and started Claude here; you do the rest.
+The owner names the research workspace, for example `research/01-Dec-18-2026/` in the host
+repository. Pass it to every command (`bin/ae -w <workspace> ...`). If the owner has not named
+one, ask; never choose one yourself. The owner also says whether to create (initialise) or
+resume it. Start every session with the "Session bootstrap" in agent.md:
+`bin/ae -w <workspace> paths` shows whether that request fits the directory.

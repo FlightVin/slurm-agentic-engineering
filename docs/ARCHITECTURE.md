@@ -1,22 +1,80 @@
 # Architecture
 
 This document explains how the harness is built and why. It covers where each kind of state
-lives, how runs survive preemption, how code is pinned, and how tinkers and standby work.
+lives, how research workspaces are selected and kept apart, how runs survive preemption, how
+code is pinned, and how tinkers and standby work.
 
 ## Three places, three jobs
 
 ```
   LAPTOP                     GIT REMOTE              CLUSTER
   ──────                     ──────                  ─────
-  Claude = orchestrator  ◄─► code only          ◄─►  execution + data
-  slurm-agentic-engineering/ <authoritative branch>  ~/ae/code/   pinned worktrees
-    exp/ inv/ state/         inv/* branches          ~/ae/work/   dev worktrees
-    results/ (distillates)   (no orchestration)      ~/ae/results/ distillates
-                                                     $PROJ_DATA   never leaves
+  Claude = orchestrator  ◄─► code (+ tracked     ◄─►  execution + data
+  host repository:            research/)              ~/ae/<ws>/code/    pinned worktrees
+    research/<ws>/           <authoritative branch>   ~/ae/<ws>/work/    dev worktrees
+      logs/ artifacts/ ...   tinker branches          ~/ae/<ws>/results/ distillates
+    slurm-agentic-engineering/  (no orchestration)    $PROJ_DATA         never leaves
+      (code only)
 ```
 
-Only **code** crosses between the places, and only through git. Only **small distillates** come
-home. Job status is never copied anywhere: the harness asks Slurm for it each time.
+Only **git** carries code (and the tracked research workspaces, which pinned worktrees leave out)
+between the places. Only **small distillates** come home. Job status is never copied anywhere: the harness asks Slurm for it each time.
+
+## Harness and research workspaces
+
+The harness (`slurm-agentic-engineering/`) is reusable: code, templates, documentation, tests.
+Each study keeps all of its mutable state in a **research workspace**, a directory in the host
+repository such as `research/01-Dec-18-2026/`:
+
+| directory | holds |
+|---|---|
+| `project/` | `PROJECT.md`, `config.sh`, `cluster/` facts, specifications |
+| `logs/` | STATE, CHECKLIST, FINDINGS, DECISIONS, IMPLEMENTATION-LOG, `LEDGER.jsonl`, monthly logs |
+| `artifacts/` | `exp/` recipes, `inv/` tinker briefs, `results/` harvested distillates, figures, audits |
+| `handover/` | session handovers |
+| `reports/` | `report.md`, the primary research report |
+
+`lib/workspace.sh` is the single source of truth. It defines the layout (the `WS_*` lines, which
+`scripts/reset_project.py` and `scripts/migrate_workspace.py` also read), how a workspace is
+selected, which checks guard it, and the clean-tree check. `templates/workspace/` mirrors the
+layout. The design follows from five rules:
+
+- **Explicit selection.** Every command takes the workspace (`-w <path>` or `AE_HOME`). A
+  relative path resolves against the host repository root, so the working directory never
+  matters. `-w` and `AE_HOME` may both be given only if they name the same directory. There is no
+  default: with no workspace, every command except `help` and `paths` stops. `ae-topup` passes
+  the workspace to the `ae` it runs, so subprocesses use the same one.
+- **No research state in the harness, and one place per workspace.** A workspace must lie inside
+  the host repository, outside `.git/`, and neither inside nor around the harness or another
+  workspace; it cannot be the repository root. The checks compare files (`-ef`, `samefile`), not
+  strings, so a symlink or a different letter case on macOS cannot get past them. `ae init`
+  adopts a directory without the marker only while it holds no files at any depth other than
+  `.gitkeep` and `.DS_Store` (empty folders), because the clean-tree check would otherwise ignore whatever code it holds.
+- **Tracked workspaces.** `ae init` refuses, and `ae doctor` warns, when the host repository's
+  ignore rules would keep any workspace file out of git (it samples one path per layout entry).
+  `AE_REPO`, when set, must be absolute, so the host repository never depends on the working
+  directory.
+- **Recognisable workspaces.** `ae init` writes a `.ae-workspace` marker. Commands other than
+  `init` require it, so a mistyped path fails instead of creating a new, empty workspace. A
+  directory in the legacy layout is named as such, with the migration command.
+- **Isolation.** `ae init` writes this workspace's `AE_REMOTE_ROOT` (`$HOME/ae/<repo>-<name>-<hash>`),
+  tinker branch prefix (`inv-<name>`) and standby names into `project/config.sh`, and refuses a
+  value that another workspace already uses. `<name>` is the workspace path without `research/`;
+  `<hash>` comes from its absolute path, so two host repositories with the same name differ too. Remote
+  results, worktrees, job scripts and logs therefore never mix, even for the same expid, commit
+  and recipe. `ae submit --replace`, `ae cancel` and `ae-topup` find live jobs by this workspace's
+  ledger job ids, never by job name. `ae slurm` job control accepts any job of the owner's Slurm
+  user (the owner's rule) and refuses other users' jobs. `ae prune` removes only worktrees that this workspace's ledger names, so an
+  `AE_REMOTE_ROOT` shared across host repositories (two migrated legacy configs; within one
+  repository `ae` refuses duplicates) is safe.
+- **Slurm failures never read as "no job".** Every decision that depends on which jobs are live
+  (submit, replace, cancel, wait, harvest, prune, standby counts) asks squeue through one helper
+  that stops on any squeue or ssh failure. Harvest also requires a final Slurm state.
+- **Tracked, but never in the way.** The host repository tracks `research/`. The clean-tree check
+  that guards `ae submit` leaves out every directory with a marker (git pathspec exclusions), and
+  so does the `--allow-dirty` autocommit. A harvest therefore never blocks the next submission,
+  and research state never enters a code commit. Files in `research/` outside a workspace still
+  count as dirty. The agent commits workspace changes in separate commits.
 
 ## Why there is no daemon
 
@@ -43,31 +101,38 @@ When a part uses the wrong strategy, preemption causes failures in that part.
 ## What is written vs derived
 
 The harness writes down only what it cannot derive:
-- `exp/*.sh`, `inv/*/brief.md` — intent.
-- `state/LEDGER.jsonl` — expid → jobid → **sha** (project code) → **expsha** (the experiment
+- `artifacts/exp/*.sh`, `artifacts/inv/*/brief.md` — intent.
+- `logs/LEDGER.jsonl` — expid → jobid → **sha** (project code) → **expsha** (the experiment
   recipe). Slurm does not keep the job `Comment` field, so the ledger stores the commit and recipe
-  hash; neither value can be recovered from Slurm. `expsha` exists
-  because the workspace is outside the project's git tracking. An edit to an `exp/*.sh` does not
-  dirty the tree, so without `expsha` it would silently change what runs at the "same" sha.
-- `state/FINDINGS.md`, `state/DECISIONS.md`, `state/STATE.md` — conclusions.
-- `results/<expid>/` — distillates.
+  hash; neither value can be recovered from Slurm. `expsha` exists because the clean-tree check
+  leaves the workspace out. An edit to an `artifacts/exp/*.sh` does not block a submission, so
+  without `expsha` it would silently change what runs at the "same" sha.
+- `logs/FINDINGS.md`, `logs/DECISIONS.md`, `logs/STATE.md`, `reports/report.md` — conclusions.
+- `artifacts/results/<expid>/` — distillates.
 
 The harness never stores what it can derive: job state, exit codes, restart counts, node, queue
 position, elapsed/remaining time, and which code is on compute (`git describe`).
 
 Everything written is either in git or **append-only**. So concurrent writers cannot conflict.
+Two workspaces never write the same file.
 
 ## Code identity
 
 `ae submit` refuses a dirty tree, pushes, resolves HEAD to a sha, and creates a **detached
-worktree** `~/ae/code/<expid>-<sha7>` (the 7-character short sha). The generated job script `cd`s there on every attempt.
+worktree** `$AE_REMOTE_ROOT/code/<expid>-<code id>`. The code id is a 7-character hash of the
+commit's tree without the research workspaces. Two commits that differ only in research state
+(the workspaces are tracked) share it: the existing worktree only moves its HEAD to the new
+commit, and the run and results directories, keyed `<code id>-<expsha>`, keep their finished
+phases. The worktree is a sparse checkout without the workspaces, so research state never fills
+the cluster's `/home`. The ledger records the commit sha and the code id; rows written before
+code ids existed fall back to the short sha. The generated job script `cd`s there on every attempt.
 
 Two identities are pinned:
 - the **project sha**, through the detached worktree;
-- the **recipe sha** (`expsha`, a hash of the `exp/*.sh`).
+- the **recipe sha** (`expsha`, a hash of the `artifacts/exp/*.sh`).
 
-The cluster archives the generated job script per `(sha, expsha)`. `ae harvest` copies it into
-`results/<expid>/job.sh`, so a result folder fully describes what produced it.
+The cluster archives the generated job script per `(code id, expsha)`. `ae harvest` copies it into
+`artifacts/results/<expid>/job.sh`, so a result folder fully describes what produced it.
 
 Two consequences follow. First, you cannot launch an experiment against unpushed code, because the
 worktree cannot be created. The rule is enforced by the mechanism, not by discipline. Second, a
@@ -77,8 +142,9 @@ requeue 20 hours later runs byte-identical code.
 
 ```
 laptop:  ae tinker <id> < brief.md
-           ├─ branch inv/<id> off the authoritative branch, pushed
-           ├─ dev worktree ~/ae/work/<id>, hard-reset to origin/inv/<id>
+           ├─ branch <prefix>/<id> off the authoritative branch, pushed
+           ├─ dev worktree $AE_REMOTE_ROOT/work/<id> (sparse: no research workspace),
+           │  hard-reset to origin/<prefix>/<id>
            └─ tinker as a tmux WINDOW on the standby job's server
 compute: tinker reads brief → edits → verifies → commits → pushes → .ae-report.md
 laptop:  ae report <id>   → ae accept <id>  (squash-merge, branch kept as archive)
@@ -96,12 +162,12 @@ Three details make this loop work:
 ## Standby capacity — the tradeoff, stated
 
 Warm standby removes queue latency but consumes quota. The time each tier takes to start is not
-fixed. The agent measures it on the first run and records it in `cluster/CARD.md` ("Verified on
-this account").
+fixed. The agent measures it on the first run and records it in `project/cluster/CARD.md`
+("Verified on this account").
 
 CPU standby uses a separate quota (0 GPUs). GPU standby counts against a pool's GPU quota. Which
 tiers to hold, and in which pool, is a per-project choice: the owner's preference, or the fastest
-option by the agent's measurements (`cluster/CARD.md`, "Choosing a pool"). Tinkering defaults to
+option by the agent's measurements (`project/cluster/CARD.md`, "Choosing a pool"). Tinkering defaults to
 CPU, because most code and data work needs no GPU; `ae tinker <id> --gpu` opts in.
 
 **How standby recovers:**
@@ -112,3 +178,5 @@ CPU, because most code and data work needs no GPU; `ae tinker <id> --gpu` opts i
 - `ae launch` never submits a standby on its own, because a standby uses the project's GPU budget.
   With no standby running, it stops. `--topup` fills the requested tier only, up to its pool size.
 - `AE_DBG_EXCLUDE` (config.sh) keeps standbys off known-bad nodes.
+- Standby names are per workspace. A standby saves only the dev worktrees under its own
+  `AE_REMOTE_ROOT`, so a tinker must run on a standby of its own workspace.

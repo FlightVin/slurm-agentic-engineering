@@ -4,26 +4,36 @@ This guide answers the questions an operator asks most often, in the order they 
 fill in, how to set up, how work runs, and what happens when something breaks.
 
 ## 1. What do I fill in manually?
-You own two documents, which the agent drafts with you, and two config values:
-- **`PROJECT.md`** — the science: question, hypothesis, how a run executes, where data lives, and
+You name the research workspace (for example `research/01-Dec-18-2026/`), and you tell the agent
+whether to create it or resume it. Paths below are inside that workspace. You own two kinds of
+document, which the agent drafts with you, and two config values:
+- **`project/PROJECT.md`** — the science: question, hypothesis, how a run executes, where data lives, and
   what a finished experiment must emit. This is where your project plugs in.
-- **`exp/<expid>.sh`** — one per experiment, about 15 lines, from `templates/exp.sh`.
+- **`artifacts/exp/<expid>.sh`** — one per experiment, about 15 lines, from `templates/exp.sh`.
 
-The two config values are `AE_REMOTE_REPO` and `AE_BRANCH` in `config.sh`. The rest of `config.sh` is
+The two config values are `AE_REMOTE_REPO` and `AE_BRANCH` in `project/config.sh`. `ae init` writes
+the workspace's own remote root, tinker prefix and standby names. The rest of `config.sh` is
 Babel's measured configuration. Edit more only if Babel's quotas change (`ae doctor` shows the
 live values) or you port the harness to another cluster. Nothing else needs editing.
 
 ## 2. One-time setup
-Do these steps once per project and laptop. On a new project the agent's first run does steps 2–6
+Do these steps once per project and laptop. On a new project the agent's first run does steps 2, 3, 4 and 6
 for you (agent.md, "First run").
 1. **`~/.ssh/config`** (once per laptop). Set `ControlMaster auto`, `ControlPath ~/.ssh/cm-%r@%h:%p`,
    `ControlPersist 10m`, `ServerAliveInterval 15`, and add a `Host babel-*` wildcard for compute
    nodes. This is **mandatory**: without multiplexing, authentication took 5–31 s per command.
-2. **Keep the harness out of the project's history.** Add `slurm-agentic-engineering/` to the
-   project's `.git/info/exclude`.
-3. **`ae init`** creates the workspace documents (including the Babel `cluster/CARD.md` and
-   `cluster/BABEL.md`) and `config.sh` from templates. Then set `AE_REMOTE_REPO` and `AE_BRANCH`.
-4. **`ae setup`** creates `~/ae/{jobs,code,work,out,results,inv,run}` on the cluster. It verifies ssh,
+2. **Keep the harness out of the project's history.** Add `/slurm-agentic-engineering` and
+   `.DS_Store` to the project's `.git/info/exclude` (the first also matches a symlinked harness;
+   the second keeps Finder files from blocking `ae submit`). Do not exclude `research/`: the project tracks it.
+   `ae` takes the host repository from the harness path you call it by. For a symlinked harness,
+   call it through the symlink (or from the host root); from inside the link target, set
+   `AE_REPO=<host repository>`. `ae paths` shows the result (`host repo`).
+3. **`ae -w research/<name> init --no-claude-md`** creates the workspace from `templates/workspace/` (including
+   the Babel `project/cluster/CARD.md` and `project/cluster/BABEL.md`, and `reports/report.md`).
+   Then set `AE_REMOTE_REPO` and `AE_BRANCH` in `project/config.sh`, and commit the workspace.
+   Every later command takes the same `-w research/<name>`; the commands below omit it.
+4. **`ae setup`** creates `$AE_REMOTE_ROOT/{jobs,code,work,out,results,inv,run}` on the cluster
+   (`~/ae/<repo>-<name>-<hash>/`). It verifies ssh,
    git remote access, the QOSes you hold, live quotas against `config.sh`, and /home space.
 5. **`ae pool cpu`** (optional, when tinkers will run) starts CPU standby capacity.
 6. **Self-tests:** `ae submit ae-smoke && ae submit ae-smoke-dep --after ae-smoke`, and
@@ -33,14 +43,17 @@ for you (agent.md, "First run").
 ```
 cd <repo>/slurm-agentic-engineering && claude
 ```
-There is no server. The harness's `CLAUDE.md` loads `agent.md`. (If you start Claude in the project
-root instead, the project needs a `CLAUDE.md` that imports `agent.md`: `ae init` without
-`--no-claude-md` writes one.) The session then reads `state/STATE.md`, `state/CHECKLIST.md`,
-`cluster/CARD.md` and `PROJECT.md`, runs `ae status`, and is ready to work.
-Add `slurm-agentic-engineering/bin` to `PATH`, or call `./slurm-agentic-engineering/bin/ae`.
+Then say *"Resume the research workspace `research/<name>/`."* (or *"Initialise ..."* for a new
+one). There is no server. The harness's `CLAUDE.md` loads `agent.md`. (If you start Claude in the
+project root instead, either say "Read and follow `slurm-agentic-engineering/agent.md`" first, or
+give the project a `CLAUDE.md` that imports `agent.md`: `ae init` without `--no-claude-md` writes one. Commit it in the host repository: an untracked `CLAUDE.md` makes
+the tree dirty, and `ae submit` refuses a dirty tree.) The session runs `ae -w <workspace> paths`, reads `logs/STATE.md`,
+`logs/CHECKLIST.md`, the newest handover, `project/cluster/CARD.md` and `project/PROJECT.md`, runs
+`ae status`, and is ready to work. Add `slurm-agentic-engineering/bin` to `PATH`, or call
+`./slurm-agentic-engineering/bin/ae`.
 
 ## 4. How do I specify a hypothesis/experiment?
-Tell Claude in plain words. It writes `exp/<expid>.sh`:
+Tell Claude in plain words. It writes `artifacts/exp/<expid>.sh`:
 ```bash
 #EXP gpus=1 cpus=4 time=08:00:00 after=<other-expid>
 # HYPOTHESIS: <one or two lines>
@@ -55,18 +68,19 @@ finished phase must be skippable in seconds.
 ae tinker <id> < brief.md          # branch + brief + launch, one step
 ae tinker <id> --gpu < brief.md    # only if the work truly needs a GPU
 ```
-The brief (from `templates/inv.md`) states the Objective, the Scope, a **Do NOT** section, a
+The brief (from `templates/inv.md`, saved in `artifacts/inv/<id>/brief.md`) states the Objective, the Scope, a **Do NOT** section, a
 Success criterion as an exact command, and the report format. The tinker receives the brief,
 `lib/tinker-bootstrap.md`, and a least-privilege allowlist. It can run tests and the git
-commands its allowlist names (commit, push to `inv/<id>`; not `fetch`, `merge` or `reset --hard`). It
+commands its allowlist names (commit, push to its own branch; not `fetch`, `merge` or `reset --hard`). It
 **cannot** submit jobs, push to the authoritative branch, force-push, run `rm -rf`, or ssh out.
 
 ## 6. How does validated code get promoted?
 ```
-ae report <id>     # its report + the commits on inv/<id>
+ae report <id>     # its report + the commits on its branch
 ae accept <id>     # squash-merge into the authoritative branch, push
 ```
-You review before you accept. The `inv/<id>` branch stays as the archive of work in progress.
+You review before you accept. `ae accept` refuses while anything is staged, because the squash
+commit takes the whole index, and it refuses a branch that changes research workspace files. The tinker branch (`<AE_INV_PREFIX>/<id>`) stays as the archive of work in progress.
 A failed investigation is simply never accepted; nothing is deleted.
 
 ## 7. How does it launch an experiment?
@@ -75,15 +89,21 @@ ae submit <expid> [--after a,b] [--replace]
 ```
 The steps, in order:
 1. Check that the laptop is on `AE_BRANCH`.
-2. Refuse if the expid is already queued or running (`--replace` cancels it first).
-3. Check the submit quota: refuse when it is full. Over the GPU quota, only print a note: the job pends.
-4. Refuse a dirty tree, push, and resolve the sha.
+2. Refuse a dirty code tree (every research workspace is left out of the check).
+3. Refuse if this workspace's last job for the expid is still queued or running, by its ledger job
+   id, unless `--replace` is given. Another workspace's job with the same expid does not count.
+   Then push and resolve the sha. With `--allow-dirty`, commit the code changes first (never
+   workspace files); if that commit fails or leaves anything dirty, stop without submitting.
+4. Resolve the pool (`part=general|auto`), then check its submit quota: refuse when it is full (the
+   job being replaced counts as freed only when it is in that pool). Over the GPU quota, only
+   print a note: the job pends.
 5. Generate a self-contained job script, check its syntax, and copy it to the cluster.
-6. Create a **detached worktree** at that sha (once per expid and sha).
-7. `sbatch`, then write the ledger line, which records the project `sha` and the recipe `expsha`.
+6. Create a **detached worktree** at that sha (once per expid and code id; a sparse checkout without the research workspaces).
+7. With `--replace`, cancel the live job now, after every other step passed. Then `sbatch`, and
+   write the ledger line, which records the project `sha` and the recipe `expsha`.
 
 Dependencies use `afterany`, and each job checks its own precondition. Related commands:
-`ae cancel <expid>`, `ae slurm ...` (quoted Slurm queries; job control on this project's jobs only), `ae attach [tier]`, and `ae investigate <id>` / `ae launch <id>` (the two
+`ae cancel <expid>`, `ae slurm ...` (quoted Slurm queries; job control on any job of your Slurm user), `ae attach [tier]`, and `ae investigate <id>` / `ae launch <id>` (the two
 halves of `ae tinker`).
 
 ## 8. How do results return?
@@ -91,16 +111,32 @@ The job writes small distillates to `$AE_RESULTS`. Then run:
 ```
 ae harvest          # anything finished and not yet harvested
 ```
+Runs are keyed by the code id (a hash of the commit's tree without the research workspaces),
+so a research-only commit keeps the same `$AE_RESULTS` and pinned worktree.
+
 For each finished experiment, `ae harvest`:
-- rsyncs `results/<expid>/` and appends one line to `state/FINDINGS.md`;
+- rsyncs into `artifacts/results/<expid>/` and appends one line to `logs/FINDINGS.md`;
 - saves a 40-line log tail;
-- copies the generated job script to `results/<expid>/job.sh`, so the folder fully describes what
+- copies the generated job script to `artifacts/results/<expid>/job.sh`, so the folder fully describes what
   produced it.
 
-It refuses to mark an experiment harvested if the remote had artifacts and none were copied. The
-marker `results/<expid>/.harvested` holds the commit, the recipe hash and the job id, so a
-resubmission with the same commit and recipe is harvested again. The previous harvest moves to
-`results/<expid>/.prev-<oldjob>-<time>/`. Such a resubmission writes to the same `$AE_RESULTS` directory
+It marks nothing it could not read or copy: an ssh failure, a failed or partial rsync, or a remote
+with artifacts of which none were copied leaves the experiment unharvested. It copies into a
+staging folder first and touches the previous harvest only after the copy is verified, so a
+failed re-harvest leaves the previous one as it was. If the previous harvest cannot be moved
+aside (for example a read-only folder), nothing changes and harvest says how to fix it. Content
+without a marker (after you deleted `.harvested` to re-harvest) moves aside to `.prev-unmarked-*`.
+A staging folder left by an interrupted harvest is removed by the next one. `ae harvest` exits 1
+when a finished job could not be harvested, or when Slurm accounting cannot be read. The job
+preamble records each job that runs in `.ae-jobs` in its results directory, which all jobs of the
+same code and recipe share. A job not in that record (or without a results directory) did not
+run its script there: harvest copies nothing, says so, and exits 1. The agent decides why and
+what to do: resubmit, or `ae harvest <expid> --never-ran` to record it (FINDINGS `never-ran`;
+the marker gains `nostart=<job>`; the folder keeps what it holds). Results written before the
+record existed are harvested as before. The
+marker `artifacts/results/<expid>/.harvested` holds the code id, the recipe hash and the job id, so a
+resubmission with the same code and recipe is harvested again. The previous harvest moves to
+`artifacts/results/<expid>/.prev-<oldjob>-<time>/`. Such a resubmission writes to the same `$AE_RESULTS` directory
 on the cluster, so phases whose done-check already passes are skipped. To recompute them, change the
 recipe (a new `expsha`) or remove the old outputs first.
 
@@ -109,11 +145,11 @@ return more, fix the job; raise the cap only as a deliberate decision. Checkpoin
 never come home.
 
 ## 9. How does it decide the next experiment?
-You and Claude read `results/` and `FINDINGS.md`, update `STATE.md`, and write the next
-`exp/*.sh`. Submit pre-declared chains up front with `--after`, so they need no supervision.
-Record judgement calls in `state/DECISIONS.md`.
+You and Claude read `artifacts/results/` and `logs/FINDINGS.md`, update `logs/STATE.md` and
+`reports/report.md`, and write the next `artifacts/exp/*.sh`. Submit pre-declared chains up front
+with `--after`, so they need no supervision. Record judgement calls in `logs/DECISIONS.md`.
 
-**Automatic harvest:** run `bin/ae-watch` as a background task. It wakes the agent only when a job
+**Automatic harvest:** run `bin/ae-watch -w <workspace>` as a background task. It wakes the agent only when a job
 ends, and the agent then runs `ae harvest`. Do not build an agent polling loop (`agent.md`). A
 scheduled check-in (for example Claude Code's `/loop`) is fine when the owner asks for one.
 
@@ -123,7 +159,7 @@ Babel has three standby tiers:
 - **preempt GPU** — each uses 1 of the preempt GPU quota.
 - **general GPU** — each uses 1 of the general GPU quota; not preemptible.
 
-Start times are not fixed; the agent measures them on the first run (`cluster/CARD.md`).
+Start times are not fixed; the agent measures them on the first run (`project/cluster/CARD.md`).
 `ae pool cpu` holds CPU standby only. Plain `ae pool` also holds GPU standby in both pools (4 GPUs
 of quota with the default sizes), and `--gpu` takes whichever GPU standby is running. Which tiers to
 hold is the owner's preference or the agent's measured choice. Tinkering defaults to CPU.
@@ -143,10 +179,21 @@ as follows:
   every dirty dev worktree**.
 - **Tinker lost** → run `ae launch <id>` again. The tinker re-orients from the brief and
   its own `git log`.
-- **Laptop restarted** → `cd <repo>/slurm-agentic-engineering && claude`. The session held no state.
-- **A job genuinely FAILED** → read `ae logs <expid>` for a bounded slice, and `LEDGER.jsonl` for
-  the exact sha. The harness never retries it automatically; this is by design.
+- **Laptop restarted** → `cd <repo>/slurm-agentic-engineering && claude`, and name the workspace
+  to resume. The session held no state; the newest handover says where it stopped.
+- **A job genuinely FAILED** → read `ae logs <expid>` for a bounded slice, and `logs/LEDGER.jsonl`
+  for the exact sha. The harness never retries it automatically; this is by design.
 
 ## 12. What does a fresh session read first?
-`CLAUDE.md` → `agent.md` (auto-loaded) → `bin/ae paths` (first run if `config.sh` is missing) → `state/STATE.md` → `state/CHECKLIST.md` → `cluster/CARD.md` →
-`PROJECT.md` → `ae status`. This is about 250 lines. Read everything else with grep, on demand.
+`CLAUDE.md` → `agent.md` (auto-loaded) → `bin/ae -w <workspace> paths` (agent.md "Session
+bootstrap" decides from its `workspace` and `first run` lines, and from whether you asked to
+create or to resume) → `logs/STATE.md` → `logs/CHECKLIST.md` → newest
+`handover/*.md` → `project/cluster/CARD.md` → `project/PROJECT.md` → `ae status`. This is about
+300 lines. Read everything else with grep, on demand.
+
+## 13. Can several studies share one project?
+Yes. Create one workspace per study (`ae -w research/<name> init --no-claude-md`). Each has its own config,
+ledger, cluster directory, tinker branch prefix and standby names, so their jobs, results and
+branches never mix. Commands act only on the workspace you name. To start a fresh study, create a
+new workspace rather than resetting an old one. Run `ae setup` once for each new workspace: it
+creates the workspace's own cluster directory (`ae submit` also creates the folders it writes to).
