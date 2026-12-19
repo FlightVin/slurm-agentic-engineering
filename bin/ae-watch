@@ -3,43 +3,64 @@
 # ae-watch -- cheap, deterministic job-event watcher (no agent, no tokens).
 #
 # Polls Slurm (one sacct call per cycle, over the existing ssh link) for the jobs
-# in state/LEDGER.jsonl and EXITS printing one line as soon as something needs the
+# in the workspace ledger (logs/LEDGER.jsonl) and EXITS printing one line as soon as something needs the
 # orchestrator's judgement:
 #   JOB EVENT: FAIL <job-name>(<jobid>)=<STATE>; DONE <job-name>(<jobid>); ...
 # Run it as a background task; its exit is the wake-up. Re-arm it after handling.
 #
 # It reports THAT something happened, never what to do about it.
-# Watermark: <workspace>/.ae-watch-wm records events already reported, so the same
+# Watermark: <workspace>/logs/.ae-watch-wm records events already reported, so the same
 # event is not reported twice. It is notification bookkeeping ONLY -- Slurm stays
 # the authority for job state. Delete it to re-report everything.
 #
-# Usage: ae-watch [--once] [--interval S] [--max-hours H]
+# Usage: ae-watch -w <workspace> [--once] [--interval S] [--max-hours H]
 #                 [--suppress-done REGEX]      routine completions to stay quiet about
 #                 [--when-complete REGEX:N:LABEL]  one event when N matching expids are COMPLETED
 #   --once        one check; prints events (exit 0) or nothing (exit 3)
 # Failures (any terminal state other than COMPLETED) are ALWAYS reported.
 # ==========================================================================
 set -uo pipefail
-AE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-AE_HOME="${AE_HOME:-$AE_DIR}"
-LEDGER="$AE_HOME/state/LEDGER.jsonl"
-[ -f "$AE_HOME/config.sh" ] || { echo "ae-watch: no $AE_HOME/config.sh (run ae init)" >&2; exit 2; }
-# shellcheck disable=SC1091
-. "$AE_HOME/config.sh"
-[ -n "${AE_HOST:-}" ] || { echo "ae-watch: AE_HOST not set" >&2; exit 2; }
+# The harness: follow symlinks to this script (a link to bin/ae on PATH), but keep a symlinked
+# harness directory logical, so its parent stays the host repository. lib/workspace.sh resolves it.
+_s="${BASH_SOURCE[0]}"
+while [ -L "$_s" ]; do _t=$(readlink "$_s"); case "$_t" in /*) _s="$_t";; *) _s="$(dirname "$_s")/$_t";; esac; done
+AE_DIR="$(cd "$(dirname "$_s")/.." && pwd)"
+AE_PROG=ae-watch
+WS_DIE_CODE=2   # a setup error exits 2: 1 must never look like an event or a transient failure
+# shellcheck source=../lib/workspace.sh
+. "$AE_DIR/lib/workspace.sh" || { echo "ae-watch: cannot load $AE_DIR/lib/workspace.sh" >&2; exit 2; }
 
-ONCE=0; IV=180; MAXH=15; SUPPRESS=""; WHEN=()
+ONCE=0; IV=180; MAXH=15; SUPPRESS=""; WHEN=(); WS_FLAG=""
 while [ $# -gt 0 ]; do
     case "$1" in
+        -w|--workspace|--workspace=?*)
+            [ -z "$WS_FLAG" ] || { echo "ae-watch: the workspace is given twice" >&2; exit 2; }
+            case "$1" in --workspace=*) WS_FLAG="${1#*=}"; shift;;
+                         *) [ -n "${2:-}" ] || { echo "ae-watch: $1 needs a workspace path" >&2; exit 2; }; WS_FLAG="$2"; shift 2;; esac;;
         --once) ONCE=1; shift;;
-        --interval) IV="$2"; shift 2;;
-        --max-hours) MAXH="$2"; shift 2;;
-        --suppress-done) SUPPRESS="$2"; shift 2;;
-        --when-complete) WHEN+=("$2"); shift 2;;
+        --interval|--max-hours|--suppress-done|--when-complete)
+            [ $# -ge 2 ] && [ -n "$2" ] || { echo "ae-watch: $1 needs a value" >&2; exit 2; }
+            case "$1" in --interval) IV="$2";; --max-hours) MAXH="$2";; --suppress-done) SUPPRESS="$2";;
+                         *) case "$2" in *:[1-9]*:?*) ;; *) echo "ae-watch: --when-complete takes REGEX:N:LABEL with N >= 1" >&2; exit 2;; esac
+                            n="${2#*:}"; n="${n%%:*}"; case "$n" in *[!0-9]*) echo "ae-watch: --when-complete N must be a number" >&2; exit 2;; esac
+                            WHEN+=("$2");; esac
+            shift 2;;
         *) echo "ae-watch: unknown argument $1" >&2; exit 2;;
     esac
 done
-WM="$AE_HOME/.ae-watch-wm"; touch "$WM"
+# Exit 2 (not 1) on a setup error: 1 must never look like an event or a transient failure.
+( ws_select "$WS_FLAG"; ws_require ) || exit 2
+ws_select "$WS_FLAG"
+[ -f "$AE_CONFIG" ] || { echo "ae-watch: no $AE_CONFIG (run ae -w <workspace> init)" >&2; exit 2; }
+# shellcheck disable=SC1090
+. "$AE_CONFIG"
+[ -n "${AE_HOST:-}" ] || { echo "ae-watch: AE_HOST not set" >&2; exit 2; }
+for v in "$IV" "$MAXH"; do   # positive whole numbers: 0 or empty would poll Slurm in a busy loop
+    case "$v" in ''|*[!0-9]*) v=0;; esac
+    [ "$((10#$v))" -gt 0 ] || { echo "ae-watch: --interval and --max-hours take positive whole numbers" >&2; exit 2; }
+done
+IV=$((10#$IV)); MAXH=$((10#$MAXH))     # base 10: a leading 0 (08, 09) is not octal
+WM="$WATERMARK"; mkdir -p "$LOGS_DIR"; touch "$WM"
 deadline=$(( $(date +%s) + MAXH * 3600 ))
 
 check() {   # prints the event string (possibly empty); returns 1 on a transient ssh failure

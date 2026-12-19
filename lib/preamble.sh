@@ -7,14 +7,14 @@
 #     - done-predicate is eval'd; if it succeeds the phase is SKIPPED.
 #       This is what makes a requeue cheap: Slurm re-runs the whole script
 #       from the top, and finished phases must cost seconds.
-#   $AE_RUNDIR    per-experiment scratch, keyed <sha>-<expsha> (compute-side)
+#   $AE_RUNDIR    per-experiment scratch, keyed <code id>-<expsha> (compute-side)
 #   $AE_RESULTS   write small distillates here; only THIS is harvested
-#   $AE_ROOT      the remote harness root (jobs/, code/, results/, ...); stable across runs
+#   $AE_ROOT      this workspace's AE_REMOTE_ROOT (jobs/, code/, results/, ...); stable across runs
 #
 # CROSS-EXPERIMENT DATA CONTRACT -- read this before chaining anything:
-#   $AE_RUNDIR/$AE_RESULTS are keyed by <expid>/<sha>-<expsha>. A DOWNSTREAM
+#   $AE_RUNDIR/$AE_RESULTS are keyed by <expid>/<code id>-<expsha>. A DOWNSTREAM
 #   experiment cannot compute those paths, so it can never read them. Anything a
-#   later experiment must consume goes to a PROJECT path (see PROJECT.md).
+#   later experiment must consume goes to a PROJECT path (see project/PROJECT.md).
 #   Variables a phase uses must be EXPORTed -- `phase` runs a child shell.
 # ==========================================================================
 set -uo pipefail          # deliberately NOT -e: a killed child must not abort
@@ -23,7 +23,8 @@ set -uo pipefail          # deliberately NOT -e: a killed child must not abort
 # must be EXPORTED, not merely set. (Caught by the smoke test: $AE_SHA came
 # through empty inside a phase while $AE_RESULTS worked, because the latter was
 # expanded by the parent shell at call time.)
-export AE_EXPID AE_SHA AE_ROOT AE_CODE AE_RUNDIR AE_RESULTS
+AE_AFTER_JOBS="${AE_AFTER_JOBS:-}"   # job ids this job runs after (ae submit --after), space-separated
+export AE_EXPID AE_SHA AE_ROOT AE_CODE AE_RUNDIR AE_RESULTS AE_AFTER_JOBS
 SECONDS=0
 AE_STATUS=0
 exec > >(while IFS= read -r l; do printf '[%s] %s\n' "$(date '+%F %T')" "$l"; done) 2>&1
@@ -41,6 +42,9 @@ log "restart=${SLURM_RESTART_COUNT:-0}  qos=${SLURM_JOB_QOS:-?}  part=${SLURM_JO
 [ "${SLURM_RESTART_COUNT:-0}" -gt 0 ] && log "*** REQUEUE ATTEMPT #${SLURM_RESTART_COUNT} (appending to same log) ***"
 
 mkdir -p "$AE_RUNDIR" "$AE_RESULTS"
+# The run record: this job's script ran here. ae harvest reads it to tell which jobs of the same
+# code and recipe (they share $AE_RESULTS) wrote results, and which never started.
+echo "${SLURM_JOB_ID:-?}" >> "$AE_RESULTS/.ae-jobs"
 # Preemption notice for the child. USR1 reaches only this shell (--signal=B:USR1), and
 # the child is SIGKILLed within ~1 s of the SIGTERM that follows (measured 2026-10-22 with
 # scontrol requeue). A child that must checkpoint in the grace window watches this file.

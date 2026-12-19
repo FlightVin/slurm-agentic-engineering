@@ -5,6 +5,7 @@
 # Runs ONLY on the laptop. Reaches the cluster over a multiplexed ssh
 # connection. Holds no daemon, no state file that Slurm could contradict.
 #
+#   ae -w <workspace> <command>   every command except help/paths needs a workspace
 #   ae help            full command list
 #   ae doctor          verify the environment end to end
 # ==========================================================================
@@ -13,45 +14,100 @@ set -uo pipefail
 die()  { echo "ae: $*" >&2; exit 1; }
 info() { echo "  $*"; }
 
-# --- three locations, resolved once ---------------------------------------
+# --- three locations, resolved once (lib/workspace.sh) ----------------------
 #   AE_DIR   this harness (bin/, lib/, templates/, scripts/, selftest/); never holds
-#            project data.
-#   AE_HOME  the project WORKSPACE: config.sh, PROJECT.md, cluster/CARD.md, state/,
-#            exp/, inv/, results/, log/. Default: the harness directory itself; the
-#            harness .gitignore keeps every workspace path out of the harness repo.
-#   REPO     the project's git repository (what is pinned and run on the cluster).
+#            research state.
+#   AE_HOME  the selected research WORKSPACE (-w <path> or AE_HOME; a relative path is
+#            relative to REPO, never to the working directory). No default, no fallback.
+#            Layout: project/ logs/ artifacts/ handover/ reports/ (lib/workspace.sh).
+#   REPO     the host git repository (what is pinned and run on the cluster).
 #            Default: the directory that contains the harness.
-AE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-AE_HOME="${AE_HOME:-$AE_DIR}"
-REPO="${AE_REPO:-$(cd "$AE_DIR/.." && pwd)}"
-STATE="$AE_HOME/state"; LEDGER="$STATE/LEDGER.jsonl"
+# The harness: follow symlinks to this script (a link to bin/ae on PATH), but keep a symlinked
+# harness directory logical, so its parent stays the host repository. lib/workspace.sh resolves it.
+_s="${BASH_SOURCE[0]}"
+while [ -L "$_s" ]; do _t=$(readlink "$_s"); case "$_t" in /*) _s="$_t";; *) _s="$(dirname "$_s")/$_t";; esac; done
+AE_DIR="$(cd "$(dirname "$_s")/.." && pwd)"
+AE_PROG=ae
+# shellcheck source=../lib/workspace.sh
+. "$AE_DIR/lib/workspace.sh" || { echo "ae: cannot load $AE_DIR/lib/workspace.sh" >&2; exit 2; }
+WS_FLAG=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -w|--workspace) [ -n "${2:-}" ] || die "$1 needs a workspace path"
+                        [ -z "$WS_FLAG" ] || die "the workspace is given twice"; WS_FLAG="$2"; shift 2;;
+        --workspace=*)  [ -z "$WS_FLAG" ] || die "the workspace is given twice"
+                        WS_FLAG="${1#*=}"; [ -n "$WS_FLAG" ] || die "--workspace= needs a path"; shift;;
+        *) break;;
+    esac
+done
+case "${1:-help}" in help|-h|--help) ;; *) ws_select "$WS_FLAG";; esac
+# The workspace goes BEFORE the command. A -w after it would otherwise be ignored (or, for most
+# commands, taken as an argument) while AE_HOME silently wins. `ae slurm` passes its arguments to
+# Slurm, where -w is a node list.
+if [ "${1:-}" != slurm ]; then
+    for _a in "${@:2}"; do
+        case "$_a" in -w|--workspace|--workspace=*) die "put -w/--workspace before the command: ae -w <workspace> ${1:-} ...";; esac
+    done
+fi
+REQUIRED_CONFIG="AE_HOST AE_REMOTE_REPO AE_BRANCH AE_PARTITION AE_QOS_GPU AE_QOS_CPU"
+# Slurm states of a job that has not finished (requeue states included: a preempted job passes
+# through them; PR counts too, because a preempted job with --requeue is listed as PREEMPTED
+# before it requeues). Pass with -t: with -j, squeue also lists a job that has just finished.
+LIVE_STATES="PD,R,S,CG,CF,PR,RQ,RH,RF,RD,SE,ST,RS,SI,SO"
 
 load_config() {
-    [ -f "$AE_HOME/config.sh" ] || die "no site config at $AE_HOME/config.sh
-    Run 'ae init' (creates it from the Babel config.example.sh), then set AE_REMOTE_REPO and AE_BRANCH."
-    # shellcheck disable=SC1091
-    . "$AE_HOME/config.sh"
+    ws_require; ws_require_git
+    [ -f "$AE_CONFIG" ] || die "no site config at $AE_CONFIG
+    Run 'ae -w $(ws_rel "$AE_HOME") init' (creates it from config.example.sh), then set AE_REMOTE_REPO and AE_BRANCH."
+    grep -q '{{WORKSPACE_' "$AE_CONFIG" && die "$AE_CONFIG still holds template placeholders ({{WORKSPACE_...}}).
+    It was copied by hand. Move it out of the workspace (ae init never overwrites), run 'ae -w $(ws_rel "$AE_HOME") init',
+    then copy your own settings (AE_REMOTE_REPO, AE_BRANCH, ...) into the new file."
+    # shellcheck disable=SC1090
+    . "$AE_CONFIG"
     # Optional settings: unset = feature off / documented default.
-    : "${AE_REMOTE:=origin}" "${AE_REMOTE_ROOT:=\$HOME/ae}"
+    : "${AE_REMOTE:=origin}"
+    ws_unique_defaults           # AE_REMOTE_ROOT, AE_INV_PREFIX, AE_DBG_*_NAME (lib/workspace.sh)
     : "${AE_PARTITION_GEN:=}" "${AE_QOS_GEN:=}" "${AE_GEN_MAX_GPUS:=0}" "${AE_GEN_MAX_SUBMIT:=0}"
     : "${AE_GEN_MAX_SECONDS:=0}" "${AE_GEN_MAX_RUNNING:=0}"
     : "${AE_DEFAULT_CPUS:=4}" "${AE_DEFAULT_TIME:=08:00:00}" "${AE_SIGNAL:=B:USR1@120}"
-    : "${AE_DBG_NAME:=ae-dbg}" "${AE_DBG_GPUS:=1}" "${AE_DBG_CPUS:=4}" "${AE_DBG_TIME:=24:00:00}" "${AE_DBG_POOL:=0}"
-    : "${AE_DBG_CPU_NAME:=ae-dbg-cpu}" "${AE_DBG_CPU_CPUS:=4}" "${AE_DBG_CPU_TIME:=12:00:00}" "${AE_DBG_CPU_POOL:=2}"
-    : "${AE_DBG_GEN_NAME:=ae-dbg-gen}" "${AE_DBG_GEN_GPUS:=1}" "${AE_DBG_GEN_CPUS:=4}" "${AE_DBG_GEN_TIME:=24:00:00}" "${AE_DBG_GEN_POOL:=0}"
+    : "${AE_DBG_GPUS:=1}" "${AE_DBG_CPUS:=4}" "${AE_DBG_TIME:=24:00:00}" "${AE_DBG_POOL:=0}"
+    : "${AE_DBG_CPU_CPUS:=4}" "${AE_DBG_CPU_TIME:=12:00:00}" "${AE_DBG_CPU_POOL:=2}"
+    : "${AE_DBG_GEN_GPUS:=1}" "${AE_DBG_GEN_CPUS:=4}" "${AE_DBG_GEN_TIME:=24:00:00}" "${AE_DBG_GEN_POOL:=0}"
     : "${AE_MAX_GPUS_PER_USER:=0}" "${AE_MAX_SUBMIT:=100}" "${AE_HARVEST_MAX_KB:=20480}"
-    : "${AE_DBG_EXCLUDE:=}" "${AE_INV_PREFIX:=inv}"
+    : "${AE_DBG_EXCLUDE:=}"
     # Tinker branches are $AE_INV_PREFIX/<id>. Change the prefix when another agent works in the
-    # same git remote, so branch names cannot collide. Local and remote brief dirs stay inv/<id>.
+    # same git remote, so branch names cannot collide. Brief dirs stay artifacts/inv/<id> (local) and inv/<id> (remote).
     case "$AE_INV_PREFIX" in ''|*[!A-Za-z0-9._-]*) die "config.sh: AE_INV_PREFIX must be a plain name (got '$AE_INV_PREFIX')";; esac
     : "${AE_AGENT_CMD:=claude --permission-mode acceptEdits}"
     local v
-    for v in AE_HOST AE_REMOTE_REPO AE_BRANCH AE_PARTITION AE_QOS_GPU AE_QOS_CPU; do
+    for v in $REQUIRED_CONFIG; do
         [ -n "${!v:-}" ] || die "config.sh: $v is not set (see config.example.sh)"
     done
     [ -z "$AE_PARTITION_GEN" ] || [ -n "$AE_QOS_GEN" ] || die "config.sh: AE_PARTITION_GEN is set but AE_QOS_GEN is not"
-    mkdir -p "$STATE" "$AE_HOME/results" "$AE_HOME/exp" "$AE_HOME/inv"
+    ws_check_unique
+    mkdir -p "$LOGS_DIR" "$RESULTS_DIR" "$EXP_DIR" "$INV_DIR"
     touch "$LEDGER"
+}
+# first_run_done: true when the workspace's first run finished. Only a DATED log line counts
+# ("- 2026-12-18 first run complete"; the template's comment mentions the phrase undated). A log
+# from before research workspaces ("<date> ... first-run setup"), or one with no first-run step
+# entries at all while the ledger has submissions (a migrated legacy study), counts as done.
+first_run_done() {
+    local log="$AE_HOME/$WS_IMPL_LOG" d='[0-9]{4}-[0-9]{2}-[0-9]{2}'
+    [ -f "$AE_HOME/$WS_MIGRATED" ] && return 0           # a migrated study had its first run already
+    grep -qiE "^[-*#[:space:]]*$d.*first run complete" "$log" 2>/dev/null && return 0
+    grep -qiE "$d.*first-run setup" "$log" 2>/dev/null && return 0
+    ! grep -qiE "^[-*#[:space:]]*$d.*first run: step" "$log" 2>/dev/null && [ -s "$LEDGER" ]
+}
+# valid_name <what> <value>: expids and tinker ids become file and branch names: plain names only.
+valid_name() { case "$2" in ''|.*|*..*|*[!A-Za-z0-9._-]*) die "invalid $1 '$2' (letters, digits, '.', '_', '-'; not starting with '.')";; esac; }
+# config_state: offline summary of the workspace config for `ae paths` (no network, no die).
+config_state() {
+    [ -f "$AE_CONFIG" ] || { echo "MISSING: ae -w $(ws_rel "$AE_HOME") init"; return; }
+    grep -q '{{WORKSPACE_' "$AE_CONFIG" && { echo "INVALID: template placeholders left; move it out of the workspace, then run ae init"; return; }
+    local miss; miss=$(bash -c '. "$1" >/dev/null 2>&1; shift; for v in "$@"; do [ -n "${!v:-}" ] || printf "%s " "$v"; done' \
+                       _ "$AE_CONFIG" $REQUIRED_CONFIG)
+    if [ -n "$miss" ]; then echo "INCOMPLETE: set ${miss% }"; else echo "complete"; fi
 }
 has_gen() { [ -n "$AE_PARTITION_GEN" ]; }   # optional second (e.g. non-preemptible) pool
 
@@ -84,15 +140,25 @@ require_branch() {
 
 # Dirty-tree policy: REFUSE by default. A run must be attributable to a commit.
 # --allow-dirty commits everything to the authoritative branch first.
+# Research workspaces are left out of both the check and the autocommit (lib/workspace.sh):
+# their state is committed on its own, and the recipe is pinned by its hash (expsha).
 resolve_sha() {
     local allow_dirty="${1:-0}"
-    if [ -n "$(git_repo status --porcelain)" ]; then
+    if [ -n "$(ws_repo_status)" ]; then
         if [ "$allow_dirty" = "1" ]; then
-            git_repo add -A
-            git_repo commit -q -m "ae: autocommit before submit" || true
+            ws_excludes
+            # git add exits 1 when an exclude names a git-ignored path, after staging the rest; the
+            # commit and the re-check below decide whether the code is committed.
+            git_repo add -A -- ':/' ${WS_EXCL[@]+"${WS_EXCL[@]}"} 2>/dev/null
+            git_repo commit -q -m "ae: autocommit before submit" -- ':/' ${WS_EXCL[@]+"${WS_EXCL[@]}"} \
+                || die "--allow-dirty: the autocommit failed (see git's message above); nothing was submitted."
+            # Never pin a commit that lacks the code: a failed or partial commit must stop here.
+            [ -z "$(ws_repo_status)" ] || die "--allow-dirty: the tree is still dirty after the autocommit; nothing was submitted.
+$(ws_repo_status | sed 's/^/    /')"
         else
-            die "working tree is dirty. Commit it, or pass --allow-dirty.
-    A run must be reproducible from a commit; unpushed code cannot be materialised."
+            die "working tree is dirty (research workspaces aside). Commit it, or pass --allow-dirty.
+    A run must be reproducible from a commit; unpushed code cannot be materialised.
+$(ws_repo_status -uall | head -5 | sed 's/^/    /')"
         fi
     fi
     git_repo push -q "$AE_REMOTE" "HEAD:$AE_BRANCH" 2>/dev/null \
@@ -100,11 +166,31 @@ resolve_sha() {
     git_repo rev-parse HEAD
 }
 
-# expsha pins the RECIPE. The workspace (exp/, state/, ...) is outside the project's
-# git tracking, so editing an exp/*.sh does not dirty the tree and would otherwise
-# change what runs at the "same" sha.
-ledger_add() { printf '{"expid":"%s","jobid":"%s","sha":"%s","expsha":"%s","submitted":"%s","deps":"%s"}\n' \
-                 "$1" "$2" "$3" "$5" "$(date -u +%FT%TZ)" "${4:-}" >> "$LEDGER"; }
+# expsha pins the RECIPE. The clean-tree check leaves research workspaces out, so editing
+# an artifacts/exp/*.sh never blocks a submission and would otherwise change what runs
+# at the "same" sha.
+ledger_add() { printf '{"expid":"%s","jobid":"%s","sha":"%s","expsha":"%s","code":"%s","submitted":"%s","deps":"%s"}\n' \
+                 "$1" "$2" "$3" "$5" "$6" "$(date -u +%FT%TZ)" "${4:-}" >> "$LEDGER"; }
+# The research workspaces are tracked in the host repository, so a commit can differ from the
+# previous one in research state only. The CODE id ignores them: a hash of the commit's tree
+# listing without every directory that holds a workspace marker (7 hex digits, like a short sha).
+# Runs key their pinned worktree, run dir and results dir by it, so a research-only commit
+# neither re-runs finished phases nor adds a worktree. The ledger still records the commit sha.
+# NUL-delimited git output throughout: git quotes names with '"', '\', tab or newline otherwise.
+tree_roots() {   # tree_roots <commit>: the workspace roots in that commit's tree
+    git_repo ls-tree -r -z --name-only --full-tree "$1" 2>/dev/null \
+        | while IFS= read -r -d '' f; do case "$f" in */"$WS_MARKER") printf '%s\n' "${f%/"$WS_MARKER"}";; esac; done
+}
+code_id() {      # code_id <commit>: 7 hex digits; fails (non-zero) when git fails
+    git_repo ls-tree -r -z --full-tree "$1" | python3 -c '
+import hashlib, sys
+marker = ("/" + sys.argv[1]).encode()
+entries = [e for e in sys.stdin.buffer.read().split(b"\0") if e]
+paths = [e.split(b"\t", 1)[1] for e in entries]
+roots = {p[: -len(marker)] for p in paths if p.endswith(marker)}
+keep = [e for e, p in zip(entries, paths) if not any(p.startswith(r + b"/") for r in roots)]
+print(hashlib.sha1(b"\0".join(keep)).hexdigest()[:7])' "$WS_MARKER"
+}
 # Slurm cannot race one job across two pools when QOSes are partition-specific, and
 # `--test-only` does NOT validate the partition/QOS pairing. So we ask each pool
 # separately and take the earlier answer. ISO-8601 start times sort lexicographically.
@@ -121,30 +207,60 @@ hms_to_secs() {   # [D-]HH:MM:SS -> seconds
                1) echo $((10#$d*86400+10#$1));; *) echo "";; esac
 }
 exp_sha() { shasum -a 256 "$(expfile "$1")" | cut -c1-12; }
-ledger_job() { grep "\"expid\": *\"$1\"" "$LEDGER" 2>/dev/null | tail -1 | sed 's/.*"jobid": *"\([^"]*\)".*/\1/'; }
+# Ledger lookups match the expid as a fixed string ("expid":"<id>",): an expid such as run.1 must
+# never select the row of runx1.
+ledger_job() { grep -F "\"expid\":\"$1\"," "$LEDGER" 2>/dev/null | tail -1 | sed 's/.*"jobid": *"\([^"]*\)".*/\1/'; }
 # NEVER pass an empty jobid to squeue/sacct: `squeue -j ""` lists ALL jobs rather
 # than failing, which silently corrupts every caller's logic.
 valid_jobid() { case "${1:-}" in ''|*[!0-9_]*) return 1;; *) return 0;; esac; }
-ledger_expsha() { grep "\"expid\": *\"$1\"" "$LEDGER" 2>/dev/null | tail -1 | sed 's/.*"expsha": *"\([^"]*\)".*/\1/'; }
-ledger_sha() { grep "\"expid\": *\"$1\"" "$LEDGER" 2>/dev/null | tail -1 | sed 's/.*"sha": *"\([^"]*\)".*/\1/'; }
-# Harvest marker: results/<expid>/.harvested holds the ident (<sha7>-<expsha>) and the job id.
+ledger_expsha() { grep -F "\"expid\":\"$1\"," "$LEDGER" 2>/dev/null | tail -1 | sed 's/.*"expsha": *"\([^"]*\)".*/\1/'; }
+ledger_sha() { grep -F "\"expid\":\"$1\"," "$LEDGER" 2>/dev/null | tail -1 | sed 's/.*"sha": *"\([^"]*\)".*/\1/'; }
+# Harvest marker: artifacts/results/<expid>/.harvested holds the ident (<code id>-<expsha>, or
+# <sha7>-<expsha> for ledger rows written before code ids) and the job id.
 # The ident alone is not enough: a resubmission with the same commit and recipe writes to
 # the same remote results dir under a NEW job id, and must be harvested again. A marker
 # without a job= line (written before this rule) matches on the ident only.
-harvest_ident() { echo "$(ledger_sha "$1" | cut -c1-7)-$(ledger_expsha "$1")"; }
+ledger_code() { grep -F "\"expid\":\"$1\"," "$LEDGER" 2>/dev/null | tail -1 | sed -n 's/.*"code": *"\([^"]*\)".*/\1/p'; }
+# ledger_key <expid>: how the latest run is keyed on the cluster: its code id, or (rows written
+# before code ids existed) the 7-character commit sha.
+ledger_key() { local c; c=$(ledger_code "$1"); [ -n "$c" ] && echo "$c" || ledger_sha "$1" | cut -c1-7; }
+harvest_ident() { echo "$(ledger_key "$1")-$(ledger_expsha "$1")"; }
 is_harvested() {
-    local f="$AE_HOME/results/$1/.harvested"
+    local f="$RESULTS_DIR/$1/.harvested"
     [ -f "$f" ] && grep -qxF "$(harvest_ident "$1")" "$f" || return 1
+    local lj; lj=$(ledger_job "$1")
+    grep -qx "nostart=$lj" "$f" && return 0          # recorded as never started
     local jl; jl=$(grep '^job=' "$f" | tail -1)
-    [ -z "$jl" ] || [ "$jl" = "job=$(ledger_job "$1")" ]
+    [ -z "$jl" ] || [ "$jl" = "job=$lj" ]
 }
 ledger_exps(){ sed 's/.*"expid":"\([^"]*\)".*/\1/' "$LEDGER" 2>/dev/null | awk '!seen[$0]++'; }
+# sq "<squeue arguments>": squeue on the cluster, stdout only. Dies when squeue (or ssh) fails, so
+# a Slurm or network failure never reads as "no job" (a duplicate submit, a running job
+# harvested, a live worktree pruned). Callers inside $( ) must pass the failure on: || exit 1.
+sq() {
+    local out rc
+    out=$(rsh "squeue $1 2>/dev/null; echo __rc=\$?")
+    rc=$(sed -n 's/^__rc=//p' <<<"$out" | tail -1)
+    if [ "$rc" != 0 ]; then
+        if [ -n "$rc" ]; then die "squeue failed (exit $rc); nothing was changed"
+        else die "squeue failed (no answer from $AE_HOST); nothing was changed"; fi
+    fi
+    sed '/^__rc=/d' <<<"$out"
+}
+# live_job <expid>: the job id of this workspace's latest submission of <expid> while it has not
+# finished (any LIVE_STATES state, this user only); empty otherwise. Fails when squeue fails.
+live_job() {
+    local j all; j=$(ledger_job "$1"); valid_jobid "$j" || return 0
+    all=$(sq "-h -u \$USER -t $LIVE_STATES -o %i") || return 1
+    if grep -qxF "$j" <<<"$all"; then echo "$j"; fi
+    return 0
+}
 
 # --- #EXP header parsing ---------------------------------------------------
 # Workspace experiments first; the harness's own self-test (selftest/ae-smoke*.sh)
 # is the fallback, so `ae submit ae-smoke` works in a brand-new project.
 expfile() {
-    if [ -f "$AE_HOME/exp/$1.sh" ] || [ ! -f "$AE_DIR/selftest/$1.sh" ]; then echo "$AE_HOME/exp/$1.sh"
+    if [ -f "$EXP_DIR/$1.sh" ] || [ ! -f "$AE_DIR/selftest/$1.sh" ]; then echo "$EXP_DIR/$1.sh"
     else echo "$AE_DIR/selftest/$1.sh"; fi
 }
 exp_meta() {  # exp_meta <expid> <key> <default>
@@ -155,19 +271,86 @@ exp_meta() {  # exp_meta <expid> <key> <default>
 
 # ===========================================================================
 cmd_paths() {   # no config, no network: where everything resolves to
-    echo "harness (AE_DIR):   $AE_DIR"
-    echo "workspace (AE_HOME): $AE_HOME"
-    echo "project repo (REPO): $REPO"
-    echo "config:              $AE_HOME/config.sh $( [ -f "$AE_HOME/config.sh" ] && echo '(present)' || echo '(MISSING: ae init)')"
-    echo "ledger:              $LEDGER $( [ -f "$LEDGER" ] && echo '(present)' || echo '(absent)')"
+    echo "harness (AE_DIR):    $AE_DIR"
+    echo "host repo (REPO):    $REPO"
+    if [ -z "$AE_HOME" ]; then
+        echo "workspace (AE_HOME): (none selected: pass -w <workspace>, relative to the host repo)"
+    else
+        local st="initialised" nest=""
+        [ -f "$AE_HOME/$WS_MARKER" ] || nest=$(ws_nest_of "$AE_HOME")   # workspaces never nest (as init)
+        if [ -n "$nest" ]; then st="NOT A WORKSPACE: it would nest inside or around the workspace $nest"
+        elif [ "$(printf '%s' "$AE_HOME" | tr -d '"\\*?[]' | tr -d '\000-\037')" != "$AE_HOME" ]; then
+            st="NOT A WORKSPACE: a workspace path may not contain \" \\ * ? [ ] or control characters"
+        elif [ ! -d "$AE_HOME" ]; then st="MISSING: create it with ae -w $(ws_rel "$AE_HOME") init"
+        elif ws_is_legacy "$AE_HOME"; then st="LEGACY layout: migrate it (README, 'Migrate a legacy workspace')"
+        elif [ ! -f "$AE_HOME/$WS_MARKER" ]; then
+            # the same rule as init (scripts/reset_project.py ADOPTABLE_FILES): only folders, .gitkeep, .DS_Store
+            if [ -n "$(find "$AE_HOME" -mindepth 1 \( -type l -o \( -type f ! -name .gitkeep ! -name .DS_Store \) \) 2>/dev/null | head -1)" ]; then
+                st="NOT A WORKSPACE: it holds other files, and init never adopts such a directory"
+            else st="NOT INITIALISED: ae -w $(ws_rel "$AE_HOME") init"; fi
+        fi
+        echo "workspace (AE_HOME): $AE_HOME ($st)"
+        if [ -f "$AE_HOME/$WS_MARKER" ]; then
+            echo "config:              $AE_CONFIG ($(config_state))"
+            echo "ledger:              $LEDGER $( [ -f "$LEDGER" ] && echo '(present)' || echo '(absent)')"
+            local fr="not recorded (no dated \"first run complete\" entry in $WS_IMPL_LOG)"
+            first_run_done && fr="complete"
+            echo "first run:           $fr"
+            echo "report:              $AE_HOME/$WS_REPORT $( [ -f "$AE_HOME/$WS_REPORT" ] && echo '(present)' || echo '(absent)')"
+            local ho; ho=$(ls -1 "$AE_HOME/$WS_HANDOVER" 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T.*\.md$' | sort | tail -1)   # dated names only
+            if [ -n "$ho" ]; then echo "latest handover:     $AE_HOME/$WS_HANDOVER/$ho"; else echo "latest handover:     (none)"; fi
+        fi
+    fi
     git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-        && echo "repo branch:         $(git -C "$REPO" rev-parse --abbrev-ref HEAD)" \
+        && echo "repo branch:         $(git -C "$REPO" rev-parse -q --verify HEAD >/dev/null && git -C "$REPO" rev-parse --abbrev-ref HEAD || echo "$(git -C "$REPO" symbolic-ref --short HEAD 2>/dev/null) (no commits)")" \
         || echo "repo branch:         (REPO is not a git work tree)"
+    local all; all=$(ws_roots | paste -sd' ' -)
+    echo "workspaces in repo:  ${all:-(none)}"
+    # Research state that belongs in a workspace but sits elsewhere: say so, and how to fix it.
+    local where into
+    for where in "$AE_DIR" "$REPO"; do
+        ws_is_legacy "$where" || continue
+        local what="the harness directory"; [ "$where" = "$REPO" ] && what="the host repository root"
+        if into=$(ws_migrated_into "$where"); then
+            local ents; ents=$(sed -n 's/^entries=//p' "$REPO/$into/$WS_MIGRATED")
+            echo "note:                the legacy workspace in $what was migrated into $into ($(sed -n 's/^date=//p' "$REPO/$into/$WS_MIGRATED")); delete its legacy entries${ents:+ ($ents)} once the workspace is committed"
+        else
+            echo "note:                $what holds a legacy workspace; migrate it (README, 'Migrate a legacy workspace')"
+        fi
+    done
+    if ! ws_is_legacy "$AE_DIR"; then
+        local e stray=""
+        for e in project logs artifacts handover reports research PROJECT.md cluster context exp inv results log state; do
+            [ -e "$AE_DIR/$e" ] && stray="$stray $e"
+        done
+        [ -z "$stray" ] || echo "note:                research files in the harness directory:$stray -- they belong in a workspace (use absolute workspace paths)"
+    fi
+    return 0
 }
 
-cmd_init() {    # create missing workspace docs + config from templates (never overwrites)
+cmd_init() {    # create the workspace, or add its missing documents (never overwrites)
+    [ -n "$AE_HOME" ] || die "ae init needs the workspace to create or complete: ae -w research/<name> init"
+    ws_is_legacy "$AE_HOME" && die "$AE_HOME uses the legacy layout. Migrate it instead:
+    $(ws_migrate_hint "$AE_HOME")"
+    local a; for a in "$@"; do [ "$a" = "--no-claude-md" ] || die "ae init: unknown option '$a' (only --no-claude-md)"; done
+    ws_require_git
+    git -C "$REPO" check-ignore -q "$(ws_rel "$AE_HOME")/" 2>/dev/null && die "$AE_HOME is git-ignored; research workspaces are tracked in the host repository.
+    Choose a path that git does not ignore, or remove the ignore rule."
+    local ign; ign=$(ws_ignored)
+    [ -z "$ign" ] || die "the host repository's ignore rules would keep workspace files out of git:
+$(sed 's/^/    /' <<<"$ign")
+    Research workspaces are tracked. Each line above names the file and line of the rule. Re-include
+    this workspace at the END of that file (a later !rule wins; the workspace .gitignore still
+    ignores its own bookkeeping): in the host root .gitignore (or .git/info/exclude) add
+        !/$(ws_rel "$AE_HOME")/**
+    and in a deeper .gitignore the same path relative to its folder. Or anchor a rule that is
+    meant for the project only (for example /logs/). Nothing was written."
     command -v python3 >/dev/null || die "python3 is required for ae init"
-    python3 "$AE_DIR/scripts/reset_project.py" --target "$REPO" --workspace "$AE_HOME" --apply --missing-only "$@"
+    # reset_project.py checks the rest: no nesting, no remote names that another workspace uses,
+    # never adopting a directory with other content. It writes nothing when a check fails.
+    python3 "$AE_DIR/scripts/reset_project.py" --target "$REPO" --workspace "$AE_HOME" --apply --missing-only "$@" || return $?
+    git -C "$REPO" check-ignore -q "$(dirname "$(ws_rel "$AE_HOME")")/.DS_Store" 2>/dev/null \
+        || echo "  hint:      git does not ignore .DS_Store; a Finder file in research/ would block ae submit (README, 'Research workspaces')"
 }
 
 cmd_setup() {
@@ -195,7 +378,13 @@ cmd_doctor() {
     echo "== paths =="; cmd_paths | sed 's/^/  /'
     echo "== laptop git =="
     info "branch: $(git_repo rev-parse --abbrev-ref HEAD)   head: $(git_repo rev-parse --short HEAD)   expected: $AE_BRANCH"
-    info "dirty paths: $(git_repo status --porcelain | wc -l | tr -d ' ')"
+    info "dirty paths (code, blocks ae submit): $(ws_repo_status | wc -l | tr -d ' ')"
+    info "uncommitted in this workspace:        $(git_repo status --porcelain -- "$(ws_rel "$AE_HOME")" 2>/dev/null | wc -l | tr -d ' ')"
+    local ign; ign=$(ws_ignored)
+    [ -z "$ign" ] || { info "WARNING: ignore rules keep workspace files out of git (research is tracked; add !/$(ws_rel "$AE_HOME")/** at the end of the host .gitignore):"
+                       sed 's/^/      /' <<<"$ign"; }
+    git_repo check-ignore -q "$(dirname "$(ws_rel "$AE_HOME")")/.DS_Store" 2>/dev/null \
+        || info "hint: git does not ignore .DS_Store; a Finder file in research/ would block ae submit (README, 'Research workspaces')"
     echo "== cluster =="
     rsh "echo '  slurm: '\$(sinfo --version); echo '  qos:   '\$(sacctmgr -n -s show user \$USER format=QOS%60 | tr -s ' '); \
          cd $RREPO 2>/dev/null && echo '  repo:  '\$(git rev-parse --abbrev-ref HEAD)' @ '\$(git rev-parse --short HEAD) || echo '  repo:  MISSING ($RREPO)'; \
@@ -203,7 +392,7 @@ cmd_doctor() {
     echo "== qos (live vs config.sh) =="
     # Quotas drift; config.sh caches them. Print Slurm's live values next to ours so a
     # change is visible, and flag a configured QOS this user does not hold. maxlab*
-    # QOSes pass a dry run on Babel but never schedule in practice (cluster/BABEL.md
+    # QOSes pass a dry run on Babel but never schedule in practice (project/cluster/BABEL.md
     # Addendum A), so they are named as ignored rather than suggested.
     local held q; held=$(rsh "sacctmgr -n -s show user \$USER format=QOS%200" | tr ', ' '\n\n' | grep -v '^$' | sort -u)
     for q in "$AE_QOS_GPU" "$AE_QOS_CPU" ${AE_QOS_GEN:+"$AE_QOS_GEN"}; do
@@ -221,9 +410,11 @@ cmd_doctor() {
     echo "== capacity =="
     local g; g=$(rsh "squeue -h -u \$USER -t R,PD -o '%b' | grep -o 'gpu:[0-9]*' | cut -d: -f2 | paste -sd+ - | bc 2>/dev/null")
     info "gpus in flight: ${g:-0} / ${AE_MAX_GPUS_PER_USER:-?}"
-    info "standby cpu:    $(rsh "squeue -h -u \$USER -n $AE_DBG_CPU_NAME -t R,PD,CF -o %i" | grep -c . || true) / $AE_DBG_CPU_POOL   (default tinkering tier)"
-    info "standby gpu:    $(rsh "squeue -h -u \$USER -n $AE_DBG_NAME -t R,PD,CF -o %i" | grep -c . || true) / $AE_DBG_POOL"
-    has_gen && info "standby gen:    $(rsh "squeue -h -u \$USER -n $AE_DBG_GEN_NAME -t R,PD,CF -o %i" | grep -c . || true) / $AE_DBG_GEN_POOL"
+    n_standby() { local o; o=$(sq "-h -u \$USER -n $1 -t $LIVE_STATES -o %i" 2>/dev/null) || { echo "? (squeue failed)"; return; }
+                  grep -c . <<<"$o"; true; }
+    info "standby cpu:    $(n_standby "$AE_DBG_CPU_NAME") / $AE_DBG_CPU_POOL   (default tinkering tier)"
+    info "standby gpu:    $(n_standby "$AE_DBG_NAME") / $AE_DBG_POOL"
+    has_gen && info "standby gen:    $(n_standby "$AE_DBG_GEN_NAME") / $AE_DBG_GEN_POOL"
     return 0
 }
 
@@ -278,7 +469,8 @@ _release_held() {
 _pool_tier() {
     local name="$1" want="$2" qos="$3" gres="$4" cpus="$5" tlim="$6" part="${7:-$AE_PARTITION}"
     _release_held "$name"
-    local have; have=$(rsh "squeue -h -u \$USER -n $name -t R,PD,CF -o %i" | grep -c . || true)
+    local ids have; ids=$(sq "-h -u \$USER -n $name -t $LIVE_STATES -o %i") || exit 1   # requeueing ones count too
+    have=$(grep -c . <<<"$ids")
     info "standby[$name]: $have alive, want $want"
     local i jid
     for (( i=have; i<want; i++ )); do
@@ -292,14 +484,17 @@ cmd_standby_list() {
 # Oldest RUNNING standby across a comma-separated list of standby names: oldest
 # because PreemptParameters=youngest_first makes it the least likely to be taken next.
 # %S (start time, ISO-8601) sorts correctly as text; %M (elapsed, e.g. 1-02:00:00 vs 9:59) does not.
-oldest_dbg() { rsh "squeue -h -u \$USER -n ${1:-$AE_DBG_CPU_NAME} -t R -o '%S %i' | sort | head -1 | awk '{print \$2}'"; }
+oldest_dbg() {   # fails (non-zero) when squeue fails: pass it on with || exit 1
+    local o; o=$(sq "-h -u \$USER -n ${1:-$AE_DBG_CPU_NAME} -t R -o '%S %i'") || return 1
+    sort <<<"$o" | head -1 | awk '{print $2}'
+}
 
 cmd_attach() {
     load_config; ensure_link
     local tier="${1:-$AE_DBG_CPU_NAME}"
     case "$tier" in gpu) tier="$AE_DBG_NAME,$AE_DBG_GEN_NAME";; gen) tier="$AE_DBG_GEN_NAME";;
                     cpu) tier="$AE_DBG_CPU_NAME";; esac
-    local j; j=$(oldest_dbg "$tier")
+    local j; j=$(oldest_dbg "$tier") || exit 1
     [ -n "$j" ] || die "no RUNNING standby in tier '$tier'. Run: ae pool"
     echo "ssh -t $AE_HOST 'srun --jobid=$j --overlap --pty bash'"
 }
@@ -317,39 +512,35 @@ cmd_submit() {
         esac
     done
     [ -n "$expid" ] || die "usage: ae submit <expid> [--after a,b] [--allow-dirty] [--replace]"
+    valid_name expid "$expid"
     local f; f=$(expfile "$expid"); [ -f "$f" ] || die "no such experiment: $f"
+    # Check the tree before anything changes on the cluster (--replace cancels the live job).
+    [ "$allow_dirty" = 1 ] || [ -z "$(ws_repo_status)" ] || die "working tree is dirty (research workspaces aside). Commit it, or pass --allow-dirty.
+    A run must be reproducible from a commit; unpushed code cannot be materialised.
+$(ws_repo_status -uall | head -5 | sed 's/^/    /')"
 
-    local live; live=$(rsh "squeue -h -u \$USER -n ae-$expid -o %i" | head -1)
+    # Look up the live job by this workspace's ledger, never by job name: another workspace
+    # (or project) on the same account may use the same expid.
+    local live; live=$(live_job "$expid") || exit 1   # live_job dies inside $( ): pass it on
     if [ -n "$live" ]; then
         [ "$replace" = "1" ] || die "$expid already live as job $live (use --replace to cancel and resubmit)"
-        rsh "scancel $live"; info "cancelled $live"
-    fi
-
-    # Quota guards. MaxSubmitPU is a hard cap on how many jobs may exist at all, so
-    # exceeding it is refused. The GPU cap is NOT: Slurm caps ALLOCATED gpus, so a
-    # fleet larger than the quota is legal -- the surplus pends on QOSMaxGRESPerUser
-    # and starts as earlier members finish. Counting RUNNING gpus matches what Slurm
-    # enforces; pending surplus is reported, not refused. Quotas are PER POOL.
-    local ngpu nsub wantgpu wantpart capg caps
-    wantgpu=$(exp_meta "$expid" gpus 1)
-    wantpart=$(exp_meta "$expid" part "$AE_PARTITION")
-    [ "$wantgpu" = "0" ] && wantpart="$AE_PARTITION"      # cpu-only has one home
-    { [ "$wantpart" = "general" ] || [ "$wantpart" = "auto" ]; } && ! has_gen && wantpart="$AE_PARTITION"
-    if has_gen && [ "$wantpart" = "$AE_PARTITION_GEN" ]; then capg=$AE_GEN_MAX_GPUS; caps=$AE_GEN_MAX_SUBMIT
-    else capg=$AE_MAX_GPUS_PER_USER; caps=$AE_MAX_SUBMIT; fi
-    ngpu=$(rsh "squeue -h -u \$USER -t R -p $wantpart -o '%b' | grep -o 'gpu:[0-9]*' | cut -d: -f2 | paste -sd+ - | bc 2>/dev/null")
-    nsub=$(rsh "squeue -h -u \$USER -p $wantpart -o %i | wc -l")
-    if [ "${capg:-0}" -gt 0 ] && [ $(( ${ngpu:-0} + wantgpu )) -gt "$capg" ]; then
-        info "note: ${ngpu:-0} gpus already RUNNING on $wantpart (quota $capg); this job will pend on \
-QOSMaxGRESPerUser until one frees. That is expected for a fleet larger than the quota."
-    fi
-    if [ "${caps:-0}" -gt 0 ] && [ "${nsub:-0}" -ge "$caps" ]; then
-        die "$wantpart: already ${nsub} jobs submitted (cap $caps); the next would pend on QOSMaxSubmit."
+        # --replace cancels it just before sbatch, after every other step has passed.
     fi
 
     local sha; sha=$(resolve_sha "$allow_dirty") || exit 1
     local esha; esha=$(exp_sha "$expid")
     local short=${sha:0:7}
+    git_repo rev-parse -q --verify "$sha^{commit}" >/dev/null || die "commit $sha not found"
+    local key; key=$(code_id "$sha") && [ ${#key} -eq 7 ] || die "could not compute the code id of $sha"
+    # da39a3e: the hash of nothing -- the commit holds no file outside the research workspaces
+    [ "$key" != da39a3e ] || die "commit ${sha:0:7} holds no project code outside the research workspaces.
+    A run executes project code: commit the project's code to $AE_BRANCH first."
+    # Sparse checkout patterns: everything but the research workspaces of that commit (glob
+    # characters escaped, so a name is matched literally).
+    local pats="'/*'" r
+    while IFS= read -r r; do
+        [ -n "$r" ] && pats="$pats $(printf '%q' "!/$(printf '%s' "$r" | sed 's/[][*?\\]/\\&/g')/")"
+    done < <(tree_roots "$sha")
     local gpus cpus tlim after
     gpus=$(exp_meta "$expid" gpus 1); cpus=$(exp_meta "$expid" cpus "$AE_DEFAULT_CPUS")
     tlim=$(exp_meta "$expid" time "$AE_DEFAULT_TIME"); after=$(exp_meta "$expid" after "")
@@ -397,7 +588,29 @@ QOSMaxGRESPerUser until one frees. That is expected for a fleet larger than the 
         fi
     fi
 
-    local depflag=""
+    # Quota guards, on the pool this job goes to (after part=auto/general are resolved).
+    # MaxSubmitPU is a hard cap on how many jobs may exist at all, so exceeding it is refused.
+    # The GPU cap is NOT: Slurm caps ALLOCATED gpus, so a fleet larger than the quota is legal --
+    # the surplus pends on QOSMaxGRESPerUser and starts as earlier members finish. Counting
+    # RUNNING gpus matches what Slurm enforces; pending surplus is reported, not refused.
+    # Quotas are PER POOL. Every check runs before --replace cancels anything.
+    local ngpu nsub capg caps q
+    if has_gen && [ "$partition" = "$AE_PARTITION_GEN" ]; then capg=$AE_GEN_MAX_GPUS; caps=$AE_GEN_MAX_SUBMIT
+    else capg=$AE_MAX_GPUS_PER_USER; caps=$AE_MAX_SUBMIT; fi
+    q=$(sq "-h -u \$USER -p $partition -o '%i|%T|%b'") || exit 1
+    ngpu=$(awk -F'|' '$2=="RUNNING"' <<<"$q" | grep -o 'gpu:[0-9]*' | cut -d: -f2 | paste -sd+ - | bc 2>/dev/null)
+    nsub=$(grep -c . <<<"$q")
+    # the job being replaced frees its slot only when it is in this pool
+    [ -n "$live" ] && grep -q "^$live|" <<<"$q" && nsub=$((nsub - 1))
+    if [ "${capg:-0}" -gt 0 ] && [ $(( ${ngpu:-0} + gpus )) -gt "$capg" ]; then
+        info "note: ${ngpu:-0} gpus already RUNNING on $partition (quota $capg); this job will pend on \
+QOSMaxGRESPerUser until one frees. That is expected for a fleet larger than the quota."
+    fi
+    if [ "${caps:-0}" -gt 0 ] && [ "${nsub:-0}" -ge "$caps" ]; then
+        die "$partition: already ${nsub} jobs submitted (cap $caps); the next would pend on QOSMaxSubmit."
+    fi
+
+    local depflag="" after_jobs=""
     if [ -n "$after" ]; then
         local ids="" d
         for d in ${after//,/ }; do
@@ -407,14 +620,14 @@ QOSMaxGRESPerUser until one frees. That is expected for a fleet larger than the 
         done
         # afterany + each job checking its own precondition: afterok would cancel a
         # dependent whose input is fine merely because the parent's own eval failed.
-        depflag="--dependency=afterany:$ids"
+        depflag="--dependency=afterany:$ids"; after_jobs="${ids//:/ }"
         info "depends on $after -> $depflag"
     fi
 
     local tmp; tmp=$(mktemp)
     {
         echo "#!/bin/bash"
-        echo "# GENERATED by ae -- do not edit. exp=$expid sha=$sha"
+        echo "# GENERATED by ae -- do not edit. exp=$expid sha=$sha code=$key"
         echo "#SBATCH -J ae-$expid"
         echo "#SBATCH -p $partition"
         echo "#SBATCH -q $qos"
@@ -435,9 +648,10 @@ QOSMaxGRESPerUser until one frees. That is expected for a fleet larger than the 
         echo "AE_EXPID='$expid'"
         echo "AE_SHA='$sha'"
         echo "AE_ROOT=\"$RROOT\""
-        echo "AE_CODE=\"$RROOT/code/$expid-$short\""
-        echo "AE_RUNDIR=\"$RROOT/run/$expid/$short-$esha\""
-        echo "AE_RESULTS=\"$RROOT/results/$expid/$short-$esha\""
+        echo "AE_CODE=\"$RROOT/code/$expid-$key\""
+        echo "AE_RUNDIR=\"$RROOT/run/$expid/$key-$esha\""
+        echo "AE_RESULTS=\"$RROOT/results/$expid/$key-$esha\""
+        echo "AE_AFTER_JOBS='$after_jobs'"       # the job ids of --after, for a recipe's precondition
         cat "$AE_DIR/lib/preamble.sh"
         echo
         echo 'cd "$AE_CODE" || { log "FATAL: pinned worktree $AE_CODE missing"; exit 1; }'
@@ -448,36 +662,57 @@ QOSMaxGRESPerUser until one frees. That is expected for a fleet larger than the 
     } > "$tmp"
     bash -n "$tmp" || { rm -f "$tmp"; die "generated job script has a syntax error"; }
 
-    rscp "$tmp" "$AE_HOST:$RROOT/jobs/$expid-$short-$esha.sh" || die "scp failed"
+    rsh "mkdir -p $RROOT/jobs $RROOT/out" || die "cannot create $RROOT/jobs on $AE_HOST"   # also without ae setup
+    rscp "$tmp" "$AE_HOST:$RROOT/jobs/$expid-$key-$esha.sh" || die "scp failed"
     rm -f "$tmp"
 
-    # Pin: a detached worktree at $sha. Requeue re-enters the identical tree, so
-    # editing the repo while the job is queued cannot change what runs.
+    # Pin: a detached worktree at $sha, one per (expid, code id). Requeue re-enters the identical
+    # tree, so editing the repo while the job is queued cannot change what runs. It is a sparse
+    # checkout without the research workspaces (they are tracked but are not code, and would fill
+    # /home). Every submit re-applies this commit's patterns and resets the worktree to $sha:
+    # an existing worktree holds the same code (same code id) and only moves its HEAD, and one
+    # left half-made by an earlier failure is completed rather than run empty.
     rsh "set -e
          cd $RREPO
          git fetch -q $AE_REMOTE
-         W=$RROOT/code/$expid-$short
-         if [ ! -d \"\$W\" ]; then git worktree add -q --detach \"\$W\" $sha; fi
-         git -C \"\$W\" rev-parse --short HEAD >/dev/null" || die "could not materialise pinned worktree (is $sha pushed?)"
+         W=$RROOT/code/$expid-$key
+         [ -d \"\$W\" ] || git worktree add -q --no-checkout --detach \"\$W\" $sha
+         # Never let reset --hard reach an enclosing repository: \$W must be its own worktree.
+         [ \"\$(git -C \"\$W\" rev-parse --show-toplevel 2>/dev/null)\" = \"\$(cd \"\$W\" && pwd -P)\" ] \\
+             || { echo \"\$W exists but is not a worktree; remove it, then submit again\" >&2; exit 1; }
+         git -C \"\$W\" sparse-checkout set --no-cone $pats
+         git -C \"\$W\" reset -q --hard $sha
+         test \"\$(git -C \"\$W\" rev-parse HEAD)\" = $sha
+         test -n \"\$(ls -A \"\$W\" | grep -vx .git | head -1)\"" \
+        || die "could not materialise the pinned worktree $RROOT/code/$expid-$key (is $sha pushed? git >= 2.35 on the cluster?)"
 
+    # --replace: every earlier step passed; cancel the live job right before the new one. The
+    # worktree step above is safe while it runs: the same code id means the same code.
+    if [ -n "$live" ]; then
+        rsh "scancel $live" || die "scancel $live failed; nothing was submitted"; info "cancelled $live"
+    fi
     local jid
-    jid=$(rsh "sbatch --parsable $depflag $RROOT/jobs/$expid-$short-$esha.sh") || die "sbatch failed"
-    ledger_add "$expid" "$jid" "$sha" "$after" "$esha"
-    echo "submitted $expid  job=$jid  sha=$short  recipe=$esha  part=$partition  qos=$qos  gpus=$gpus  time=$tlim${after:+  after=$after}"
+    jid=$(rsh "sbatch --parsable $depflag $RROOT/jobs/$expid-$key-$esha.sh") \
+        || die "sbatch failed${live:+ (job $live was cancelled; the replacement was NOT submitted)}"
+    ledger_add "$expid" "$jid" "$sha" "$after" "$esha" "$key"
+    echo "submitted $expid  job=$jid  sha=$short  code=$key  recipe=$esha  part=$partition  qos=$qos  gpus=$gpus  time=$tlim${after:+  after=$after}"
 }
 
 # ae slurm <sub> [args...]: Slurm access for the agent through ONE pre-approvable command.
 # Every argument is shell-quoted for the remote shell (printf %q), so no argument can
 # chain another command. Read-only subcommands take any arguments. Job-control
-# subcommands take numeric job ids only, and only ids this project created: a ledger
-# row, or a standby of this harness (AE_DBG_* names). No -u/--user, no name patterns.
+# subcommands take numeric job ids only, and only jobs of the owner's own Slurm user (any
+# workspace or project of theirs; the owner's rule). Another user's job is always refused.
+# No -u/--user, no name patterns.
 SLURM_RO="squeue sacct sinfo sprio sstat show"
 SLURM_RW="cancel hold release requeue requeuehold update"
-own_job() {   # own_job <jobid>: in the ledger, or a live standby of this harness
-    grep -q "\"jobid\": *\"$1\"" "$LEDGER" 2>/dev/null && return 0
-    local n; n=$(rsh "squeue -h -j $1 -o %j 2>/dev/null" | head -1)
-    case "$n" in "$AE_DBG_NAME"|"$AE_DBG_CPU_NAME"|"$AE_DBG_GEN_NAME") return 0;; esac
-    return 1
+own_job() {   # own_job <jobid>: a job of this Slurm user (squeue, then sacct). The ledger is no
+    # proof: the host repository shares it, and job ids can repeat across clusters.
+    local q; q=$(printf '%q' "$1")
+    local m; m=$(rsh "u=\$(squeue -h -j $q -o %u 2>/dev/null | head -1)
+        [ -n \"\$u\" ] || u=\$(sacct -n -X -P -j $q -o User 2>/dev/null | head -1)
+        [ \"\$u\" = \"\$USER\" ] && echo mine")
+    [ "$m" = mine ]
 }
 cmd_slurm() {
     load_config; ensure_link
@@ -507,7 +742,7 @@ cmd_slurm() {
     else
         for a in "$@"; do valid_jobid "$a" || die "ae slurm $sub: job ids only (got '$a')"; ids+=("$a"); done
     fi
-    for a in "${ids[@]}"; do own_job "$a" || die "ae slurm $sub: job $a is not this project's (not in the ledger, not a standby)"; done
+    for a in "${ids[@]}"; do own_job "$a" || die "ae slurm $sub: job $a is not yours (another Slurm user's, or unknown)"; done
     case "$sub" in
         cancel) q=$(printf '%q ' "${ids[@]}"); rsh "scancel $q";;
         update) q=$(printf '%q ' "JobId=${ids[0]}" ${kv[@]+"${kv[@]}"}); rsh "scontrol update $q";;
@@ -515,12 +750,17 @@ cmd_slurm() {
     esac && echo "ae slurm $sub: ok (${ids[*]})"
 }
 
-cmd_cancel() { load_config; ensure_link; local j; j=$(rsh "squeue -h -u \$USER -n ae-$1 -o %i"|head -1); [ -n "$j" ] && rsh "scancel $j" && echo "cancelled $1 ($j)" || echo "$1 not live"; }
+cmd_cancel() {
+    load_config; ensure_link
+    [ -n "${1:-}" ] || die "usage: ae cancel <expid>"; valid_name expid "$1"
+    local j; j=$(live_job "$1") || exit 1
+    if [ -n "$j" ]; then rsh "scancel $j" || die "scancel $j failed"; echo "cancelled $1 ($j)"; else echo "$1 not live"; fi
+}
 
 cmd_status() {
     load_config; ensure_link
     local quiet=0; [ "${1:-}" = "--changed" ] && quiet=1
-    local live; live=$(rsh "squeue -h -u \$USER -o '%i|%j|%T|%M|%L|%R|%r' ")
+    local live; live=$(sq "-h -u \$USER -t $LIVE_STATES -o '%i|%j|%T|%M|%L|%R|%r'") || exit 1
     local exps; exps=$(ledger_exps)
     # ONE sacct call for every job, not one per experiment (minutes at ~60 experiments).
     local ids="" e0
@@ -561,7 +801,7 @@ cmd_status() {
 }
 
 cmd_logs() {
-    load_config; ensure_link; local e="$1"; local n="${2:-60}"
+    load_config; ensure_link; local e="${1:-}"; local n="${2:-60}"; valid_name expid "$e"
     local j; j=$(ledger_job "$e"); valid_jobid "$j" || die "no usable jobid for $e (got '$j')"
     echo "== last $n lines of $e (job $j) -- NEVER cat these, they run to 100s of KB =="
     rsh "tail -n $n $RROOT/out/${j}_ae-$e.out 2>/dev/null || echo '(no log yet)'"
@@ -571,18 +811,44 @@ cmd_logs() {
 
 # du -sk measures ALLOCATED blocks; on NFS it can report KB for a MB file, so the
 # size cap would pass anything. --apparent-size measures real bytes.
-remote_kb() { local v; v=$(rsh "du -sk --apparent-size $RROOT/results/$1 2>/dev/null | cut -f1"); echo "${v:-0}"; }
-remote_n()  { local v; v=$(rsh "ls -1 $RROOT/results/$1 2>/dev/null | wc -l"); echo "${v:-0}"; }
+# Both fail (non-zero) when ssh fails: an unreadable remote must never look like "0 results".
+remote_kb() { local v; v=$(rsh "du -sk --apparent-size $RROOT/results/$1 2>/dev/null | cut -f1; true") || return 1; echo "${v:-0}"; }
+remote_n()  { local v; v=$(rsh "ls -1 $RROOT/results/$1 2>/dev/null | wc -l") || return 1; echo "${v:-0}"; }
 
-rel_to_repo() {   # path as the agent should cite it (relative to the project repo when inside it)
-    case "$1" in "$REPO"/*) echo "${1#"$REPO"/}";; *) echo "$1";; esac
+
+# move_aside <dir>: move the folder's content (not .prev-*/.incoming-*) into a new, unique
+# .prev-<job>-<time>/ and print its path (nothing when the folder is empty). Fails, having moved
+# everything back, when anything cannot move (permissions).
+move_aside() {
+    local d="$1" p base prev n=1
+    [ -n "$(find "$d" -mindepth 1 -maxdepth 1 ! -name '.prev-*' ! -name '.incoming-*' 2>/dev/null | head -1)" ] || return 0
+    p=unmarked; [ -f "$d/.harvested" ] && p=$(grep '^job=' "$d/.harvested" | tail -1 | cut -d= -f2)
+    case "$p" in "") p=legacy;; -) p=none;; esac
+    base="$d/.prev-$p-$(date -u +%Y%m%dT%H%M%SZ)"; prev="$base"
+    while [ -e "$prev" ]; do prev="$base-$n"; n=$((n + 1)); done   # never reuse one
+    mkdir "$prev" || return 1
+    find "$d" -mindepth 1 -maxdepth 1 ! -name '.prev-*' ! -name '.incoming-*' -exec mv {} "$prev/" \; 2>/dev/null
+    if [ -n "$(find "$d" -mindepth 1 -maxdepth 1 ! -name '.prev-*' ! -name '.incoming-*' | head -1)" ]; then
+        find "$prev" -mindepth 1 -maxdepth 1 -exec mv {} "$d/" \; 2>/dev/null; rmdir "$prev" 2>/dev/null
+        return 1
+    fi
+    echo "$prev"
 }
+
+# drop_stage <dir>: remove a staging folder of a failed harvest. It holds only the new copy.
+drop_stage() { chmod -R u+w "$1" 2>/dev/null; rm -rf "$1"; }
 
 cmd_harvest() {
     load_config; ensure_link
-    local targets; targets=$( [ $# -gt 0 ] && echo "$1" || ledger_exps )
+    local one="" never_ran=0 a
+    for a in "$@"; do
+        case "$a" in --never-ran) never_ran=1;; -*) die "ae harvest: unknown option '$a'";; *) one="$a";; esac
+    done
+    [ -z "$one" ] || valid_name expid "$one"
+    [ "$never_ran" = 0 ] || [ -n "$one" ] || die "usage: ae harvest <expid> --never-ran (records that its latest job never ran)"
+    local targets; targets=$( [ -n "$one" ] && echo "$one" || ledger_exps )
     # Batch the Slurm lookups (one squeue + one sacct), as cmd_status does.
-    local live_all; live_all=$(rsh "squeue -h -u \$USER -o '%i|%T'")
+    local live_all; live_all=$(sq "-h -u \$USER -t $LIVE_STATES -o '%i|%T'") || exit 1
     local hids="" e1
     while read -r e1; do
         [ -n "$e1" ] || continue
@@ -590,66 +856,147 @@ cmd_harvest() {
         valid_jobid "$j1" && hids="${hids:+$hids,}$j1"
     done <<< "$targets"
     local acct_all=""
-    [ -n "$hids" ] && acct_all=$(rsh "sacct -j '$hids' -X -n -P -o JobID,State 2>/dev/null")
-    local res_rel; res_rel=$(rel_to_repo "$AE_HOME/results")
+    if [ -n "$hids" ]; then   # fail closed: an unreadable accounting never reads as "not finished"
+        acct_all=$(rsh "sacct -j '$hids' -X -n -P -o JobID,State 2>/dev/null; echo __rc=\$?") || acct_all=""
+        local arc; arc=$(sed -n 's/^__rc=//p' <<<"$acct_all" | tail -1)
+        if [ "$arc" != 0 ]; then
+            if [ -n "$arc" ]; then die "cannot read Slurm accounting (sacct exit $arc); nothing was harvested. Run ae harvest again."
+            else die "cannot read Slurm accounting (no answer from $AE_HOST); nothing was harvested. Run ae harvest again."; fi
+        fi
+        acct_all=$(sed '/^__rc=/d' <<<"$acct_all")
+    fi
+    local res_rel; res_rel=$(ws_rel "$RESULTS_DIR")
+    local failed=0   # set when a finished job could not be harvested: ae harvest then exits 1
     while read -r e; do
         [ -n "$e" ] || continue
         local ident; ident=$(harvest_ident "$e")
         if is_harvested "$e"; then continue; fi
         local j; j=$(ledger_job "$e")
+        if [ -z "$j" ] && ! grep -qF "\"expid\":\"$e\"," "$LEDGER" 2>/dev/null; then
+            echo "  $e: never submitted (not in the ledger) -- nothing to harvest"; failed=1; continue
+        fi
         if ! valid_jobid "$j"; then
-            echo "  $e: SKIPPED -- ledger has no usable jobid (got '$j'). Fix state/LEDGER.jsonl."
-            continue
+            echo "  $e: SKIPPED -- ledger has no usable jobid (got '$j'). Fix $(ws_rel "$LEDGER")."
+            failed=1; continue
         fi
         local live; live=$(echo "$live_all" | awk -F'|' -v id="$j" '$1==id {print $2; exit}')
         [ -n "$live" ] && continue                       # still queued/running
         local st; st=$(echo "$acct_all" | awk -F'|' -v id="$j" '$1==id {print $2; exit}')
+        # Harvest only a job that Slurm reports as finished: a partial copy marked as harvested
+        # would never be pulled again.
+        case "${st%% *}" in COMPLETED|FAILED|CANCELLED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL|BOOT_FAIL|DEADLINE|PREEMPTED) ;;
+            "") echo "  $e: Slurm accounting does not list job $j -- not harvested"; failed=1; continue;;
+            *) echo "  $e: not finished in Slurm (state '$st') -- not harvested yet"; continue;; esac
+        # Did this job's script run here? The preamble appends each job id to .ae-jobs in the results
+        # directory when the script starts. Every job of the same code and recipe shares that
+        # directory, so a job missing from the record has nothing of its own to harvest. Harvest
+        # does not guess why (cancelled while pending, a boot failure, a full /home): it says so and
+        # leaves the decision to the agent -- resubmit, or record it with --never-ran. Results
+        # written before the record existed are harvested as before.
+        local kb=0 n_remote=0
+        local rec; rec=$(rsh "d=$RROOT/results/$e/$ident; if test -e \$d/.ae-jobs; then echo __rec; cat \$d/.ae-jobs; elif test -d \$d; then echo __old; else echo __nodir; fi") || rec=""
+        local how
+        case "$(head -1 <<<"$rec")" in
+            __rec)   if sed 1d <<<"$rec" | grep -qx "$j"; then how=ran; else how="not in its run record $RROOT/results/$e/$ident/.ae-jobs"; fi;;
+            __old)   how=ran;;
+            __nodir) how="no results directory ($RROOT/results/$e/$ident)";;
+            *) echo "  $e: cannot read its remote results ($AE_HOST) -- not harvested; run ae harvest again"; failed=1; continue;;
+        esac
+        if [ "$how" != ran ]; then
+            if [ "$never_ran" = 1 ]; then   # the agent's decision: record it, copy nothing
+                local mk="$RESULTS_DIR/$e/.harvested"; mkdir -p "$RESULTS_DIR/$e"
+                printf -- '- %s  **%s**  %s  sha=%s  job=%s  never-ran (recorded by ae harvest --never-ran; nothing copied)\n' \
+                    "$(date -u +%F)" "$e" "$st" "$(ledger_sha "$e")" "$j" >> "$FINDINGS"
+                # job=- : a marker of no harvested job (a marker without any job= line would count as
+                # harvested for every later job, like the oldest markers)
+                if [ -f "$mk" ]; then { grep -qxF "$ident" "$mk" || echo "$ident"; echo "nostart=$j"; } >> "$mk"
+                else { date -u +%FT%TZ; echo "$ident"; echo "job=-"; echo "nostart=$j"; } > "$mk"; fi
+                echo "  recorded $e: job $j never ran (nothing copied; $res_rel/$e/ unchanged)  [FINDINGS.md updated]"
+                continue
+            fi
+            echo "  $e: job $j ($st) did not run its script here: $how -- NOT harvested."
+            echo "     Decide (ae logs $e, ae slurm sacct -j $j): resubmit $e, or record it with: ae harvest $e --never-ran"
+            failed=1; continue
+        fi
         # Settle-retry: a job can leave the queue before its last writes are visible
         # over NFS; harvesting instantly would copy nothing and still mark it.
-        local kb n_remote
-        kb=$(remote_kb "$e/$ident"); n_remote=$(remote_n "$e/$ident")
+        if ! { kb=$(remote_kb "$e/$ident") && n_remote=$(remote_n "$e/$ident"); }; then
+            echo "  $e: cannot read its remote results ($AE_HOST) -- not harvested; run ae harvest again"; failed=1; continue
+        fi
         if [ "$n_remote" -eq 0 ]; then
             rsh "sleep 5"
-            kb=$(remote_kb "$e/$ident"); n_remote=$(remote_n "$e/$ident")
+            if ! { kb=$(remote_kb "$e/$ident") && n_remote=$(remote_n "$e/$ident"); }; then
+                echo "  $e: cannot read its remote results ($AE_HOST) -- not harvested; run ae harvest again"; failed=1; continue
+            fi
         fi
         if [ "$kb" -gt "$AE_HARVEST_MAX_KB" ]; then
             echo "  $e: results are ${kb}KB > ${AE_HARVEST_MAX_KB}KB cap -- NOT pulling."
             echo "     Emit a smaller summary, or raise AE_HARVEST_MAX_KB (config.sh) deliberately."
-            continue
+            failed=1; continue
         fi
-        mkdir -p "$AE_HOME/results/$e"
-        local prevnote=""
-        # A marker for another job means this is a re-harvest of a resubmission. Move the
-        # previous harvest aside, so old and new files never mix and the copy check below
-        # sees only what this harvest brought.
-        if [ -f "$AE_HOME/results/$e/.harvested" ]; then
-            local prev; prev=$(grep '^job=' "$AE_HOME/results/$e/.harvested" | tail -1 | cut -d= -f2)
-            prev="$AE_HOME/results/$e/.prev-${prev:-legacy}-$(date -u +%Y%m%dT%H%M%SZ)"
-            mkdir -p "$prev"
-            find "$AE_HOME/results/$e" -mindepth 1 -maxdepth 1 ! -name '.prev-*' -exec mv {} "$prev/" \;
-            info "$e: previous harvest moved to results/$e/$(basename "$prev")/"
-            prevnote="  previous=$res_rel/$e/$(basename "$prev")/"
+        mkdir -p "$RESULTS_DIR/$e"
+        # A staging folder left by an interrupted harvest holds only a copy: remove it (not one
+        # whose harvest process, named by its suffix, is still running).
+        local old; for old in "$RESULTS_DIR/$e"/.incoming-*; do
+            [ -e "$old" ] || continue
+            kill -0 "${old##*-}" 2>/dev/null && continue
+            drop_stage "$old"; info "$e: removed the leftover staging folder $(basename "$old")"
+        done
+        # Copy into a staging folder first. The folder's current content is touched only after the
+        # new copy is complete and verified, and nothing harvested is ever deleted: a failed copy
+        # removes only its own staging folder.
+        local stage; stage="$RESULTS_DIR/$e/.incoming-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+        mkdir -p "$stage"
+        if ! rsync -aq -e ssh "$AE_HOST:$RROOT/results/$e/$ident/" "$stage/" 2>/dev/null; then
+            echo "  $e: the copy from $AE_HOST failed (rsync) -- NOT marking harvested; run ae harvest $e again"
+            drop_stage "$stage"; failed=1; continue
         fi
-        rsync -aq -e ssh "$AE_HOST:$RROOT/results/$e/$ident/" "$AE_HOME/results/$e/" 2>/dev/null || true
-        rsh "tail -n 40 $RROOT/out/${j}_ae-$e.out 2>/dev/null" > "$AE_HOME/results/$e/tail.log" || true
-        # The generated script is the COMPLETE recipe (preamble + phases); bring it
-        # home so results/<expid>/ fully describes what produced it.
-        local esha2; esha2=$(ledger_expsha "$e")
-        local sha2; sha2=$(ledger_sha "$e")
-        rsh "cat $RROOT/jobs/$e-${sha2:0:7}-$esha2.sh 2>/dev/null" > "$AE_HOME/results/$e/job.sh" 2>/dev/null || true
-        [ -s "$AE_HOME/results/$e/job.sh" ] || rm -f "$AE_HOME/results/$e/job.sh"
+        chmod -R u+w "$stage" 2>/dev/null   # local copies stay movable (rsync keeps remote modes)
+        rm -f "$stage/.ae-jobs"              # the cluster-side run record, not a result
         # Verify before marking: a mark on a failed copy would hide the loss forever.
-        local n_local; n_local=$(ls -1 "$AE_HOME/results/$e" 2>/dev/null | grep -vcE '^(tail\.log|job\.sh|\.harvested)$')
+        local n_local; n_local=$(ls -1 "$stage" 2>/dev/null | grep -vcE '^(tail\.log|job\.sh|\.harvested)$')
         if [ "$n_remote" -gt 0 ] && [ "${n_local:-0}" -eq 0 ]; then
             echo "  $e: remote has $n_remote artefact(s) but NONE were copied -- NOT marking harvested."
             echo "     Re-run 'ae harvest $e'. If it persists, check: rsync -e ssh $AE_HOST:$RROOT/results/$e/"
-            continue
+            drop_stage "$stage"; failed=1; continue
         fi
-        { date -u +%FT%TZ; echo "$ident"; echo "job=$j"; } > "$AE_HOME/results/$e/.harvested"
+        # Move whatever the folder holds aside -- a previous harvest, or files without a marker
+        # (after a manual re-harvest) -- so old and new files never mix.
+        local prevnote="" prev=""
+        prev=$(move_aside "$RESULTS_DIR/$e") || {
+            drop_stage "$stage"
+            echo "  $e: could not move the previous harvest aside (permissions) -- NOT harvested."
+            echo "     Fix its permissions (chmod -R u+w $res_rel/$e), then run ae harvest $e again."
+            failed=1; continue; }
+        if [ -n "$prev" ]; then
+            info "$e: previous content moved to $res_rel/$e/$(basename "$prev")/"
+            prevnote="  previous=$res_rel/$e/$(basename "$prev")/"
+        fi
+        find "$stage" -mindepth 1 -maxdepth 1 -exec mv {} "$RESULTS_DIR/$e/" \; 2>/dev/null
+        if ! rmdir "$stage" 2>/dev/null; then   # undo: new files back to the stage, previous content back
+            find "$RESULTS_DIR/$e" -mindepth 1 -maxdepth 1 ! -name '.prev-*' ! -name '.incoming-*' \
+                -exec mv {} "$stage/" \; 2>/dev/null
+            drop_stage "$stage"
+            if [ -n "$prev" ]; then
+                find "$prev" -mindepth 1 -maxdepth 1 -exec mv {} "$RESULTS_DIR/$e/" \; 2>/dev/null; rmdir "$prev" 2>/dev/null
+            fi
+            echo "  $e: could not move the new copy into place -- NOT harvested; the previous content is back."
+            failed=1; continue
+        fi
+        rsh "tail -n 40 $RROOT/out/${j}_ae-$e.out 2>/dev/null" > "$RESULTS_DIR/$e/tail.log" || true
+        # The generated script is the COMPLETE recipe (preamble + phases); bring it
+        # home so artifacts/results/<expid>/ fully describes what produced it.
+        local esha2; esha2=$(ledger_expsha "$e")
+        rsh "cat $RROOT/jobs/$e-$(ledger_key "$e")-$esha2.sh 2>/dev/null" > "$RESULTS_DIR/$e/job.sh" 2>/dev/null || true
+        [ -s "$RESULTS_DIR/$e/job.sh" ] || rm -f "$RESULTS_DIR/$e/job.sh"
+        # FINDINGS first, the marker last: an interruption between them re-harvests (and repeats
+        # the line) rather than leaving a harvest without its FINDINGS line.
         printf -- '- %s  **%s**  %s  sha=%s  job=%s  results=%s/%s/%s\n' \
-            "$(date -u +%F)" "$e" "$st" "$(ledger_sha "$e")" "$j" "$res_rel" "$e" "$prevnote" >> "$STATE/FINDINGS.md"
-        echo "  harvested $e ($st, ${kb}KB, $n_remote artefact(s)) -> results/$e/  [FINDINGS.md updated]"
+            "$(date -u +%F)" "$e" "$st" "$(ledger_sha "$e")" "$j" "$res_rel" "$e" "$prevnote" >> "$FINDINGS"
+        { date -u +%FT%TZ; echo "$ident"; echo "job=$j"; } > "$RESULTS_DIR/$e/.harvested"
+        echo "  harvested $e ($st, ${kb}KB, $n_remote artefact(s)) -> $res_rel/$e/  [FINDINGS.md updated]"
     done <<< "$targets"
+    [ "$failed" = 0 ]
 }
 
 # --- tinkering -------------------------------------------------------------
@@ -664,8 +1011,8 @@ ensure_inv_branch() {
 }
 cmd_investigate() {
     load_config; require_branch
-    local id="$1"; shift
-    local brief_dir="$AE_HOME/inv/$id"; mkdir -p "$brief_dir"
+    local id="${1:-}"; valid_name "tinker id" "$id"; shift
+    local brief_dir="$INV_DIR/$id"; mkdir -p "$brief_dir"
     if [ ! -f "$brief_dir/brief.md" ]; then
         sed "s/{{ID}}/$id/g; s/{{QUESTION}}/${*:-<fill in>}/g" \
             "$AE_DIR/templates/inv.md" > "$brief_dir/brief.md"
@@ -703,14 +1050,15 @@ cmd_launch() {
         esac
     done
     [ -n "$id" ] || die "usage: ae launch <id> [--gpu|--gen|--preempt] [--jobid J] [--topup]"
-    local brief="$AE_HOME/inv/$id/brief.md"
+    valid_name "tinker id" "$id"
+    local brief="$INV_DIR/$id/brief.md"
     [ -f "$brief" ] || die "no brief at $brief (run: ae investigate $id)"
     # templates/inv.md placeholder: never start a tinker on an unedited brief.
     grep -qF '<What must be TRUE when this is done' "$brief" \
         && die "brief $brief is still the unedited template; write the brief first"
     # Default: the OLDEST running standby (safest under youngest_first preemption).
     # --jobid reuses an allocation you already hold instead of waiting.
-    [ -n "$j" ] || j=$(oldest_dbg "$tier")
+    [ -n "$j" ] || { j=$(oldest_dbg "$tier") || exit 1; }
     # No silent submission: a standby counts against the project's GPU budget. Only
     # --topup submits, and only in the requested tier.
     if [ -z "$j" ] && [ "$topup" = "1" ]; then
@@ -719,8 +1067,8 @@ cmd_launch() {
                          gen) has_gen && psize=$AE_DBG_GEN_POOL;; esac
         [ "${psize:-0}" -gt 0 ] || die "--topup: tier '$ptier' has pool size 0 (set its AE_DBG_*_POOL in config.sh, or run: ae pool $ptier)"
         info "no RUNNING standby in tier '$tier' -- filling tier '$ptier' only (up to its configured pool size)"
-        cmd_pool "$ptier" >/dev/null 2>&1
-        j=$(oldest_dbg "$tier")
+        cmd_pool "$ptier" >/dev/null      # errors stay visible
+        j=$(oldest_dbg "$tier") || exit 1
         [ -n "$j" ] || die "tier '$ptier' filled to its pool size, but no standby is RUNNING yet. Retry when one starts:
     ae launch $id   (see: ae status)"
     fi
@@ -729,37 +1077,49 @@ cmd_launch() {
     or start one: ae pool $ptier   (or: ae launch $id --topup)"
     ensure_inv_branch "$id"
 
-    local perms; perms=$(render_permissions)
+    local perms; perms=$(render_permissions) || exit 1
     local agentf; agentf=$(mktemp); printf '%s\n' "$AE_AGENT_CMD" > "$agentf"
     rsh "mkdir -p $RROOT/inv/$id"
-    rscp "$brief" "$AE_HOST:$RROOT/inv/$id/brief.md"
-    rscp "$AE_DIR/lib/tinker-bootstrap.md" "$AE_HOST:$RROOT/inv/$id/bootstrap.md"
-    rscp "$AE_DIR/lib/tinker-launch.sh" "$AE_HOST:$RROOT/tinker-launch.sh"
-    rscp "$perms" "$AE_HOST:$RROOT/tinker-permissions.json"
-    rscp "$agentf" "$AE_HOST:$RROOT/agent-cmd"
+    { rscp "$brief" "$AE_HOST:$RROOT/inv/$id/brief.md" \
+      && rscp "$AE_DIR/lib/tinker-bootstrap.md" "$AE_HOST:$RROOT/inv/$id/bootstrap.md" \
+      && rscp "$AE_DIR/lib/tinker-launch.sh" "$AE_HOST:$RROOT/tinker-launch.sh" \
+      && rscp "$perms" "$AE_HOST:$RROOT/tinker-permissions.json" \
+      && rscp "$agentf" "$AE_HOST:$RROOT/agent-cmd"; } || { rm -f "$perms" "$agentf"; die "copying the tinker files to $AE_HOST failed"; }
     rm -f "$perms" "$agentf"
     rsh "chmod +x $RROOT/tinker-launch.sh"
 
+    # The sparse patterns come from the tree the worktree resets to. Without it (fetch failed),
+    # the worktree would check out every research workspace: stop instead.
+    git_repo fetch -q "$AE_REMOTE" "$AE_INV_PREFIX/$id:refs/remotes/$AE_REMOTE/$AE_INV_PREFIX/$id" 2>/dev/null \
+        && git_repo rev-parse -q --verify "$AE_REMOTE/$AE_INV_PREFIX/$id^{commit}" >/dev/null \
+        || die "cannot fetch $AE_INV_PREFIX/$id from $AE_REMOTE (needed to keep the research workspaces out of the tinker worktree)"
+    local pats="'/*'" r
+    while IFS= read -r r; do
+        [ -n "$r" ] && pats="$pats $(printf '%q' "!/$(printf '%s' "$r" | sed 's/[][*?\\]/\\&/g')/")"
+    done < <(tree_roots "$AE_REMOTE/$AE_INV_PREFIX/$id")
     # Dev worktree on the investigation branch. Always hard-reset to the pushed
     # branch: never trust whatever a previous, possibly preempted, agent left.
-    # (If origin/inv/<id> already exists -- e.g. a merged tree you pushed there --
+    # (If $AE_REMOTE/$AE_INV_PREFIX/<id> already exists -- e.g. a merged tree you pushed there --
     # the agent starts from it.)
     rsh "set -e
          cd $RREPO && git fetch -q $AE_REMOTE
          W=$RROOT/work/$id
-         if [ ! -d \"\$W\" ]; then git worktree add -q \"\$W\" -B $AE_INV_PREFIX/$id $AE_REMOTE/$AE_INV_PREFIX/$id; fi
+         if [ ! -d \"\$W\" ]; then git worktree add -q --no-checkout \"\$W\" -B $AE_INV_PREFIX/$id $AE_REMOTE/$AE_INV_PREFIX/$id; fi
+         [ \"\$(git -C \"\$W\" rev-parse --show-toplevel 2>/dev/null)\" = \"\$(cd \"\$W\" && pwd -P)\" ] \\
+             || { echo \"\$W exists but is not a worktree; remove it, then launch again\" >&2; exit 1; }
+         git -C \"\$W\" sparse-checkout set --no-cone $pats   # code only: no research workspace
          cd \"\$W\" && git fetch -q $AE_REMOTE && git reset -q --hard $AE_REMOTE/$AE_INV_PREFIX/$id
-         echo \"  worktree \$W @ \$(git rev-parse --short HEAD)\""
+         echo \"  worktree \$W @ \$(git rev-parse --short HEAD)\"" || die "could not prepare the tinker worktree $RROOT/work/$id"
 
     # srun --overlap puts the agent inside the standby allocation (its cgroup, its
     # GPU); tmux detaches it from this ssh so it survives the connection closing.
-    rsh "srun --jobid=$j --overlap $RROOT/tinker-launch.sh $id $RROOT"
+    rsh "srun --jobid=$j --overlap $RROOT/tinker-launch.sh $id $RROOT" || die "the tinker did not start on job $j (see above)"
     echo "  read report: ae report $id"
     echo "  attach:      ssh -t $AE_HOST \"srun --jobid=$j --overlap --pty tmux -L ae-$j attach -t ae-host\"  (window: $id)"
 }
 
 cmd_report() {
-    load_config; ensure_link; local id="$1"
+    load_config; ensure_link; local id="${1:-}"; valid_name "tinker id" "$id"
     echo "== report: $AE_INV_PREFIX/$id =="
     rsh "cat $RROOT/work/$id/.ae-report.md 2>/dev/null || echo '(agent has not written a report yet)'"
     echo "== commits on $AE_INV_PREFIX/$id =="
@@ -768,10 +1128,24 @@ cmd_report() {
 }
 
 cmd_accept() {
-    load_config; require_branch; ensure_link; local id="$1"
+    load_config; require_branch; ensure_link; local id="${1:-}"; valid_name "tinker id" "$id"
+    # The squash commit takes the whole index. Anything already staged (code, or research state
+    # that belongs in its own commit) would be swept into it.
+    git_repo diff --cached --quiet || die "the index has staged changes; commit or unstage them before ae accept.
+$(git_repo diff --cached --name-only | sed 's/^/    /')"
     git_repo fetch -q "$AE_REMOTE" "$AE_INV_PREFIX/$id:refs/remotes/$AE_REMOTE/$AE_INV_PREFIX/$id" || die "cannot fetch $AE_INV_PREFIX/$id"
     local n; n=$(git_repo rev-list --count "$AE_BRANCH..$AE_REMOTE/$AE_INV_PREFIX/$id")
     [ "$n" -gt 0 ] || die "$AE_INV_PREFIX/$id has no commits beyond $AE_BRANCH -- nothing to accept"
+    # A tinker changes code only. Research state is the orchestrator's and has its own commits.
+    local roots touched f r
+    roots=$( { ws_top_roots; tree_roots "$AE_REMOTE/$AE_INV_PREFIX/$id"; } | sort -u)   # top-level paths, like git diff
+    touched=$(git_repo diff -z --no-renames --name-only "$AE_BRANCH...$AE_REMOTE/$AE_INV_PREFIX/$id" \
+              | while IFS= read -r -d '' f; do
+                    while IFS= read -r r; do [ -n "$r" ] && case "$f" in ("$r"/*) echo "$f"; break;; esac; done <<<"$roots"
+                done)
+    [ -z "$touched" ] || die "$AE_INV_PREFIX/$id changes research workspace files; ae accept merges code only.
+$(sed 's/^/    /' <<<"$touched")
+    Remove those changes from the branch (a new commit on it), then accept again."
     info "squash-merging $n commit(s) from $AE_INV_PREFIX/$id"
     git_repo merge --squash "$AE_REMOTE/$AE_INV_PREFIX/$id" || die "merge conflict -- resolve, then: git commit"
     git_repo commit -q -m "accept $AE_INV_PREFIX/$id" || die "nothing staged"
@@ -782,22 +1156,24 @@ cmd_accept() {
 
 cmd_wait() {
     load_config; ensure_link
-    local what="$1" secs="${2:-600}" t=0
+    local what="${1:-}" secs="${2:-600}" t=0; valid_name expid "$what"
     local j; j=$(ledger_job "$what")
     valid_jobid "$j" || die "no usable jobid for '$what' in the ledger (got '$j')"
     while [ $t -lt "$secs" ]; do
-        local st; st=$(rsh "squeue -h -j $j -o %T 2>/dev/null" | head -1)
+        local st; st=$(live_job "$what") || exit 1
         [ -z "$st" ] && { echo "$what: left the queue after ${t}s"; \
                           rsh "sacct -j $j -X -n -P -o State,ExitCode,Elapsed" | sed 's/^/  /'; return 0; }
         sleep 15; t=$((t+15))
     done
-    echo "$what: STILL $(rsh "squeue -h -j $j -o %T" | head -1) after ${secs}s (observation timeout, not a failure)"
+    echo "$what: STILL live (job $j) after ${secs}s (observation timeout, not a failure)"
     return 2
 }
 
 cmd_tinker() {
     # One-shot: create the branch, take the brief on stdin, launch.
-    local id="$1"; shift
+    ws_require
+    local id="${1:-}"; [ -n "$id" ] || die "usage: ae tinker <id> [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md"; shift
+    valid_name "tinker id" "$id"
     local lflags=()
     while [ $# -gt 0 ]; do
         case "$1" in --gpu|--gen|--preempt|--topup) lflags+=("$1"); shift;;
@@ -805,18 +1181,18 @@ cmd_tinker() {
                               lflags+=("$1" "$2"); shift 2;;
                      *) break;; esac
     done
-    # Read stdin completely BEFORE writing the brief: stdin may be inv/<id>/brief.md
+    # Read stdin completely BEFORE writing the brief: stdin may be artifacts/inv/<id>/brief.md
     # itself, and `cat > brief.md` would truncate it before it is read.
     local tmpb; tmpb=$(mktemp)
     if [ ! -t 0 ]; then cat > "$tmpb"; fi
     # No brief on stdin: launch only on a brief that already existed (written by you),
     # never on the template that `ae investigate` creates.
-    local had=0; [ -s "$AE_HOME/inv/$id/brief.md" ] && had=1
+    local had=0; [ -s "$INV_DIR/$id/brief.md" ] && had=1
     if [ ! -s "$tmpb" ] && [ "$had" = "0" ]; then
         rm -f "$tmpb"; die "empty brief; pipe one in:  ae tinker $id < brief.md"
     fi
     cmd_investigate "$id" "$@" >/dev/null
-    if [ -s "$tmpb" ]; then cp "$tmpb" "$AE_HOME/inv/$id/brief.md"; fi
+    if [ -s "$tmpb" ]; then cp "$tmpb" "$INV_DIR/$id/brief.md"; fi
     rm -f "$tmpb"
     cmd_launch "$id" ${lflags[@]+"${lflags[@]}"}
 }
@@ -825,31 +1201,41 @@ cmd_prune() {
     # Pinned worktrees are one per (expid, sha) and are never reclaimed on their own.
     # Remove only those whose experiment is (a) not live in Slurm and (b) already
     # harvested, so a running or un-collected experiment can never lose its code.
+    # Only this workspace's worktrees (<expid>-<sha7> of a row in ITS ledger) are candidates:
+    # another workspace may share AE_REMOTE_ROOT (e.g. migrated legacy configs).
     load_config; ensure_link
     local go=0; [ "${1:-}" = "--yes" ] && go=1
-    local live; live=$(rsh "squeue -h -u \$USER -o %j")
-    local keep=""
-    local e
+    # <expid>-<key> of every ledger row: the code id, or the short sha for rows written before it
+    local own; own=$(awk '{ e = $0; sub(/.*"expid":"/, "", e); sub(/".*/, "", e)
+                            k = ""; if ($0 ~ /"code":"[0-9a-f]+"/) { k = $0; sub(/.*"code":"/, "", k); sub(/".*/, "", k) }
+                            else { k = $0; sub(/.*"sha":"/, "", k); k = substr(k, 1, 7) }
+                            if (e != "" && k != "") print e "-" k }' "$LEDGER" | sort -u)
+    # Live: this workspace's job ids, and (as before) any live job named ae-<expid>, which also
+    # covers another workspace that runs the same expid from a shared remote root.
+    local live; live=$(sq "-h -u \$USER -t $LIVE_STATES -o '%i|%j'") || exit 1
+    local keep=" " e j
     while read -r e; do
         [ -n "$e" ] || continue
-        if echo "$live" | grep -qx "ae-$e"; then keep="$keep $e(live)"; continue; fi
-        is_harvested "$e" || { keep="$keep $e(unharvested)"; continue; }
+        j=$(ledger_job "$e")
+        if { [ -n "$j" ] && grep -q "^$j|" <<<"$live"; } || grep -qxF "|ae-$e" <<<"$(sed 's/^[^|]*//' <<<"$live")"; then
+            keep="$keep$e(live) "; continue
+        fi
+        is_harvested "$e" || keep="$keep$e(unharvested) "
     done <<< "$(ledger_exps)"
     echo "== pinned worktrees under $RROOT/code =="
     local dirs; dirs=$(rsh "ls -1 $RROOT/code 2>/dev/null")
-    local rm_list=""
+    local rm_list="" d
     while read -r d; do
         [ -n "$d" ] || continue
-        local ex="${d%-*}"                      # strip the -<shortsha> suffix
-        if echo "$keep" | grep -q "\b$ex("; then echo "  KEEP   $d  (live or unharvested)"
-        else echo "  REMOVE $d"; rm_list="$rm_list $d"; fi
+        if ! grep -qxF "$d" <<<"$own"; then echo "  SKIP   $d  (not in this workspace's ledger)"; continue; fi
+        case "$keep" in *" ${d%-*}("*) echo "  KEEP   $d  (live or unharvested)";;
+                        *) echo "  REMOVE $d"; rm_list="$rm_list $d";; esac
     done <<< "$dirs"
     [ -n "$rm_list" ] || { echo "  nothing to prune"; return 0; }
     if [ "$go" != "1" ]; then
         echo "  (dry run -- rerun as 'ae prune --yes' to remove; $(rsh "du -sh --apparent-size $RROOT/code 2>/dev/null | cut -f1") currently used)"
         return 0
     fi
-    local d
     for d in $rm_list; do
         rsh "git -C $RREPO worktree remove --force $RROOT/code/$d 2>/dev/null || rm -rf $RROOT/code/$d"
         echo "  removed $d"
@@ -858,11 +1244,15 @@ cmd_prune() {
     echo "  now: $(rsh "du -sh --apparent-size $RROOT/code 2>/dev/null | cut -f1")"
 }
 
-cmd_help() { sed -n '3,9p' "$0"; cat <<'H'
+cmd_help() { sed -n '3,10p' "$0"; cat <<'H'
+
+WORKSPACE (pass it on EVERY call; ae never picks or falls back to one)
+  ae -w <workspace> <command>    <workspace>: a path relative to the host repository root
+                                 (e.g. research/<name>), or absolute; AE_HOME works too
 
 SETUP / HEALTH
-  ae paths                       where harness, workspace, repo and config resolve (offline)
-  ae init                        create missing workspace docs + config.sh from templates (never overwrites)
+  ae paths                       where harness, repo, workspace and config resolve (offline)
+  ae init [--no-claude-md]       create the workspace, or add its missing documents (never overwrites)
   ae setup                       one-time: create the remote layout, verify everything
   ae doctor                      health check (ssh, git, slurm, quota, standby)
 
@@ -878,18 +1268,19 @@ EXPERIMENTS
   ae submit <expid> [--after a,b] [--allow-dirty] [--replace]
   ae status [--changed]          derived from squeue/sacct; --changed is quiet if idle
   ae logs <expid> [n]            tail a slice of the job log + per-attempt history
-  ae harvest [expid]             pull distillates back; appends to state/FINDINGS.md
+  ae harvest [expid]             pull distillates to artifacts/results/; appends to logs/FINDINGS.md
+  ae harvest <expid> --never-ran record that its latest job never ran (nothing copied)
   ae wait <expid> [secs]         bounded poll until it leaves the queue (default 600s)
   ae cancel <expid>
   ae slurm <squeue|sacct|sinfo|sprio|sstat|show> [args]      read-only Slurm queries (args quoted)
-  ae slurm <cancel|hold|release|requeue|requeuehold> <jobid>...   only this project's jobs
+  ae slurm <cancel|hold|release|requeue|requeuehold> <jobid>...   any job of your Slurm user
   ae slurm update <jobid> Partition=..|QOS=..|ExcNodeList=..|Dependency=..|...
   ae prune [--yes]               reclaim pinned worktrees of finished+harvested runs
 
 TINKERING
   ae tinker <id> [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md
                                  ONE STEP: branch + brief + launch agent
-  ae investigate <id> [question] create branch $AE_INV_PREFIX/<id> (default inv/<id>) + a brief to edit
+  ae investigate <id> [question] create branch $AE_INV_PREFIX/<id> + a brief to edit
   ae launch <id> [--gpu|--gen] [--jobid J] [--topup]
                                  start a compute-side agent on a RUNNING standby;
                                  --topup submits a standby in that tier if none runs
@@ -897,8 +1288,9 @@ TINKERING
   ae accept <id>                 squash-merge into the authoritative branch
 
 MONITORING (no agent tokens; see README)
-  ae-watch [--once]              print one event line when a job fails or completes
-  ae-capacity [hours]            measured GPU-hours, waits, preemptions per partition
+  ae-watch -w <ws> [--once]      print one event line when a job fails or completes
+  ae-capacity -w <ws> [hours]    measured GPU-hours, waits, preemptions per partition
+  ae-topup -w <ws> <queue> [s]   ordered fleet submitter (queue path relative to the workspace)
 H
 }
 

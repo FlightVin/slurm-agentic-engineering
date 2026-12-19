@@ -59,4 +59,5 @@ if tmux -L "$TMUX_SOCK" list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -q
     echo "  agent running: tmux -L $TMUX_SOCK $SESSION:$ID on $(hostname)"
 else
     echo "  FAILED to start; see $I/agent.log"; tail -5 "$I/agent.log" 2>/dev/null
+    exit 1
 fi

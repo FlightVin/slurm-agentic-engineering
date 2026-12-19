@@ -6,15 +6,31 @@
 # mean attempt length before one. Feeds the scenario forecasts in agent.md.
 # Read-only: one sacct call over ssh, numbers computed locally.
 #
-# Usage: ae-capacity [window-hours=80]
+# Usage: ae-capacity -w <workspace> [window-hours=80]   (the workspace supplies config.sh)
 # ==========================================================================
 set -uo pipefail
-AE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-AE_HOME="${AE_HOME:-$AE_DIR}"
-[ -f "$AE_HOME/config.sh" ] || { echo "ae-capacity: no $AE_HOME/config.sh (run ae init)" >&2; exit 2; }
-# shellcheck disable=SC1091
-. "$AE_HOME/config.sh"
+# The harness: follow symlinks to this script (a link to bin/ae on PATH), but keep a symlinked
+# harness directory logical, so its parent stays the host repository. lib/workspace.sh resolves it.
+_s="${BASH_SOURCE[0]}"
+while [ -L "$_s" ]; do _t=$(readlink "$_s"); case "$_t" in /*) _s="$_t";; *) _s="$(dirname "$_s")/$_t";; esac; done
+AE_DIR="$(cd "$(dirname "$_s")/.." && pwd)"
+AE_PROG=ae-capacity
+WS_DIE_CODE=2   # a setup error exits 2: 1 must never look like an event or a transient failure
+# shellcheck source=../lib/workspace.sh
+. "$AE_DIR/lib/workspace.sh" || { echo "ae-capacity: cannot load $AE_DIR/lib/workspace.sh" >&2; exit 2; }
+WS_FLAG=""
+case "${1:-}" in
+    -w|--workspace) [ -n "${2:-}" ] || { echo "ae-capacity: $1 needs a workspace path" >&2; exit 2; }; WS_FLAG="$2"; shift 2;;
+    --workspace=?*) WS_FLAG="${1#*=}"; shift;;
+esac
+for _a in "$@"; do case "$_a" in -w|--workspace|--workspace=*) echo "ae-capacity: put -w/--workspace first" >&2; exit 2;; esac; done
+( ws_select "$WS_FLAG"; ws_require ) || exit 2
+ws_select "$WS_FLAG"
+[ -f "$AE_CONFIG" ] || { echo "ae-capacity: no $AE_CONFIG (run ae -w <workspace> init)" >&2; exit 2; }
+# shellcheck disable=SC1090
+. "$AE_CONFIG"
 H="${1:-80}"
+case "$H" in *[!0-9]*) echo "ae-capacity: hours must be a whole number (got '$H')" >&2; exit 2;; esac
 ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$AE_HOST" \
     "sacct -u \$USER -D -X -P -n -S now-${H}hours -o JobID,JobName,Partition,State,Submit,Eligible,Start,End,AllocTRES" \
 | python3 -c '

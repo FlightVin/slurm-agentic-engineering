@@ -12,41 +12,75 @@
 #      runnable pending gen job, move the oldest runnable pending main-pool job named
 #      in the queue file to gen.
 # Prints one line per action (stdout = event stream for the orchestrator). Skips a cycle
-# when the project tree is dirty (ae submit would refuse anyway). Never retries a
+# when the code tree is dirty (ae submit would refuse anyway; workspaces are ignored).
+# Only this workspace's jobs (ledger job ids) are counted as submitted or moved. Never retries a
 # failed submission: it stops the pass and reports.
 # Done entries are recorded in <queue-file>.done (bookkeeping only; Slurm is the truth).
 #
-# Usage: ae-topup <queue-file> [interval-seconds]
+# Usage: ae-topup -w <workspace> <queue-file> [interval-seconds]
+#   A relative queue-file path is relative to the workspace (e.g. artifacts/topup-queue.txt).
 # ==========================================================================
 set -u
-AE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-AE_HOME="${AE_HOME:-$AE_DIR}"
-REPO="${AE_REPO:-$(cd "$AE_DIR/.." && pwd)}"
-# shellcheck disable=SC1091
-. "$AE_HOME/config.sh" || { echo "ae-topup: no config.sh (run ae init)" >&2; exit 2; }
-Q=${1:?queue file}; IV=${2:-300}; AE="$AE_DIR/bin/ae"
+# The harness: follow symlinks to this script (a link to bin/ae on PATH), but keep a symlinked
+# harness directory logical, so its parent stays the host repository. lib/workspace.sh resolves it.
+_s="${BASH_SOURCE[0]}"
+while [ -L "$_s" ]; do _t=$(readlink "$_s"); case "$_t" in /*) _s="$_t";; *) _s="$(dirname "$_s")/$_t";; esac; done
+AE_DIR="$(cd "$(dirname "$_s")/.." && pwd)"
+AE_PROG=ae-topup
+WS_DIE_CODE=2   # a setup error exits 2: 1 must never look like an event or a transient failure
+# shellcheck source=../lib/workspace.sh
+. "$AE_DIR/lib/workspace.sh" || { echo "ae-topup: cannot load $AE_DIR/lib/workspace.sh" >&2; exit 2; }
+WS_FLAG=""
+case "${1:-}" in
+    -w|--workspace) [ -n "${2:-}" ] || { echo "ae-topup: $1 needs a workspace path" >&2; exit 2; }; WS_FLAG="$2"; shift 2;;
+    --workspace=?*) WS_FLAG="${1#*=}"; shift;;
+esac
+for _a in "$@"; do case "$_a" in -w|--workspace|--workspace=*) echo "ae-topup: put -w/--workspace first" >&2; exit 2;; esac; done
+( ws_select "$WS_FLAG"; ws_require ) || exit 2
+ws_select "$WS_FLAG"
+# shellcheck disable=SC1090
+. "$AE_CONFIG" || { echo "ae-topup: no $AE_CONFIG (run ae -w <workspace> init)" >&2; exit 2; }
+[ -n "${1:-}" ] || { echo "usage: ae-topup -w <workspace> <queue-file> [interval-seconds]" >&2; exit 2; }
+Q="$1"; IV=${2:-300}; AE="$AE_DIR/bin/ae"
+case "$IV" in ''|*[!0-9]*) IVN=0;; *) IVN=$((10#$IV));; esac
+[ "$IVN" -gt 0 ] || { echo "ae-topup: interval must be positive whole seconds (got '$IV')" >&2; exit 2; }
+IV=$IVN
+case "$Q" in /*) ;; *) Q="$AE_HOME/$Q";; esac
+[ -f "$Q" ] || { echo "ae-topup: no queue file $Q" >&2; exit 2; }
 MAIN="$AE_PARTITION"; GEN="${AE_PARTITION_GEN:-}"
 MAIN_CAP="${AE_MAX_SUBMIT:-100}"; GEN_CAP="${AE_GEN_MAX_SUBMIT:-0}"; GEN_GPUS="${AE_GEN_MAX_GPUS:-0}"
 DONE="$Q.done"; touch "$DONE"
 rsh() { ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$AE_HOST" "$@"; }
+# own_ids: this workspace's job ids, '|'-delimited for matching against the snapshot.
+own_ids() { sed -n 's/.*"jobid":"\([0-9_]*\)".*/|\1|/p' "$LEDGER" 2>/dev/null; }
+# own_live <expid>: is this workspace's latest job for <expid> in the snapshot?
+own_live() {
+    local j; j=$(grep -F "\"expid\":\"$1\"," "$LEDGER" 2>/dev/null | tail -1 | sed -n 's/.*"jobid":"\([0-9_]*\)".*/\1/p')
+    [ -n "$j" ] && awk -F'|' -v id="$j" '$1==id {f=1} END {exit !f}' <<<"$snap"
+}
 move() {   # move <jobid> <main|gen>
     if [ "$2" = gen ]; then rsh "scontrol update JobId=$1 Partition=$GEN QOS=$AE_QOS_GEN"
     else rsh "scontrol update JobId=$1 Partition=$MAIN QOS=$AE_QOS_GPU"; fi
 }
 while true; do
-    if [ -n "$(git -C "$REPO" status --porcelain --untracked-files=no)" ]; then sleep "$IV"; continue; fi
+    dirty=$(ws_repo_status | head -1)                 # same rule as ae submit
+    if [ -n "$dirty" ]; then
+        [ "${was_dirty:-}" = "$dirty" ] || echo "TOPUP-WAITING dirty tree: $dirty"   # once per change
+        was_dirty="$dirty"; sleep "$IV"; continue
+    fi
+    was_dirty=""
     snap=$(rsh 'squeue -u $USER -h -o "%i|%P|%T|%r|%j|%b"' 2>/dev/null) || { sleep "$IV"; continue; }
     nmain=$(awk -F'|' -v p="$MAIN" '$2==p' <<<"$snap" | wc -l | tr -d ' ')
     ngen=0; [ -n "$GEN" ] && ngen=$(awk -F'|' -v p="$GEN" '$2==p' <<<"$snap" | wc -l | tr -d ' ')
     while IFS='|' read -r exp dest after; do
         [ -z "$exp" ] && continue
         grep -qxF "$exp" "$DONE" && continue
-        grep -q "|ae-$exp|" <<<"$snap" && { echo "$exp" >> "$DONE"; continue; }
+        own_live "$exp" && { echo "$exp" >> "$DONE"; continue; }
         [ "$dest" = gen ] && [ -z "$GEN" ] && dest=main
         [ "$dest" = main ] && [ "$nmain" -ge "$MAIN_CAP" ] && continue
         [ "$dest" = gen ] && [ "$GEN_CAP" -gt 0 ] && [ "$ngen" -ge "$GEN_CAP" ] && continue
         dep=""; [ -n "$after" ] && [ "$after" != "-" ] && dep="--after $after"
-        out=$("$AE" submit "$exp" $dep 2>&1 < /dev/null)
+        out=$("$AE" -w "$AE_HOME" submit "$exp" $dep 2>&1 < /dev/null)
         jid=$(grep -oE '^submitted .* job=[0-9]+' <<<"$out" | grep -oE '[0-9]+$')
         part=$(grep -oE 'part=[^ ]+' <<<"$out" | head -1 | cut -d= -f2)
         if [ -z "$jid" ]; then echo "TOPUP-SUBMIT-FAILED $exp: $(grep -E '^ae:|rror' <<<"$out" | head -1)"; break; fi
@@ -64,8 +98,10 @@ while true; do
         grun=$(awk -F'|' -v p="$GEN" '$2==p && $3=="RUNNING" && $6 ~ /gpu/' <<<"$snap" | wc -l | tr -d ' ')
         grunnable=$(awk -F'|' -v p="$GEN" '$2==p && $3=="PENDING" && $4!="Dependency" && $4!="JobHeldUser" && $4!="BeginTime"' <<<"$snap" | wc -l | tr -d ' ')
         if [ "$grun" -lt "$GEN_GPUS" ] && [ "$grunnable" -eq 0 ]; then
+            mine=$(own_ids)
             while IFS='|' read -r exp dest after; do
-                jid=$(awk -F'|' -v p="$MAIN" -v n="ae-$exp" '$2==p && $3=="PENDING" && $5==n && $4!="Dependency" {print $1}' <<<"$snap" | head -1)
+                jid=$(awk -F'|' -v p="$MAIN" -v n="ae-$exp" '$2==p && $3=="PENDING" && $5==n && $4!="Dependency" {print $1}' <<<"$snap" \
+                      | while read -r c; do grep -qxF "|$c|" <<<"$mine" && echo "$c"; done | head -1)
                 [ -z "$jid" ] && continue
                 if msg=$(move "$jid" gen 2>&1); then echo "TOPUP-IDLEFILL $exp job=$jid $MAIN -> $GEN ($grun/$GEN_GPUS running)"; break
                 else echo "TOPUP-IDLEFILL-FAILED $exp job=$jid: $(head -1 <<<"$msg")"; fi
