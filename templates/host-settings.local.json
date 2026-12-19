@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(slurm-agentic-engineering/bin/ae *)",
+      "Bash(./slurm-agentic-engineering/bin/ae *)",
+      "Bash(slurm-agentic-engineering/bin/ae-watch *)",
+      "Bash(./slurm-agentic-engineering/bin/ae-watch *)",
+      "Bash(slurm-agentic-engineering/bin/ae-capacity *)",
+      "Bash(./slurm-agentic-engineering/bin/ae-capacity *)",
+      "Bash(slurm-agentic-engineering/bin/ae-topup *)",
+      "Bash(./slurm-agentic-engineering/bin/ae-topup *)",
+      "Bash(bash slurm-agentic-engineering/tests/*)",
+      "Bash(python3 slurm-agentic-engineering/tests/*)",
+      "Bash(PYTHONDONTWRITEBYTECODE=1 bash slurm-agentic-engineering/tests/*)",
+      "Bash(PYTHONDONTWRITEBYTECODE=1 python3 slurm-agentic-engineering/tests/*)",
+      "Bash(git status)",
+      "Bash(git log)",
+      "Bash(git diff)",
+      "Bash(git status *)",
+      "Bash(git log *)",
+      "Bash(git diff *)",
+      "Bash(bash -n *)",
+      "Bash(date)",
+      "Bash(date *)"
+    ]
+  }
+}
