@@ -3,7 +3,7 @@
 # ae-capacity -- MEASURED capacity per partition from your own sacct history:
 # GPU-hours received (and the average number of GPUs that implies) over the last
 # 72 h and 24 h, median/p90 queue wait (eligible -> start), and preemptions with the
-# mean attempt length before one. Feeds the scenario forecasts in agent.md.
+# mean attempt length before one. Feeds the scenario forecasts in procedures/submission.md.
 # Read-only: one sacct call over ssh, numbers computed locally.
 #
 # Usage: ae-capacity -w <workspace> [window-hours=80]   (the workspace supplies config.sh)

@@ -20,6 +20,10 @@ Safe by construction:
 Modes:
   default          reset every template document to its template (with backup)
   --missing-only   only create what does not exist yet (what `ae init` runs)
+  --spec <file>    with --missing-only: keep a verbatim copy of the owner's research specification
+                   in project/owner/ (byte for byte; never edited afterwards). When <file> is the
+                   workspace's own project/PROJECT.md, an unmarked directory that holds only that
+                   file (and folders) is adopted, and the file stays in place as the owner wrote it.
 Create-only files (never overwritten, even without --missing-only): the workspace marker,
 .gitignore, project/config.sh (rendered from config.example.sh with this workspace's remote root,
 tinker branch prefix and standby names), and <target>/CLAUDE.md pointing at agent.md.
@@ -96,6 +100,12 @@ GITIGNORE_TEXT = GITIGNORE_TEXT.format(LAYOUT["WATERMARK"])
 # top-level entries a workspace may hold before it has its marker (the owner may pre-create them)
 # files an unmarked directory may hold and still be adopted (at any depth)
 ADOPTABLE_FILES = (".gitkeep", ".DS_Store")
+# with --spec <workspace>/project/PROJECT.md, this one regular file may exist too (lib/workspace.sh
+# ws_adopt_state "spec")
+SPEC_ADOPTABLE = LAYOUT["PROJECT_MD"]
+# where --spec keeps the owner's verbatim copy, and the most it accepts
+SPECS_DIR = LAYOUT["OWNER"]
+SPEC_MAX_BYTES = 2 * 1024 * 1024
 # config.sh keys that must be unique per workspace, and their defaults (lib/workspace.sh)
 UNIQUE_KEYS = tuple(LAYOUT["UNIQUE_KEYS"].split())
 UNIQUE_DEFAULTS = dict(kv.replace("\\$", "$").split("=", 1) for kv in LAYOUT["UNIQUE_DEFAULTS"].split())
@@ -350,12 +360,16 @@ def claude_pointer(target):
         rel = agent
     with open(os.path.join(HARNESS, "templates", "CLAUDE.md")) as f:
         text = f.read()
+    ae = os.path.relpath(os.path.join(HARNESS, "bin", "ae"), target).replace(os.sep, "/")
+    ae = os.path.join(HARNESS, "bin", "ae") if ae.startswith("..") else "./" + ae
+    text = text.replace("./slurm-agentic-engineering/bin/ae", ae)   # the bootstrap line
     return text.replace("slurm-agentic-engineering/agent.md", rel), rel
 
 
-def resolve_workspace(target, workspace, adopt=True):
+def resolve_workspace(target, workspace, adopt=True, spec_inside=False):
     """The absolute workspace path, or an error message. A relative path is relative to <target>.
-    adopt=False skips the check that an unmarked directory holds only workspace entries."""
+    adopt=False skips the check that an unmarked directory holds only workspace entries.
+    spec_inside=True also accepts the owner's own project/PROJECT.md (a regular file) there."""
     ws = canon(os.path.realpath(os.path.join(target, workspace)))
     if ws == target or (os.path.exists(ws) and os.path.samefile(ws, target)):
         return None, "the workspace cannot be the host repository root; use e.g. research/<name>"
@@ -385,13 +399,46 @@ def resolve_workspace(target, workspace, adopt=True):
                         if os.path.islink(os.path.join(d, f))]               # never follow a link out
             foreign += [os.path.relpath(os.path.join(d, f), ws) for f in files
                         if f not in ADOPTABLE_FILES and not os.path.islink(os.path.join(d, f))]
+        if spec_inside:
+            foreign = [f for f in foreign if f.replace(os.sep, "/") != SPEC_ADOPTABLE]
         if foreign:
             return None, (f"{ws} is not empty and holds entries that are not part of a workspace "
                           f"({', '.join(sorted(set(foreign))[:5])}); init never adopts such a directory")
     return ws, None
 
 
-def build(a, target, workspace, others, stamp, apply):
+def spec_source(target, workspace, spec):
+    """(absolute path of the owner's specification, workspace-relative destination of its copy,
+    whether it is the workspace's own PROJECT.md), or an error message."""
+    src = os.path.join(target, spec) if not os.path.isabs(spec) else spec
+    if os.path.islink(src):
+        return None, f"refusing the specification {src}: it is a symlink (give the file itself)"
+    if not os.path.isfile(src):
+        return None, f"no specification file at {src} (a relative --spec is relative to the host repository root)"
+    if os.path.getsize(src) == 0:
+        return None, f"the specification {src} is empty"
+    if os.path.getsize(src) > SPEC_MAX_BYTES:
+        return None, f"the specification {src} is larger than {SPEC_MAX_BYTES // 1024} KB; keep large material in project/ yourself"
+    with open(src, "rb") as f:
+        if b"\0" in f.read():
+            return None, f"the specification {src} is not a text file"
+    src = canon(os.path.realpath(src))
+    own = os.path.join(workspace, SPEC_ADOPTABLE)
+    is_own = os.path.exists(own) and os.path.samefile(src, own)
+    if not is_own and inside(src, workspace):
+        return None, (f"the specification {src} is inside the workspace; give a file outside it, "
+                      f"or the workspace's own {SPEC_ADOPTABLE}")
+    base = os.path.basename(src)
+    dest = SPECS_DIR + "/" + ("owner-PROJECT.md" if base == "PROJECT.md" else base)
+    copy = os.path.join(workspace, dest)
+    if is_own and os.path.exists(os.path.join(workspace, LAYOUT["MARKER"])) and not os.path.exists(copy):
+        # an initialised workspace's PROJECT.md is the working contract, not the owner's original
+        return None, (f"the workspace is initialised: its {SPEC_ADOPTABLE} is the working contract, not the "
+                      f"owner's original. Give the owner's own file (a path outside the workspace)")
+    return (src, dest, is_own), None
+
+
+def build(a, target, workspace, others, stamp, apply, spec=None):
     """The plan (and the CLAUDE.md note); writes only when apply is true."""
     plan = Plan(apply, os.path.join(workspace, LAYOUT["BACKUPS"], stamp), root=workspace)
 
@@ -419,6 +466,19 @@ def build(a, target, workspace, others, stamp, apply):
             plan.write(cfg, workspace, LAYOUT["CONFIG"], overwrite=False, data=data)
     for d in KEEP_DIRS:
         plan.keep_empty(os.path.join(workspace, d))
+    if spec:
+        src, dest, _ = spec
+        dst = os.path.join(workspace, dest)
+        with open(src, "rb") as f:
+            data = f.read()
+        if os.path.exists(dst) and not os.path.islink(dst):
+            with open(dst, "rb") as f:
+                if f.read() != data:
+                    plan.errors.append(f"{dest} already exists with other content; the owner's "
+                                       "specification copy is never replaced (rename the new file)")
+        if not plan.errors:
+            plan.mkdir(os.path.join(workspace, SPECS_DIR))
+            plan.write(dst, workspace, dest, overwrite=False, data=data)
 
     claude_note = None
     if not a.no_claude_md:
@@ -454,7 +514,12 @@ def main(argv=None):
     ap.add_argument("--missing-only", action="store_true", help="only create what does not exist")
     ap.add_argument("--no-config", action="store_true", help="do not create project/config.sh")
     ap.add_argument("--no-claude-md", action="store_true", help="do not create the host-root CLAUDE.md")
+    ap.add_argument("--spec", help="the owner's research specification: keep a verbatim copy in "
+                    "project/owner/ (with --missing-only; a relative path is relative to --target)")
     a = ap.parse_args(argv)
+    if a.spec and not a.missing_only:
+        print("reset_project: --spec is for creating a workspace (ae init); a reset never takes one", file=sys.stderr)
+        return 2
 
     target = canon(os.path.realpath(a.target))
     if not os.path.isdir(target):
@@ -463,10 +528,26 @@ def main(argv=None):
     if not os.path.isdir(TEMPLATES):
         print(f"reset_project: templates missing at {TEMPLATES}", file=sys.stderr)
         return 2
-    workspace, err = resolve_workspace(target, a.workspace)
+    spec_inside = False
+    if a.spec:   # is it the workspace's own project/PROJECT.md? (decides what may be adopted)
+        ws0, err = resolve_workspace(target, a.workspace, adopt=False)
+        if err:
+            print(f"reset_project: {err}", file=sys.stderr)
+            return 2
+        own = os.path.join(ws0, SPEC_ADOPTABLE)
+        given = a.spec if os.path.isabs(a.spec) else os.path.join(target, a.spec)
+        spec_inside = (os.path.isfile(own) and not os.path.islink(own) and os.path.exists(given)
+                       and os.path.samefile(given, own))
+    workspace, err = resolve_workspace(target, a.workspace, spec_inside=spec_inside)
     if err:
         print(f"reset_project: {err}", file=sys.stderr)
         return 2
+    spec = None
+    if a.spec:
+        spec, err = spec_source(target, workspace, a.spec)
+        if err:
+            print(f"reset_project: {err}", file=sys.stderr)
+            return 2
 
     others = other_workspaces(target, workspace)
     pre = nesting_errors(workspace, others)
@@ -474,10 +555,10 @@ def main(argv=None):
         pre.append(f"no workspace at {workspace} to reset (create one with: ae -w <workspace> init)")
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     # Check the whole plan first; write only when every check passed.
-    plan, claude_note = build(a, target, workspace, others, stamp, apply=False)
+    plan, claude_note = build(a, target, workspace, others, stamp, apply=False, spec=spec)
     plan.errors[:0] = pre
     if a.apply and not plan.errors:
-        plan, claude_note = build(a, target, workspace, others, stamp, apply=True)
+        plan, claude_note = build(a, target, workspace, others, stamp, apply=True, spec=spec)
 
     verb = ("REFUSED (nothing written)" if plan.errors
             else "APPLY" if a.apply else "DRY RUN (nothing written; add --apply)")
@@ -494,6 +575,9 @@ def main(argv=None):
         print(f"  {kind:9} {shown(path)}{('  (' + why + ')') if why else ''}")
     if claude_note:
         print(claude_note)
+    if spec and not plan.errors:
+        print(f"  spec:      {shown(spec[0])} -> {spec[1]} (verbatim)"
+              + (f"; the owner's {SPEC_ADOPTABLE} stays as written" if spec[2] else ""))
     if any(k == "reset" for k, _, _ in plan.actions) and not plan.errors:
         print(f"  backups:   {shown(plan.backup_root)}" + ("" if a.apply else " (would be written)"))
     if os.path.isdir(os.path.join(target, ".git")):

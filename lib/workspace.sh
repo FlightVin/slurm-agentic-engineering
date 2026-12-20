@@ -19,6 +19,7 @@ WS_PROJECT="project"                 # PROJECT.md, config.sh, cluster facts, spe
 WS_CONFIG="project/config.sh"
 WS_PROJECT_MD="project/PROJECT.md"
 WS_CLUSTER="project/cluster"
+WS_OWNER="project/owner"             # the owner's original specifications, verbatim (ae init --spec)
 WS_LOGS="logs"                       # STATE, CHECKLIST, FINDINGS, DECISIONS, IMPLEMENTATION-LOG, ledger, YYYY-MM.md
 WS_STATE_MD="logs/STATE.md"
 WS_CHECKLIST="logs/CHECKLIST.md"
@@ -137,7 +138,7 @@ ws_migrated_into() {
 ws_migrate_hint() {
     local h; h=$(ws_rel "$AE_DIR"); case "$h" in /*) ;; *) h="./$h";; esac
     echo "python3 $h/scripts/migrate_workspace.py --from $(ws_rel "$1") --to research/<name>
-    (from the host repository root $REPO; dry run first; README, 'Migrate a legacy workspace')"
+    (from the host repository root $REPO; dry run first; procedures/migration.md)"
 }
 
 # ws_refuse <message>: stop; when the selected directory holds a legacy workspace, say how to
@@ -232,6 +233,24 @@ ws_nest_of() {
     return 1
 }
 
+# ws_adopt_state <dir without a marker>: what `ae init` may adopt (the same rule as
+# reset_project.py ADOPTABLE_FILES / SPEC_ADOPTABLE). Prints one word:
+#   empty      only folders, .gitkeep and .DS_Store (as the owner may create them): init adopts it
+#   spec       the same, plus the owner's own project/PROJECT.md (a regular file): init adopts it
+#              only with --spec <workspace>/project/PROJECT.md
+#   other:<p>  anything else (<p> is the first such path): init never adopts it
+#   absent     the directory does not exist
+ws_adopt_state() {
+    [ -d "$1" ] || { echo absent; return 0; }
+    local f spec=0
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        if [ "$f" = "$1/$WS_PROJECT_MD" ] && [ -f "$f" ] && [ ! -L "$f" ]; then spec=1; continue; fi
+        echo "other:${f#"$1"/}"; return 0
+    done < <(find "$1" -mindepth 1 \( -type l -o \( -type f ! -name .gitkeep ! -name .DS_Store \) \) 2>/dev/null)
+    if [ "$spec" = 1 ]; then echo spec; else echo empty; fi
+}
+
 # ws_require_git: stop unless the host repository is a git work tree.
 ws_require_git() {
     git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
@@ -254,12 +273,14 @@ ${found:-      (none)}$legacy"
     $(ws_migrate_hint "$AE_HOME")"
     local nest; nest=$(ws_nest_of "$AE_HOME") && ws_die "$AE_HOME is not a workspace: it would nest inside or around the workspace $nest.
     Check the path (ae paths lists the workspaces in this repository)."
-    # the adoption rule of init (reset_project.py ADOPTABLE_FILES): only folders, .gitkeep, .DS_Store
-    [ -d "$AE_HOME" ] && [ -n "$(find "$AE_HOME" -mindepth 1 \( -type l -o \( -type f ! -name .gitkeep ! -name .DS_Store \) \) 2>/dev/null | head -1)" ] \
-        && ws_die "$AE_HOME is not a workspace: it holds other files, and init never adopts such a directory.
-    Check the path (ae paths lists the workspaces in this repository)."
+    case "$(ws_adopt_state "$AE_HOME")" in
+        other:*) ws_die "$AE_HOME is not a workspace: it holds other files, and init never adopts such a directory.
+    Check the path (ae paths lists the workspaces in this repository).";;
+        spec) ws_die "$AE_HOME is not an initialised workspace: it holds only the owner's $WS_PROJECT_MD.
+    To create it around that file: ${AE_PROG:-ae} -w $(ws_rel "$AE_HOME") init --no-claude-md --spec $(ws_rel "$AE_HOME")/$WS_PROJECT_MD";;
+    esac
     ws_die "$AE_HOME is not an initialised workspace (no $WS_MARKER).
-    To create it: ${AE_PROG:-ae} -w $(ws_rel "$AE_HOME") init"
+    To create it: ${AE_PROG:-ae} -w $(ws_rel "$AE_HOME") init --no-claude-md"
 }
 
 # ws_unique_defaults: fill each unset WS_UNIQUE_KEYS value from WS_UNIQUE_DEFAULTS (the one
@@ -276,15 +297,21 @@ ws_unique_defaults() {
 # a hand edit): they would share remote results, worktrees, tinker branches or standbys. Call
 # after the config is sourced and its defaults are filled.
 ws_check_unique() {
+    local c; c=$(ws_unique_conflicts | head -1)
+    [ -z "$c" ] || ws_die "${c%%	*} is also used by the workspace ${c#*	}. Each workspace needs its own value
+    (was it copied?). Give one of them a new value before its first submission."
+    return 0
+}
+# ws_unique_conflicts: one "KEY=value<TAB><other workspace>" line for each WS_UNIQUE_KEYS value of the
+# selected workspace (its config sourced, defaults filled) that another workspace also uses.
+ws_unique_conflicts() {
     local r k v line
     while IFS= read -r r; do
         [ -n "$r" ] && ! [ "$REPO/$r" -ef "$AE_HOME" ] || continue
         [ -f "$REPO/$r/$WS_CONFIG" ] || continue
         while IFS= read -r line; do
             k="${line%%=*}"; v="${line#*=}"
-            [ -n "$v" ] && [ "${!k:-}" = "$v" ] \
-                && ws_die "$k=$v is also used by the workspace $r. Each workspace needs its own value
-    (was it copied?). Give one of them a new value before its first submission."
+            if [ -n "$v" ] && [ "${!k:-}" = "$v" ]; then printf '%s=%s\t%s\n' "$k" "$v" "$r"; fi
         done < <(ws_effective_unique "$REPO/$r/$WS_CONFIG")
     done < <(ws_roots)
     return 0

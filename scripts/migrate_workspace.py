@@ -66,7 +66,7 @@ MAPPING = (
 )
 # entries of the harness itself: skipped without comment when the source is the harness directory
 HARNESS_ENTRIES = {".git", ".gitignore", ".claude", "agent.md", "CLAUDE.md", "README.md",
-                   "config.example.sh", "bin", "lib", "scripts", "templates", "selftest", "docs",
+                   "config.example.sh", "bin", "lib", "scripts", "templates", "selftest", "docs", "procedures",
                    "examples", "tests", ".DS_Store", "__pycache__", ".pytest_cache"}
 
 

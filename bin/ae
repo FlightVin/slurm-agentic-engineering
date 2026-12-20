@@ -103,7 +103,7 @@ first_run_done() {
 valid_name() { case "$2" in ''|.*|*..*|*[!A-Za-z0-9._-]*) die "invalid $1 '$2' (letters, digits, '.', '_', '-'; not starting with '.')";; esac; }
 # config_state: offline summary of the workspace config for `ae paths` (no network, no die).
 config_state() {
-    [ -f "$AE_CONFIG" ] || { echo "MISSING: ae -w $(ws_rel "$AE_HOME") init"; return; }
+    [ -f "$AE_CONFIG" ] || { echo "MISSING: ae -w $(ws_rel "$AE_HOME") init --no-claude-md"; return; }
     grep -q '{{WORKSPACE_' "$AE_CONFIG" && { echo "INVALID: template placeholders left; move it out of the workspace, then run ae init"; return; }
     local miss; miss=$(bash -c '. "$1" >/dev/null 2>&1; shift; for v in "$@"; do [ -n "${!v:-}" ] || printf "%s " "$v"; done' \
                        _ "$AE_CONFIG" $REQUIRED_CONFIG)
@@ -234,6 +234,58 @@ is_harvested() {
     [ -z "$jl" ] || [ "$jl" = "job=$lj" ]
 }
 ledger_exps(){ sed 's/.*"expid":"\([^"]*\)".*/\1/' "$LEDGER" 2>/dev/null | awk '!seen[$0]++'; }
+# ledger_view: ONE pass over the ledger and the harvest markers, for commands that look at every
+# experiment (status, harvest). Per-experiment lookups (ledger_job, is_harvested, ...) read the
+# whole ledger each time, which grows quadratically with the study. Same semantics as those
+# functions: the experiments in first-seen order (ledger_exps), and for each the latest row that
+# contains "expid":"<id>", (ledger_job ... ledger_code). One tab-separated line per experiment:
+#   expid  jobid  sha  expsha  key  submissions  harvested(0|1)  acknowledged(0|1)
+# acknowledged: the marker records the latest job as reviewed (ack=<job>, ae ack) or as never
+# started (nostart=<job>, ae harvest --never-ran).
+ledger_view() {
+    [ -f "$LEDGER" ] || return 0
+    LC_ALL=C awk -v res="$RESULTS_DIR" '
+    function last(line, key, dflt,   r, v) {   # the value of the LAST "key": "value" (sed .* is greedy)
+        r = "\"" key "\": *\"[^\"]*\""; v = dflt
+        while (match(line, r)) { v = substr(line, RSTART, RLENGTH); sub(/^"[^"]*": *"/, "", v); sub(/"$/, "", v)
+                                 line = substr(line, RSTART + RLENGTH) }
+        return v
+    }
+    {
+        e = $0
+        if (match($0, /"expid":"[^"]*"/)) e = last($0, "expid", $0)
+        if (!(e in seen)) { seen[e] = 1; order[++n] = e }
+        rest = $0                                   # every "expid":"<x>", in the line (grep -F semantics)
+        while (match(rest, /"expid":"[^"]*",/)) {
+            x = substr(rest, RSTART + 9, RLENGTH - 11); row[x] = $0; cnt[x]++; rest = substr(rest, RSTART + RLENGTH)
+        }
+    }
+    END {
+        for (i = 1; i <= n; i++) {
+            e = order[i]; if (e == "") continue
+            r = row[e]
+            if (r == "") { j = ""; s = ""; es = ""; c = "" }
+            else { j = last(r, "jobid", r); s = last(r, "sha", r); es = last(r, "expsha", r); c = last(r, "code", "") }
+            k = (c != "") ? c : substr(s, 1, 7)
+            ident = k "-" es; h = 0; a = 0; idok = 0; jl = ""; ns = 0
+            f = res "/" e "/.harvested"
+            if (r != "") {
+                while ((getline line < f) > 0) {
+                    if (line == ident) idok = 1
+                    if (line ~ /^job=/) jl = line
+                    if (line == "nostart=" j) { ns = 1; a = 1 }
+                    if (line == "ack=" j) a = 1
+                }
+                close(f)
+            }
+            if (idok) h = (ns || jl == "" || jl == "job=" j) ? 1 : 0
+            if (!h) a = 0
+            printf "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\n", e, j, s, es, k, cnt[e], h, a
+        }
+    }' "$LEDGER"
+}
+# Terminal Slurm states other than COMPLETED: the experiment's latest job did not succeed.
+FAIL_STATES="FAILED CANCELLED TIMEOUT OUT_OF_MEMORY NODE_FAIL BOOT_FAIL DEADLINE PREEMPTED"
 # sq "<squeue arguments>": squeue on the cluster, stdout only. Dies when squeue (or ssh) fails, so
 # a Slurm or network failure never reads as "no job" (a duplicate submit, a running job
 # harvested, a live worktree pruned). Callers inside $( ) must pass the failure on: || exit 1.
@@ -281,13 +333,15 @@ cmd_paths() {   # no config, no network: where everything resolves to
         if [ -n "$nest" ]; then st="NOT A WORKSPACE: it would nest inside or around the workspace $nest"
         elif [ "$(printf '%s' "$AE_HOME" | tr -d '"\\*?[]' | tr -d '\000-\037')" != "$AE_HOME" ]; then
             st="NOT A WORKSPACE: a workspace path may not contain \" \\ * ? [ ] or control characters"
-        elif [ ! -d "$AE_HOME" ]; then st="MISSING: create it with ae -w $(ws_rel "$AE_HOME") init"
-        elif ws_is_legacy "$AE_HOME"; then st="LEGACY layout: migrate it (README, 'Migrate a legacy workspace')"
+        elif [ ! -d "$AE_HOME" ]; then st="MISSING: create it with ae -w $(ws_rel "$AE_HOME") init --no-claude-md"
+        elif ws_is_legacy "$AE_HOME"; then st="LEGACY layout: migrate it (procedures/migration.md)"
         elif [ ! -f "$AE_HOME/$WS_MARKER" ]; then
-            # the same rule as init (scripts/reset_project.py ADOPTABLE_FILES): only folders, .gitkeep, .DS_Store
-            if [ -n "$(find "$AE_HOME" -mindepth 1 \( -type l -o \( -type f ! -name .gitkeep ! -name .DS_Store \) \) 2>/dev/null | head -1)" ]; then
-                st="NOT A WORKSPACE: it holds other files, and init never adopts such a directory"
-            else st="NOT INITIALISED: ae -w $(ws_rel "$AE_HOME") init"; fi
+            # the same rule as init (lib/workspace.sh ws_adopt_state, reset_project.py ADOPTABLE_FILES)
+            case "$(ws_adopt_state "$AE_HOME")" in
+                other:*) st="NOT A WORKSPACE: it holds other files, and init never adopts such a directory";;
+                spec)    st="NOT INITIALISED: it holds the owner's $WS_PROJECT_MD only; ae -w $(ws_rel "$AE_HOME") init --no-claude-md --spec $(ws_rel "$AE_HOME")/$WS_PROJECT_MD";;
+                *)       st="NOT INITIALISED: ae -w $(ws_rel "$AE_HOME") init --no-claude-md";;
+            esac
         fi
         echo "workspace (AE_HOME): $AE_HOME ($st)"
         if [ -f "$AE_HOME/$WS_MARKER" ]; then
@@ -297,7 +351,7 @@ cmd_paths() {   # no config, no network: where everything resolves to
             first_run_done && fr="complete"
             echo "first run:           $fr"
             echo "report:              $AE_HOME/$WS_REPORT $( [ -f "$AE_HOME/$WS_REPORT" ] && echo '(present)' || echo '(absent)')"
-            local ho; ho=$(ls -1 "$AE_HOME/$WS_HANDOVER" 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T.*\.md$' | sort | tail -1)   # dated names only
+            local ho; ho=$(handover_names | tail -1)   # dated names only
             if [ -n "$ho" ]; then echo "latest handover:     $AE_HOME/$WS_HANDOVER/$ho"; else echo "latest handover:     (none)"; fi
         fi
     fi
@@ -315,7 +369,7 @@ cmd_paths() {   # no config, no network: where everything resolves to
             local ents; ents=$(sed -n 's/^entries=//p' "$REPO/$into/$WS_MIGRATED")
             echo "note:                the legacy workspace in $what was migrated into $into ($(sed -n 's/^date=//p' "$REPO/$into/$WS_MIGRATED")); delete its legacy entries${ents:+ ($ents)} once the workspace is committed"
         else
-            echo "note:                $what holds a legacy workspace; migrate it (README, 'Migrate a legacy workspace')"
+            echo "note:                $what holds a legacy workspace; migrate it (procedures/migration.md)"
         fi
     done
     if ! ws_is_legacy "$AE_DIR"; then
@@ -328,11 +382,520 @@ cmd_paths() {   # no config, no network: where everything resolves to
     return 0
 }
 
+# ---------------------------------------------------------------------------
+# ae bootstrap: what a fresh session must do first, decided from the workspace alone. Read-only and
+# offline: it never writes, initialises, repairs, migrates, submits, selects a workspace or contacts
+# the cluster. It reuses the rules of `ae paths` (lib/workspace.sh) and prints:
+#   condition  one code (below) for the state of the workspace
+#   procedure  the procedures/ file to read and the first action
+#   read       the files to read now, with line ranges (ordinary resume reads only these)
+#   checks     each check, as ok / WARN / FIX (repair it as the procedure says) / STOP (report to
+#              the owner and wait), with the reason
+# Conditions: NO-WORKSPACE, INVALID, MISSING, NOT-INITIALISED, SPEC-ONLY, LEGACY, CONFLICT, DOCS-MISSING,
+#   CONFIG-INVALID, CONFIG-INCOMPLETE, FIRST-RUN-INTERRUPTED, FIRST-RUN-REPORT, RESET, MIGRATED,
+#   RESUME.
+BOOT_COND=""; BOOT_PROC=""
+boot_set() { [ -n "$BOOT_COND" ] || { BOOT_COND="$1"; BOOT_PROC="$2"; }; }   # the first condition wins
+boot_lines() { [ -f "$1" ] && awk 'END { print NR }' "$1" 2>/dev/null || echo 0; }   # counts a last line without newline
+# BOOT_MD_AWK: awk functions that read PROJECT.md as Markdown, shared by boot_amendments and
+# boot_uncovered. md(line) is 1 for a line of text (T: the line without HTML comments and CR) and
+# 0 inside a code fence (a fence closes only with the same character, at least as long; a line
+# that starts with ``` and holds another backtick is inline code, not a fence). A comment that
+# spans lines opens only at the start of a line; "<!--" later in a line without "-->" after it
+# is plain text, as Markdown renders it. com/cl
+# and fence/fl keep an open comment or fence and the line that opened it. hd(x) removes the up to
+# 3 spaces a Markdown heading may carry.
+BOOT_MD_AWK='
+function strip(x,   out, i, j) {
+    out = ""
+    if (com) { i = index(x, "-->"); if (!i) return ""; x = substr(x, i + 3); com = 0 }
+    while ((i = index(x, "<!--"))) {
+        j = index(substr(x, i + 4), "-->")
+        if (j) { out = out substr(x, 1, i - 1); x = substr(x, i + j + 6); continue }
+        if (out == "" && substr(x, 1, i - 1) ~ /^[ ]?[ ]?[ ]?$/) { com = 1; cl = FNR; return "" }
+        break
+    }
+    return out x
+}
+function md(line,   r) {
+    sub(/\r$/, "", line)
+    if (fence) {
+        if (match(line, /^[ ]*(```+|~~~+)[ \t]*$/)) { r = substr(line, RSTART, RLENGTH); gsub(/[ \t]/, "", r)
+            if (substr(r, 1, 1) == fch && length(r) >= flen) fence = 0 }
+        return 0
+    }
+    T = strip(line)
+    if (T ~ /^[ ]*```+[^`]*$/ || T ~ /^[ ]*~~~+/) {     # a backtick fence has no backtick after it
+        r = T; sub(/^[ ]*/, "", r); fch = substr(r, 1, 1)
+        if (fch == "`") match(r, /^`+/); else match(r, /^~+/)
+        flen = RLENGTH; fence = 1; fl = FNR; return 0 }
+    return 1
+}
+function hd(x) { sub(/^[ ]?[ ]?[ ]?/, "", x); return x }
+'
+# boot_amendments <PROJECT.md>: the owner amendments, outside code fences and HTML comments.
+#   H<TAB><line><TAB><id><TAB><heading>  one per amendment heading, in order: a heading (## or
+#        deeper, indented up to 3 spaces) that starts with "Amendment <id>", "Owner amendment" or
+#        "Owner instruction" (any letter case).
+#   A<TAB><line>   the "## Amendments" section heading (empty when there is none)
+#   U<TAB><line>   the first line in the amendments part that belongs to no amendment heading
+#                  (text under "## Amendments" before the first one, a heading of another form,
+#                  or an amendment written as an underlined (setext) heading): bootstrap cannot
+#                  prove such text is not an owner instruction.
+#   F<TAB><line>   a code fence or HTML comment opened there never closes: it hides every
+#                  heading after it.
+#   X<TAB><line>   a safety net that does not depend on the Markdown reading: the first line
+#                  anywhere that looks like the heading of an amendment ("Amendment A2" after
+#                  only markup: #, >, -, *, spaces) whose id no recognised heading carries
+#                  (a heading inside a quote, list, comment or fence, or written as bold text).
+# An id is the word after "Amendment" only when it looks like one (letters, then a digit: A3,
+# a12, V8-A9); otherwise ("Amendment 1", "Amendment for the eval split") the whole heading text
+# is the id, as for "Owner amendment" headings, and only that exact text covers it.
+boot_amendments() {
+    LC_ALL=C awk "$BOOT_MD_AWK"'
+    function lvl(x) { match(x, /^#+/); return RLENGTH }
+    # amid(x): the short id of a lower-case text that starts with "amendment", or "" when the word
+    # after it is no id (letters, then a digit). Spaces, NBSP, * and _ may stand before the id; any
+    # character outside [a-z0-9.-] ends it (A2, A2: A2, A2— A2; all give a2).
+    function amid(x,   w) {
+        if (x !~ /^amendment([^a-z]|$)/) return ""
+        w = substr(x, 10); sub(/^[^a-z0-9]*/, "", w)
+        if (!match(w, /^[a-z0-9.-]+/)) return ""
+        w = substr(w, 1, RLENGTH); sub(/[.]+$/, "", w)
+        return (w ~ /^[a-z]+[0-9]/) ? w : ""
+    }
+    function amhead(x) { return x ~ /^(amendment([^a-z]|$)|owner (amendment|instruction)([^a-z]|$))/ }
+    function owh(x) { return x ~ /^owner (amendment|instruction)s([^a-z]|$)/ }
+    function textkey(x) { sub(/\).*/, ")", x); sub(/[^a-z0-9)]+$/, "", x); return x }
+    # Pass 1 finds the "## Amendments" heading. When there is one, only headings after it are
+    # amendments: an owner-written contract may hold its own "### Amendment 1" history, and the
+    # contract part is read at every start anyway.
+    FNR == 1 { pass++; fence = 0; com = 0 }
+    pass == 1 { if (md($0) && !AH && tolower(hd(T)) ~ /^##[ \t]+amendments([ \t]*$|[ \t]+\()/) AH = FNR; next }
+    # The safety net, on raw lines of the amendments part (pass 2). After any markup (#, >, -, *,
+    # _, |, a list number, NBSP), a text that starts like an amendment heading; or a title (a "#"
+    # heading or bold text, also in a quote or list) that names "Amendment <id>" anywhere or starts
+    # with "Owner instructions"/"Owner amendments". Its key: the short id, else the text through
+    # the first ")". Inside a recognised amendment, a key without an id counts only as a title,
+    # and no title counts as the first line under the heading (a restatement). So plain body text
+    # ("Owner instruction: ...") never warns, and a heading inserted above a title clears it. The
+    # example heading of the template ("<YYYY-MM-DD") is skipped.
+    { r = tolower($0); sub(/\r$/, "", r); x = r; sub(/^[^a-z0-9]*([0-9]+[.)])?[^a-z0-9]*/, "", x)
+      title = (r ~ /^[ \t>*+0-9.)-]*(#|\*\*|__)/)
+      if (region && !insec && index(r, "<yyyy-mm-dd") == 0) {
+          k = ""
+          if (amhead(x)) { k = amid(x); if (k == "") { k = textkey(x); if (owned && (afterhead || !title)) k = "" } }
+          else if (title && !afterhead) {
+              if (owh(x)) k = textkey(x)
+              else if (match(x, /^[a-z]+[0-9][a-z0-9.-]*[ \t]+\(owner/)) { k = substr(x, 1, RLENGTH); sub(/[ \t]+\(owner$/, "", k) }
+              else if (match(r, /amendment[^a-z0-9]+[a-z]+[0-9][a-z0-9.-]*/)) { k = substr(r, RSTART, RLENGTH); sub(/^amendment[^a-z0-9]+/, "", k); sub(/[.]+$/, "", k) }
+          }
+          if (k != "" && !(k in cand)) cand[k] = FNR } }
+    !md($0) { prev = ""; next }
+    { t = hd(T); low = tolower(t) }
+    low ~ /^##[ \t]/ { insec = (low ~ /^##[ \t]+active owner requirements/) }
+    insec && !region && match(low, /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/) {   # what the index (above the amendments) names
+        body = substr(low, RSTART + RLENGTH); items[++ni] = body
+        if (match(body, /\[[^]]*\]/)) { n = split(substr(body, RSTART + 1, RLENGTH - 2), tk, /[^a-z0-9.-]+/); for (i = 1; i <= n; i++) inamed[tk[i]] = 1 }
+        if (match(body, /^[^:]+:/)) { k = substr(body, 1, RLENGTH - 1); sub(/[ \t]+$/, "", k); inamed[k] = 1 }
+    }
+    # an underlined (setext) heading: before the first amendment it is unrecognised text; inside
+    # one it counts for the safety net when it reads like an amendment heading
+    prev != "" && prev !~ /^#/ && prev !~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ && t ~ /^(=+|-+)[ \t]*$/ {
+        if (region && !owned && !U) U = prevnr
+        lp = tolower(prev); sub(/^[^a-z0-9]*/, "", lp)
+        if (region && owned && !prevafter && (amhead(lp) || owh(lp))) { k = amid(lp); if (k == "") k = textkey(lp); if (!(k in cand)) cand[k] = prevnr }
+    }
+    region && !owned && low ~ /^<h[1-6]([ >]|$)/ { if (!U) U = FNR }
+    { if (t ~ /^[ \t]*$/) prev = ""; else { prev = t; prevnr = FNR; prevafter = afterhead; afterhead = 0 } }
+    low ~ /^##[ \t]+amendments([ \t]*$|[ \t]+\()/ { if (!A) A = FNR; region = 1; owned = 0; next }
+    (!AH || FNR > AH) && match(low, /^##+[ \t]+[*_]*/) && amhead(substr(low, RLENGTH + 1)) {
+        h = substr(t, RLENGTH + 1); sub(/[ \t]+$/, "", h); lh = tolower(h); id = h
+        k = amid(lh); if (k != "") { p = index(substr(lh, 10), k) + 9; id = substr(h, p, length(k)) }
+        # a repeated id: the later amendment is named by its whole heading, then "<heading> #2"
+        if (tolower(id) in rec) { id = h; if (tolower(id) in rec) { n = 2; while ((tolower(h) " #" n) in rec) n++; id = h " #" n } }
+        printf "H\t%d\t%s\t%s\n", FNR, id, h; rec[tolower(id)] = 1; rec[textkey(lh)] = 1
+        region = 1; owned = 1; afterhead = 1; cur = lvl(t); next
+    }
+    region {
+        if (t ~ /^#+[ \t]/) {   # inside an amendment, a heading at its level or deeper belongs to it
+            if (owned && lvl(t) >= cur) next
+            owned = 0; if (!U) U = FNR; next }
+        if (t ~ /^[ \t]*$/ || t ~ /^[ \t]*[-*_][ \t]*[-*_][ \t]*[-*_][-*_ \t]*$/) next   # blank, or a rule line
+        if (!owned && !U) U = FNR
+    }
+    END { print "A\t" A; print "U\t" U; print "F\t" (fence ? fl : (com ? cl : ""))
+          for (k in cand) {
+              known = (k in rec) || (k in inamed)
+              if (!known && k ~ /\)$/) for (w in rec) if (substr(w, 1, length(k)) == k) { known = 1; break }
+              if (!known) for (i = 1; i <= ni; i++) if (substr(items[i], 1, length(k)) == k) { known = 1; break }
+              if (!known && (X == "" || cand[k] < X)) X = cand[k]
+          }
+          print "X\t" X }' "$1" "$1" 2>/dev/null
+}
+# handover_names: the handovers of the workspace (dated names), oldest first. ae paths and ae
+# bootstrap both use it.
+handover_names() { ls -1 "$AE_HOME/$WS_HANDOVER" 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{4}Z-.*\.md$' | sort; }
+# boot_template_like <file> <layout path>: the document is still its template: identical to it, or
+# holding nothing of its own. For PROJECT.md and CHECKLIST.md: outside HTML comments and
+# headings, every line is a line of the current template or of the previous one
+# (templates/previous/, the version before the procedures refactor) or holds a placeholder
+# (<objective>, <task>), and at least one placeholder is left. One
+# leftover placeholder line in a written document does not count. STATE.md: no text at all
+# outside comments and headings.
+boot_template_like() {
+    [ -f "$1" ] || return 1
+    cmp -s "$1" "$AE_DIR/templates/workspace/$2" && return 0
+    local prev="$AE_DIR/templates/previous/$2"; [ -f "$prev" ] || prev="$AE_DIR/templates/workspace/$2"
+    cmp -s "$1" "$prev" && return 0
+    case "$2" in
+        "$WS_PROJECT_MD"|"$WS_CHECKLIST"|"$WS_STATE_MD") ;;
+        *) return 1;;
+    esac
+    LC_ALL=C awk -v state="$([ "$2" = "$WS_STATE_MD" ] && echo 1)" -v doc="$1" '
+    function strip(x,   out, i) {
+        out = ""
+        while (x != "") {
+            if (c) { i = index(x, "-->"); if (!i) return out; x = substr(x, i + 3); c = 0 }
+            else { i = index(x, "<!--"); if (!i) return out x; out = out substr(x, 1, i - 1); x = substr(x, i + 4); c = 1 }
+        }
+        return out
+    }
+    { sub(/\r$/, "") }
+    FNR == 1 { c = 0 }
+    FILENAME != doc { t = strip($0); sub(/[ \t]+$/, "", t); tpl[t] = 1; next }
+    { t = strip($0); sub(/[ \t]+$/, "", t) }
+    t ~ /^[ \t]*(#.*)?$/ { next }
+    state { own = 1; exit }
+    t ~ /<[a-z][^<>]*>/ { ph = 1; next }
+    !(t in tpl) { own = 1; exit }
+    END { exit (own || (!state && !ph)) ? 1 : 0 }' "$AE_DIR/templates/workspace/$2" "$prev" "$1"
+}
+# boot_parse_amendments <PROJECT.md>: sets BA_AM (the H lines of boot_amendments, without "H"),
+# BA_N, BA_FIRST, BA_LAST (the last id), BA_UNK, BA_START (the first line of the amendments part:
+# its heading, the first amendment or the first unrecognised text, whichever comes first) and
+# BA_IDX (the value of the first "Indexed through amendment:" line).
+boot_parse_amendments() {
+    local raw x; raw=$(boot_amendments "$1")
+    BA_AM=$(sed -n 's/^H	//p' <<<"$raw"); BA_UNK=$(sed -n 's/^U	//p' <<<"$raw"); BA_FENCE=$(sed -n 's/^F	//p' <<<"$raw"); BA_HIDDEN=$(sed -n 's/^X	//p' <<<"$raw")
+    BA_N=$(grep -c . <<<"$BA_AM"); [ -n "$BA_AM" ] || BA_N=0
+    BA_FIRST=$(head -1 <<<"$BA_AM" | cut -f1); BA_LAST=$(tail -1 <<<"$BA_AM" | cut -f2)
+    BA_START=$(( $(boot_lines "$1") + 1 ))
+    for x in "$(sed -n 's/^A	//p' <<<"$raw")" "$BA_FIRST" "$BA_UNK" "$BA_FENCE" "$BA_HIDDEN"; do [ -n "$x" ] && [ "$x" -lt "$BA_START" ] && BA_START=$x; done
+    BA_IDXN=0; BA_IDX=""   # only the contract part holds the index line (owner text may quote one)
+    if [ "$BA_START" -gt 1 ]; then
+        BA_IDXN=$(head -n $((BA_START - 1)) "$1" 2>/dev/null | grep -c '^Indexed through amendment:')
+        BA_IDX=$(head -n $((BA_START - 1)) "$1" 2>/dev/null | sed -n 's/^Indexed through amendment: *//p' | head -1 | sed 's/[[:space:]]*$//')
+    fi
+}
+# boot_uncovered <PROJECT.md>: the amendment ids (one per line) that the "Active owner
+# requirements" index does not cover. Only an index line covers an id: a list item in that
+# section (outside code fences and HTML comments) that names it inside its first [...]
+# (`- R2 [A2, NON-NEGOTIABLE]: ...`; a short id as a whole token, a whole-heading id as the
+# whole text before the first comma), or that starts with "<id>:" (`- A1: none`,
+# `- A1: superseded by A3`). A "Supersedes" sentence in an amendment never covers anything: the
+# agent writes the index line after reading it. Letter case is ignored. Only an index section
+# above the amendments part counts: one written lower is never read. One awk pass.
+boot_uncovered() {
+    IDS=$(cut -f2 <<<"$BA_AM") LC_ALL=C awk -v start="$BA_START" "$BOOT_MD_AWK"'
+    !md($0) { next }
+    { t = hd(T) }
+    t ~ /^##[ \t]/ { insec = (tolower(t) ~ /^##[ \t]+active owner requirements/); next }
+    insec && NR < start && match(t, /^[ \t]*([-*+]|[0-9]+[.)])[ \t]+/) {
+        body = tolower(substr(t, RSTART + RLENGTH)); sub(/[ \t]+$/, "", body); items[++ni] = body
+        if (match(body, /\[[^]]*\]/)) {
+            b = substr(body, RSTART + 1, RLENGTH - 2); sub(/^[ \t]+/, "", b); br[++nbr] = b
+            n = split(b, tk, /[^a-z0-9.-]+/); for (i = 1; i <= n; i++) named[tk[i]] = 1
+        }
+        if (match(body, /^[a-z0-9.-]+[ \t]*:/)) { k = substr(body, 1, RLENGTH - 1); sub(/[ \t]+$/, "", k); named[k] = 1 }
+    }
+    END {
+        m = split(ENVIRON["IDS"], ids, "\n")
+        for (i = 1; i <= m; i++) {
+            id = ids[i]; if (id == "") continue
+            lid = tolower(id)
+            if (lid ~ /[^a-z0-9.-]/) {
+                ok = 0
+                for (k = 1; k <= nbr && !ok; k++) if (br[k] == lid || substr(br[k], 1, length(lid) + 1) == lid ",") ok = 1
+                for (k = 1; k <= ni && !ok; k++) if (substr(items[k], 1, length(lid) + 1) == lid ":") ok = 1
+                if (ok) continue
+            } else if (lid in named) continue
+            print id
+        }
+    }' "$1" 2>/dev/null
+}
+# boot_index_stamp: the exact "Indexed through amendment:" line for the current amendments
+# (ae bootstrap --index-stamp). Write it into PROJECT.md after you updated the index.
+boot_index_stamp() {
+    boot_parse_amendments "$AE_HOME/$WS_PROJECT_MD"
+    [ -z "$BA_FENCE" ] || echo "ae: warning: line $BA_FENCE of $WS_PROJECT_MD opens a code fence or HTML comment that never closes; close it first" >&2
+    [ -z "$BA_UNK" ] || echo "ae: warning: line $BA_UNK of $WS_PROJECT_MD is not under an amendment heading; give it one first" >&2
+    local un; un=$(boot_uncovered "$AE_HOME/$WS_PROJECT_MD" | paste -sd' ' -)
+    [ -z "$un" ] || echo "ae: warning: the requirements index names no line for amendment(s): $un (add one, or '<id>: none')" >&2
+    [ -z "$BA_HIDDEN" ] || echo "ae: warning: line $BA_HIDDEN of $WS_PROJECT_MD looks like an amendment heading that is not one; make it a '## Amendment' heading first" >&2
+    local st; st=$(boot_stamp "$AE_HOME/$WS_PROJECT_MD" "$BA_START") || die "cannot compute the stamp: shasum failed, or a file in $WS_OWNER is unreadable"
+    echo "Indexed through amendment: $([ "$BA_N" = 0 ] && echo none || echo "$BA_LAST") (stamp $st)"
+}
+# boot_owner_files: the files of project/owner/ (symlinks followed), sorted, by absolute path.
+boot_owner_files() {
+    [ -d "$AE_HOME/$WS_OWNER" ] || return 0
+    find -L "$AE_HOME/$WS_OWNER" -type f ! -name .DS_Store ! -name .gitkeep 2>/dev/null | LC_ALL=C sort
+}
+# boot_stamp <PROJECT.md> <first line of the amendments part>: 12 hex digits over the index lines
+# (the "Active owner requirements" section without its stamp line), the amendments part (that
+# line to the end) and every file of project/owner/ (name and content). Any change to an index
+# line or an amendment, an added text, or a new owner file changes it. It prints nothing and fails
+# when it cannot hash everything (an unreadable owner file, a failing shasum).
+boot_stamp() {
+    local f h
+    [ ! -d "$AE_HOME/$WS_OWNER" ] || [ -z "$(find -L "$AE_HOME/$WS_OWNER" 2>&1 >/dev/null)" ] || return 1   # an unreadable folder or a loop
+    while IFS= read -r f; do [ -r "$f" ] || return 1; done < <(boot_owner_files)
+    h=$({ LC_ALL=C awk "$BOOT_MD_AWK"'{ raw = $0; sub(/\r$/, "", raw); c = md($0); t = hd(T) }
+          c && t ~ /^##[ \t]/ { f = (tolower(t) ~ /^##[ \t]+active owner requirements/); next }
+          f && raw !~ /^Indexed through amendment:/ { print raw }' "$1" 2>/dev/null
+      echo "-- amendments --"; tail -n "+$2" "$1" 2>/dev/null
+      if [ -d "$AE_HOME/$WS_OWNER" ]; then
+          boot_owner_files | while IFS= read -r f; do
+              printf '%s ' "${f#"$AE_HOME/$WS_OWNER/"}"; shasum -a 256 < "$f" | cut -d' ' -f1
+          done
+      fi; } | shasum -a 256 2>/dev/null | cut -c1-12)
+    [[ "$h" =~ ^[0-9a-f]{12}$ ]] || return 1
+    printf '%s\n' "$h"
+}
+cmd_bootstrap() {
+    export GIT_OPTIONAL_LOCKS=0     # read-only: git status must not refresh .git/index
+    local ws; ws=$(ws_rel "${AE_HOME:-}")
+    local wsq; wsq=$(printf %q "$ws")   # for the commands bootstrap prints
+    local stamp_only=0
+    case "${1:-}" in "") ;; --index-stamp) stamp_only=1;; *) die "usage: ae bootstrap [--index-stamp]";; esac
+    if [ "$stamp_only" = 1 ]; then   # only the index line (or an error)
+        [ -n "$AE_HOME" ] && [ -f "$AE_HOME/$WS_MARKER" ] || die "ae bootstrap --index-stamp needs an initialised workspace"
+        boot_index_stamp; return
+    fi
+    echo "== ae bootstrap (read-only: nothing was changed) =="
+    if [ -z "$AE_HOME" ]; then
+        echo "condition:  NO-WORKSPACE"
+        echo "procedure:  ask the owner which workspace to use, and whether to create or resume it; never choose one"
+        echo "workspaces in repo: $(ws_roots | paste -sd' ' -)"; return 0
+    fi
+    echo "workspace:  $ws"
+    local st nest=""; [ -f "$AE_HOME/$WS_MARKER" ] || nest=$(ws_nest_of "$AE_HOME")
+    if [ -n "$nest" ]; then boot_set INVALID "stop: it would nest inside or around the workspace $nest. Report the path and the workspaces below to the owner; move or delete nothing"
+    elif [ "$(printf '%s' "$AE_HOME" | tr -d '"\\*?[]' | tr -d '\000-\037')" != "$AE_HOME" ]; then
+        boot_set INVALID "stop: the path holds a forbidden character; ask the owner for another name"
+    elif [ ! -d "$AE_HOME" ]; then
+        boot_set MISSING "create it only if the owner asked to create it: procedures/first-run.md. If the owner asked to resume it, stop: the path is wrong"
+    elif ws_is_legacy "$AE_HOME"; then
+        boot_set LEGACY "propose the migration to a new workspace path that the owner names, and run it only with their approval: procedures/migration.md"
+    elif [ ! -f "$AE_HOME/$WS_MARKER" ]; then
+        case "$(ws_adopt_state "$AE_HOME")" in
+            other:*) boot_set INVALID "stop: it holds files that are not a workspace ($(ws_adopt_state "$AE_HOME" | cut -d: -f2-)). init never adopts it; report it to the owner. If a migration to this path was interrupted, rerun the same migrate_workspace.py command: it completes only its own files (procedures/migration.md)";;
+            spec) boot_set SPEC-ONLY "the owner prepared $WS_PROJECT_MD here. If the owner asked to create the workspace: procedures/first-run.md, with ae -w $wsq init --no-claude-md --spec $(printf %q "$ws/$WS_PROJECT_MD")";;
+            *) boot_set NOT-INITIALISED "create it only if the owner asked to create it: procedures/first-run.md. If the owner asked to resume it, stop: the path is wrong";;
+        esac
+    fi
+    if [ -n "$BOOT_COND" ]; then
+        [ "$stamp_only" = 0 ] || die "$ws is not an initialised workspace ($BOOT_COND)"
+        echo "condition:  $BOOT_COND"; echo "procedure:  $BOOT_PROC"
+        echo "workspaces in repo: $(ws_roots | paste -sd' ' -)"
+        boot_notes; return 0
+    fi
+
+    # --- an initialised workspace: collect every check, then decide -------------------------
+    local checks="" H="$AE_HOME"
+    if [ "$stamp_only" = 1 ]; then boot_index_stamp; return; fi
+    chk() { checks="$checks$1"$'\n'; }
+    local cst; cst=$(config_state)
+    case "$cst" in
+        complete) chk "ok    config: complete";;
+        INVALID*) chk "FIX   config: $cst"
+                  boot_set CONFIG-INVALID "move $WS_CONFIG to a scratch place outside the host repository, run ae -w $wsq init --no-claude-md, then copy the owner's settings back (procedures/troubleshooting.md, 'Workspace documents')";;
+        *)        chk "WARN  config: $cst";;
+    esac
+    if [ -f "$AE_CONFIG" ] && ! grep -q '{{WORKSPACE_' "$AE_CONFIG"; then
+        local conf; conf=$( for k in $WS_UNIQUE_KEYS; do unset "$k"; done; . "$AE_CONFIG" >/dev/null 2>&1; ws_unique_defaults; ws_unique_conflicts )
+        if [ -n "$conf" ]; then
+            chk "STOP  conflict: $(head -1 <<<"$conf" | tr '\t' ' ' | sed 's/ / is also used by /')"
+            boot_set CONFLICT "stop and report: two workspaces share a remote root, tinker prefix or standby name (a copied workspace?). Give one a new value only with the owner's approval"
+        fi
+    fi
+    local miss_docs="" f
+    for f in "$WS_PROJECT_MD" "$WS_STATE_MD" "$WS_CHECKLIST" "$WS_IMPL_LOG"; do [ -f "$H/$f" ] || miss_docs="$miss_docs $f"; done
+    if [ -n "$miss_docs" ]; then
+        chk "FIX   missing:$miss_docs"
+        boot_set DOCS-MISSING "the workspace lacks$miss_docs. Do not resume from memory: first restore a lost PROJECT.md from git (or ask the owner), then run ae -w $wsq init --no-claude-md (it adds only what is missing) and rebuild each other document from its sources (procedures/troubleshooting.md, 'Workspace documents')"
+    fi
+    local log="$H/$WS_IMPL_LOG" d='[0-9]{4}-[0-9]{2}-[0-9]{2}'
+    local steps; steps=$(grep -oiE "^[-*#[:space:]]*$d:?[[:space:]]+first run: step [0-9]+ done" "$log" 2>/dev/null | grep -oE 'step [0-9]+' | cut -d' ' -f2 | sort -nu | paste -sd' ' -)
+    if ! first_run_done; then
+        local miss="" n; for n in 2 3 4 5 6 7 8 9 10 11; do case " $steps " in *" $n "*) ;; *) miss="$miss $n";; esac; done
+        chk "WARN  first run: not complete; steps done: ${steps:-none}; missing:${miss}"
+        if [ -z "$miss" ]; then
+            boot_set FIRST-RUN-INTERRUPTED "steps 2-11 are logged, but not the line 'first run complete': check what step 11 writes (procedures/first-run.md), then add that line"
+        elif [ -z "$steps" ] && [ ! -s "$LEDGER" ]; then
+            boot_set FIRST-RUN-INTERRUPTED "the workspace exists but its first run has not started or logged a step: procedures/first-run.md from step 1 (step 2 is done: ae init ran)"
+        else
+            boot_set FIRST-RUN-INTERRUPTED "continue the first run: procedures/first-run.md. Redo step 1 (it only reads), then every missing step in order:${miss}. The owner's step-3 answers are in logs/DECISIONS.md"
+        fi
+    elif grep -qiE "^[-*#[:space:]]*$d.*first run complete" "$log" 2>/dev/null && ! grep -qiE "^[-*#[:space:]]*$d:?[[:space:]]+first run: step 12 done" "$log" 2>/dev/null; then
+        chk "WARN  first run: complete, but the step-12 report is not logged"
+        boot_set FIRST-RUN-REPORT "give the first-run step-12 report (procedures/first-run.md), log its line, then resume"
+    else chk "ok    first run: complete"; fi
+    local f same=""
+    for f in "$WS_STATE_MD" "$WS_CHECKLIST" "$WS_PROJECT_MD"; do boot_template_like "$H/$f" "$f" && same="$same $f"; done
+    if [ -n "$same" ] && first_run_done; then
+        chk "WARN  still a template (placeholders, or identical to it):$same"
+        local owner_note=""; case "$same" in *"$WS_PROJECT_MD"*) owner_note=" Rebuild PROJECT.md only with the owner (it may have been reset on purpose).";; esac
+        boot_set RESET "rebuild only these documents, which are still templates:$same.$owner_note Never rewrite another one (procedures/first-run.md, case RESET)"
+    fi
+    if [ ! -f "$H/$WS_REPORT" ] || { [ -f "$H/$WS_MIGRATED" ] && cmp -s "$H/$WS_REPORT" "$AE_DIR/templates/workspace/$WS_REPORT"; }; then
+        chk "WARN  report: $WS_REPORT is absent, or still the template in a migrated workspace"
+        boot_set MIGRATED "run ae -w $wsq init --no-claude-md (adds only what is missing), fill $WS_REPORT from FINDINGS and STATE (procedures/reporting.md), then resume"
+    fi
+    [ -f "$H/$WS_MIGRATED" ] && chk "ok    migrated from $(sed -n 's/^from=//p' "$H/$WS_MIGRATED") on $(sed -n 's/^date=//p' "$H/$WS_MIGRATED")"
+    [ "$cst" = complete ] || boot_set CONFIG-INCOMPLETE "fix $WS_CONFIG ($cst) before any ae command that needs the cluster"
+    boot_set RESUME "resume: read the files below, then run ae -w $wsq status --brief and reconcile (agent.md section 6)"
+
+    # --- what to read, and the checks that decide how much -----------------------------------
+    boot_parse_amendments "$H/$WS_PROJECT_MD"
+    local pm="$H/$WS_PROJECT_MD" am_read="" owner_read=0 owner_files
+    owner_files=$(boot_owner_files | while IFS= read -r f; do printf '%s\n' "${f#"$H/"}"; done)
+    local stamp_now un; stamp_now=$(boot_stamp "$pm" "$BA_START") || stamp_now=""
+    local nidx="$BA_IDXN"
+    local idx_id="${BA_IDX% (stamp *}" idx_stamp=""; idx_id=$(sed 's/[[:space:]]*$//' <<<"$idx_id")
+    case "$BA_IDX" in *" (stamp "*")") idx_stamp=${BA_IDX##* (stamp }; idx_stamp=${idx_stamp%)};; esac
+    local eof; eof=$(boot_lines "$pm")
+    if [ -z "$stamp_now" ]; then
+        chk "WARN  owner amendments: the stamp cannot be computed (shasum failed, or a file in $WS_OWNER is unreadable): read the amendments (lines $BA_START-$eof) and the owner files below"
+        am_read="$BA_START"; [ -n "$owner_files" ] && owner_read=1
+    elif [ -n "$BA_FENCE" ]; then
+        chk "WARN  owner amendments: line $BA_FENCE of PROJECT.md opens a code fence or HTML comment that never closes, which hides every heading after it: read lines $BA_START-$eof; close it where the quoted block ends (procedures/memory.md)"
+        am_read="$BA_START"
+    elif [ -n "$BA_HIDDEN" ]; then
+        chk "WARN  owner amendments: line $BA_HIDDEN looks like the heading of an amendment, but is not read as one (inside a quote, list, comment or fence, or not a '## ' heading): read lines $BA_START-$eof; give that amendment a '## Amendment <id>' heading (procedures/memory.md)"
+        am_read="$BA_START"
+    elif [ -n "$BA_UNK" ]; then
+        chk "WARN  owner amendments: line $BA_UNK holds text that is not under an '## Amendment <id> ...' heading: read the whole amendments part (lines $BA_START-$eof); give each instruction its own heading (procedures/memory.md)"
+        am_read="$BA_START"
+    elif [ "$BA_N" = 0 ]; then
+        if [ -n "$BA_IDX" ] && [ "$idx_id" != none ]; then
+            chk "WARN  the index names amendment '$idx_id', but PROJECT.md has no amendment heading: read lines $BA_START-$eof"; am_read="$BA_START"
+        elif [ "$idx_stamp" != "$stamp_now" ]; then
+            chk "WARN  owner amendments: none, but the index is not stamped for the current amendments part and project/owner/ (stamp ${idx_stamp:-missing}, now $stamp_now): read $([ "$BA_START" -le "$eof" ] && echo "lines $BA_START-$eof and ")the owner files below, check the index, then write the line 'ae bootstrap --index-stamp' prints"
+            [ "$BA_START" -le "$eof" ] && am_read="$BA_START"; [ -n "$owner_files" ] && owner_read=1
+        else chk "ok    owner amendments: none"; fi
+    elif [ "$nidx" -gt 1 ]; then
+        chk "WARN  $nidx 'Indexed through amendment:' lines: keep one. Read the amendments (lines $BA_START-$eof)"; am_read="$BA_START"
+    elif [ -z "$BA_IDX" ]; then
+        chk "WARN  owner amendments: $BA_N, and no 'Indexed through amendment:' line: read every amendment (lines $BA_FIRST-$eof)"
+        am_read="$BA_FIRST"
+    elif [ "$idx_id" != "$BA_LAST" ]; then
+        local from; from=$(awk -F'\t' -v id="$idx_id" 'f {print $1; exit} $2 == id {f = 1}' <<<"$BA_AM")
+        [ -n "$from" ] || from="$BA_FIRST"
+        chk "WARN  active owner requirements: indexed through '$idx_id', but the latest amendment is '$BA_LAST' (the new ones start at line $from): read the amendments (lines $BA_START-$eof) and update the index first (procedures/memory.md)"
+        am_read="$BA_START"
+    elif un=$(boot_uncovered "$pm" | paste -sd' ' -); [ -n "$un" ]; then
+        chk "WARN  the requirements index has no line for amendment(s): $un: read the amendments (lines $BA_START-$eof) and index them (procedures/memory.md)"
+        am_read="$BA_START"
+    elif [ "$idx_stamp" != "$stamp_now" ]; then
+        chk "WARN  active owner requirements: the index lines, the amendments part or project/owner/ changed after the index was written (stamp ${idx_stamp:-missing}, now $stamp_now): read the amendments (lines $BA_START-$eof) and the owner files below, update the index, then write the line 'ae bootstrap --index-stamp' prints"
+        am_read="$BA_START"; [ -n "$owner_files" ] && owner_read=1
+    else
+        chk "ok    active owner requirements: indexed through amendment $idx_id, the latest of $BA_N; stamp $stamp_now matches (verbatim text: $WS_PROJECT_MD from line $BA_FIRST)"
+    fi
+    # Any stamp difference means something unread may have changed anywhere (an earlier amendment,
+    # an owner file): then the whole amendments part and every owner file are read, whatever the
+    # check above narrowed.
+    if [ -n "$stamp_now" ] && [ "$idx_stamp" != "$stamp_now" ]; then
+        [ "$BA_START" -le "$eof" ] && am_read="$BA_START"
+        [ -n "$owner_files" ] && owner_read=1
+    fi
+    local contract_end=$((BA_START - 1))
+    [ "$contract_end" -le 150 ] || chk "ok    the contract part of PROJECT.md is long ($contract_end lines; a resume reads it all): move long text you wrote to project/<topic>.md and link it (procedures/memory.md); never move or shorten the owner's own text"
+    local nst; nst=$(boot_lines "$H/$WS_STATE_MD")
+    [ "$nst" -le 70 ] && chk "ok    STATE.md: $nst lines" || chk "WARN  STATE.md: $nst lines (limit ~60): compact it (procedures/memory.md)"
+    local nck ndone nopen; nck=$(boot_lines "$H/$WS_CHECKLIST")
+    ndone=$(grep -cE '^[[:space:]]*- \[x\]' "$H/$WS_CHECKLIST" 2>/dev/null); nopen=$(grep -cE '^[[:space:]]*- \[[ ~!]\]' "$H/$WS_CHECKLIST" 2>/dev/null)
+    if [ "$nck" -le 200 ]; then chk "ok    CHECKLIST.md: $nck lines ($nopen open, $ndone done items)"
+    else chk "WARN  CHECKLIST.md: $nck lines ($nopen open, $ndone done items): retire finished stages (procedures/memory.md)"; fi
+    # handovers: the newest minute (several files can share it), its age, and what changed after it
+    local hos newest stamp ho_read=""
+    hos=$(handover_names)
+    local odd; odd=$(ls -1 "$H/$WS_HANDOVER" 2>/dev/null | grep -vxE '\.gitkeep|\.DS_Store' | grep -vE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{4}Z-.*\.md$' | head -3 | paste -sd' ' -)
+    [ -n "$odd" ] && chk "WARN  handover names not in the form <YYYY-MM-DD>T<HHMM>Z-<topic>.md: $odd (bootstrap cannot date them; read them if they may be newer)"
+    if [ -z "$hos" ] && [ -s "$LEDGER" ]; then chk "WARN  handover: none, but the ledger has submissions: a session ended without one. Trust Slurm, git and the ledger"
+    elif [ -z "$hos" ]; then chk "ok    handover: none yet"
+    else
+        newest=$(tail -1 <<<"$hos"); stamp=${newest:0:16}
+        ho_read=$(grep "^$stamp" <<<"$hos")
+        local nsame; nsame=$(grep -c . <<<"$ho_read")
+        [ "$nsame" -gt 1 ] && chk "WARN  handover: $nsame files share the newest minute $stamp: read all of them"
+        local iso="${stamp:0:13}:${stamp:13:2}"       # 2026-12-19T1405 -> 2026-12-19T14:05
+        local after same_min; after=$(LC_ALL=C awk -v t="$iso" 'match($0, /"submitted":"[^"]*"/) { s = substr($0, RSTART + 13, 16); if (s > t) { n++; last = $0 } else if (s == t) m++ }
+            END { if (n) { e = last; sub(/.*"expid":"/, "", e); sub(/".*/, "", e); print n " ledger submission(s) (latest: " e ")" } else if (m) print "=" m }' "$LEDGER" 2>/dev/null)
+        case "$after" in "="*) same_min=${after#=}; after="";; esac
+        [ -n "$same_min" ] && chk "WARN  handover $newest: $same_min ledger submission(s) in its own minute; check that its 'In flight' list names them"
+        [ -n "$after" ] && chk "WARN  handover $newest is older than $after: the last session ended without a handover (interrupted?). Trust Slurm, git and the ledger over its 'In flight' list"
+        # Changed after the handover: a later commit, or an uncommitted edit (by mtime when the
+        # handover is uncommitted too). A commit that holds both is not "after".
+        local ch="" hf="$H/$WS_HANDOVER/$newest" hct hdirty fct fdirty
+        hct=$(git -C "$REPO" log -1 --format=%ct -- "$hf" 2>/dev/null)
+        hdirty=$(git -C "$REPO" status --porcelain -- "$hf" 2>/dev/null)
+        for f in "$WS_STATE_MD" "$WS_CHECKLIST" "$WS_PROJECT_MD"; do
+            fct=$(git -C "$REPO" log -1 --format=%ct -- "$H/$f" 2>/dev/null)
+            fdirty=$(git -C "$REPO" status --porcelain -- "$H/$f" 2>/dev/null)
+            if [ -n "$fdirty" ]; then
+                { [ -z "$hdirty" ] || [ "$H/$f" -nt "$hf" ]; } && ch="$ch ${f##*/}"
+            elif [ -z "$hdirty" ] && [ -n "$fct" ] && [ -n "$hct" ] && [ "$fct" -gt "$hct" ]; then ch="$ch ${f##*/}"; fi
+        done
+        [ -n "$ch" ] && chk "WARN  changed after the newest handover:$ch. Where they disagree with the handover, they win (agent.md section 3)"
+        [ "$nsame" -gt 1 ] || [ -n "$after" ] || [ -n "$same_min" ] || [ -n "$ch" ] || chk "ok    handover: $newest"
+    fi
+    local dirty; dirty=$(git -C "$REPO" status --porcelain -- "$H" 2>/dev/null | grep -c .)
+    [ "$dirty" -gt 0 ] && chk "WARN  $dirty uncommitted path(s) in the workspace: a session may have been interrupted; review them (git status), then commit (agent.md invariant 5)"
+    local nf; nf=$(boot_lines "$H/$WS_FINDINGS")
+    chk "ok    FINDINGS.md: $nf lines (not read at start; grep it by expid, date or F-id)"
+
+    echo "condition:  $BOOT_COND"
+    if [ "$BOOT_COND" = RESUME ]; then echo "procedure:  $BOOT_PROC"
+    else echo "procedure:  $BOOT_PROC; then run ae -w $wsq bootstrap again"; fi
+    first_run_done && echo "create?:    if the owner asked to CREATE a workspace at this path: stop and ask whether to resume it or use another name. Never reset or reuse it on your own"
+    if [ "$BOOT_COND" = RESUME ] || [ "$BOOT_COND" = FIRST-RUN-REPORT ]; then
+        echo "read now (in this order; nothing else is needed to resume):"
+        echo "  1. $ws/$WS_STATE_MD ($nst lines)"
+        echo "  2. $ws/$WS_CHECKLIST ($nck lines)"
+        local i=3 x
+        if [ -n "$ho_read" ]; then while IFS= read -r x; do echo "  $i. $ws/$WS_HANDOVER/$x ($(boot_lines "$H/$WS_HANDOVER/$x") lines)"; i=$((i+1)); done <<<"$ho_read"; fi
+        echo "  $i. $ws/$WS_PROJECT_MD lines 1-$contract_end (the contract and the active owner requirements)"
+        [ -n "$am_read" ] && echo "     and lines $am_read-$eof (owner amendments: the index above is not proven current)"
+        if [ "$owner_read" = 1 ]; then i=$((i+1)); echo "  $i. the owner's original specification (it changed after the index was stamped):"
+            while IFS= read -r x; do echo "     $ws/$x ($(boot_lines "$H/$x") lines)"; done <<<"$owner_files"; fi
+        echo "read before acting (agent.md section 11): $ws/$WS_CLUSTER/CARD.md before any submission, pool or standby decision"
+    fi
+    if [ "$BOOT_COND" != RESUME ] && [ "$BOOT_COND" != FIRST-RUN-REPORT ] && [ -n "$owner_files" ]; then
+        echo "owner spec: $(while IFS= read -r f; do printf '%s\n' "$ws/$f"; done <<<"$owner_files" | paste -sd' ' -) (the original; read it for $BOOT_COND)"
+    fi
+    echo "checks:"; printf '%s' "$checks" | sed '/^$/d; s/^/  /'
+    boot_notes
+    [ "$BOOT_COND" = RESUME ] && echo "next:       ae -w $wsq status --brief"
+    return 0
+}
+boot_notes() {   # the harness-level notes of ae paths (legacy state, misplaced research files)
+    cmd_paths | grep '^note:' | sed 's/^note: */note:       /'
+    return 0
+}
+
 cmd_init() {    # create the workspace, or add its missing documents (never overwrites)
     [ -n "$AE_HOME" ] || die "ae init needs the workspace to create or complete: ae -w research/<name> init"
     ws_is_legacy "$AE_HOME" && die "$AE_HOME uses the legacy layout. Migrate it instead:
     $(ws_migrate_hint "$AE_HOME")"
-    local a; for a in "$@"; do [ "$a" = "--no-claude-md" ] || die "ae init: unknown option '$a' (only --no-claude-md)"; done
+    local a args=() want_spec=0
+    for a in "$@"; do
+        if [ "$want_spec" = 1 ]; then args+=("$a"); want_spec=0; continue; fi
+        case "$a" in --no-claude-md) args+=("$a");; --spec) args+=("$a"); want_spec=1;;
+            *) die "ae init: unknown option '$a' (--no-claude-md, --spec <file>)";; esac
+    done
+    [ "$want_spec" = 0 ] || die "ae init: --spec needs the owner's specification file"
     ws_require_git
     git -C "$REPO" check-ignore -q "$(ws_rel "$AE_HOME")/" 2>/dev/null && die "$AE_HOME is git-ignored; research workspaces are tracked in the host repository.
     Choose a path that git does not ignore, or remove the ignore rule."
@@ -348,9 +911,9 @@ $(sed 's/^/    /' <<<"$ign")
     command -v python3 >/dev/null || die "python3 is required for ae init"
     # reset_project.py checks the rest: no nesting, no remote names that another workspace uses,
     # never adopting a directory with other content. It writes nothing when a check fails.
-    python3 "$AE_DIR/scripts/reset_project.py" --target "$REPO" --workspace "$AE_HOME" --apply --missing-only "$@" || return $?
+    python3 "$AE_DIR/scripts/reset_project.py" --target "$REPO" --workspace "$AE_HOME" --apply --missing-only ${args[@]+"${args[@]}"} || return $?
     git -C "$REPO" check-ignore -q "$(dirname "$(ws_rel "$AE_HOME")")/.DS_Store" 2>/dev/null \
-        || echo "  hint:      git does not ignore .DS_Store; a Finder file in research/ would block ae submit (README, 'Research workspaces')"
+        || echo "  hint:      git does not ignore .DS_Store; a Finder file in research/ would block ae submit (docs/REFERENCE.md, 'Research workspaces')"
 }
 
 cmd_setup() {
@@ -384,7 +947,7 @@ cmd_doctor() {
     [ -z "$ign" ] || { info "WARNING: ignore rules keep workspace files out of git (research is tracked; add !/$(ws_rel "$AE_HOME")/** at the end of the host .gitignore):"
                        sed 's/^/      /' <<<"$ign"; }
     git_repo check-ignore -q "$(dirname "$(ws_rel "$AE_HOME")")/.DS_Store" 2>/dev/null \
-        || info "hint: git does not ignore .DS_Store; a Finder file in research/ would block ae submit (README, 'Research workspaces')"
+        || info "hint: git does not ignore .DS_Store; a Finder file in research/ would block ae submit (docs/REFERENCE.md, 'Research workspaces')"
     echo "== cluster =="
     rsh "echo '  slurm: '\$(sinfo --version); echo '  qos:   '\$(sacctmgr -n -s show user \$USER format=QOS%60 | tr -s ' '); \
          cd $RREPO 2>/dev/null && echo '  repo:  '\$(git rev-parse --abbrev-ref HEAD)' @ '\$(git rev-parse --short HEAD) || echo '  repo:  MISSING ($RREPO)'; \
@@ -759,52 +1322,169 @@ cmd_cancel() {
 
 cmd_status() {
     load_config; ensure_link
-    local quiet=0; [ "${1:-}" = "--changed" ] && quiet=1
+    local mode=full
+    case "${1:-}" in "") ;; --changed) mode=changed;; --brief) mode=brief;;
+        *) die "usage: ae status [--brief | --changed]";; esac
     local live; live=$(sq "-h -u \$USER -t $LIVE_STATES -o '%i|%j|%T|%M|%L|%R|%r'") || exit 1
-    local exps; exps=$(ledger_exps)
-    # ONE sacct call for every job, not one per experiment (minutes at ~60 experiments).
-    local ids="" e0
-    while read -r e0; do
-        [ -n "$e0" ] || continue
-        local j0; j0=$(ledger_job "$e0")
-        valid_jobid "$j0" && ids="${ids:+$ids,}$j0"
-    done <<< "$exps"
-    local acct_all=""
-    [ -n "$ids" ] && acct_all=$(rsh "sacct -j '$ids' -X -n -P -o JobID,State,ExitCode 2>/dev/null")
-    local out=""; local anything=0
-    while read -r e; do
-        [ -n "$e" ] || continue
-        local j; j=$(ledger_job "$e"); local s; s=$(ledger_sha "$e")
-        valid_jobid "$j" || { out+=$(printf "  %-22s %-9s %s\n" "$e" "BADLEDGER" "no usable jobid")$'\n'; anything=1; continue; }
-        local row; row=$(echo "$live" | awk -F'|' -v id="$j" '$1==id')
-        if [ -n "$row" ]; then
-            anything=1
-            out+=$(printf "  %-22s %-9s %-10s %-9s %s\n" "$e" "$(echo "$row"|cut -d'|' -f3)" \
-                   "left $(echo "$row"|cut -d'|' -f5)" "${s:0:7}" "$(echo "$row"|cut -d'|' -f6)")$'\n'
-        else
-            local st; st=$(echo "$acct_all" | awk -F'|' -v id="$j" '$1==id {print $2; exit}')
-            [ -n "$st" ] || st="UNKNOWN"
-            if is_harvested "$e"; then
-                [ "$quiet" = "1" ] || out+=$(printf "  %-22s %-9s %-10s %-9s harvested\n" "$e" "$st" "" "${s:0:7}")$'\n'
-            else
-                anything=1
-                out+=$(printf "  %-22s %-9s %-10s %-9s %s\n" "$e" "$st" "" "${s:0:7}" "NOT HARVESTED")$'\n'
-            fi
-        fi
-    done <<< "$exps"
-    if [ "$quiet" = "1" ] && [ "$anything" = "0" ]; then echo "no change"; return 0; fi
-    echo "== experiments =="; [ -n "$out" ] && printf "%s" "$out" || echo "  (none)"
+    local view; view=$(ledger_view)
+    # ONE sacct call for every latest job, not one per experiment (minutes at ~60 experiments).
+    local ids; ids=$(awk -F'\t' '$2 ~ /^[0-9_]+$/ {print $2}' <<<"$view" | paste -sd, -)
+    local acct_all="" acct_err=""
+    if [ -n "$ids" ]; then
+        acct_all=$(rsh "sacct -j '$ids' -X -n -P -o JobID,State,ExitCode 2>/dev/null; echo __rc=\$?") || acct_all=""
+        local arc; arc=$(sed -n 's/^__rc=//p' <<<"$acct_all" | tail -1)
+        [ "$arc" = 0 ] || acct_err="Slurm accounting unreadable (sacct ${arc:+exit $arc}${arc:-gave no answer}): states below are UNKNOWN"
+        acct_all=$(sed '/^__rc=/d' <<<"$acct_all")
+    fi
+    # awk reads the three tables from files (never -v: it would rewrite backslashes)
+    STD=$(mktemp -d) || die "mktemp failed"; trap 'rm -rf "$STD"' EXIT
+    printf '%s\n' "$view" > "$STD/view"; printf '%s\n' "$live" > "$STD/live"; printf '%s\n' "$acct_all" > "$STD/acct"
+    if [ "$mode" = brief ]; then status_brief "$acct_err"; return 0; fi
+    local out; out=$(status_rows "$mode")
+    if [ "$mode" = changed ] && [ -z "$out" ] && [ -z "$acct_err" ]; then echo "no change"; return 0; fi
+    [ -z "$acct_err" ] || echo "WARNING: $acct_err"
+    echo "== experiments =="; [ -n "$out" ] && printf "%s\n" "$out" || echo "  (none)"
     echo "== standby =="; cmd_standby_list
-    local inv; inv=$(git_repo branch -a --list "$AE_INV_PREFIX/*" "$AE_REMOTE/$AE_INV_PREFIX/*" --format='%(refname:short)' 2>/dev/null | sed "s#^$AE_REMOTE/##" | sort -u)
+    local inv; inv=$(inv_branches | sort -u)
     [ -n "$inv" ] && { echo "== investigations =="; echo "$inv" | sed 's/^/  /'; }
     return 0
 }
+inv_branches() {   # tinker branches of this workspace (local and remote-tracking), newest first
+    git_repo for-each-ref --sort=-committerdate --format='%(refname)' "refs/heads/$AE_INV_PREFIX" "refs/remotes/$AE_REMOTE/$AE_INV_PREFIX" 2>/dev/null \
+        | sed -e 's#^refs/heads/##' -e "s#^refs/remotes/$AE_REMOTE/##" | grep -F "$AE_INV_PREFIX/" | awk 'index($0, p) == 1 && !seen[$0]++' p="$AE_INV_PREFIX/"
+}
+# status_rows <full|changed> <view> <live> <acct>: one line per experiment, as ae status always
+# printed it. --changed leaves out what needs nothing: harvested successes and acknowledged
+# failures. A harvested failure that nobody acknowledged (ae ack) is never hidden.
+# The tables are in $STD (cmd_status): view (ledger_view), live (squeue), acct (sacct).
+STATUS_AWK_LOAD='
+    FILENAME ~ /\/live$/ { split($0, f, "|"); if (f[1] != "" && !(f[1] in lv)) lv[f[1]] = $0; next }
+    FILENAME ~ /\/acct$/ { split($0, f, "|"); if (f[1] != "" && !(f[1] in st)) st[f[1]] = f[2]; next }
+    FILENAME ~ /\/view$/ { if ($0 != "") V[++nv] = $0; next }'
+status_rows() {
+    LC_ALL=C awk -v mode="$1" -v fails=" $FAIL_STATES " "$STATUS_AWK_LOAD"'
+    END {
+        for (i = 1; i <= nv; i++) {
+            split(V[i], v, "\t"); e = v[1]; j = v[2]; s7 = substr(v[3], 1, 7)
+            if (j !~ /^[0-9_]+$/) { printf "  %-22s %-9s %s\n", e, "BADLEDGER", "no usable jobid"; continue }
+            if (j in lv) { split(lv[j], f, "|"); printf "  %-22s %-9s %-10s %-9s %s\n", e, f[3], "left " f[5], s7, f[6]; continue }
+            t = (j in st) ? st[j] : ""; if (t == "") t = "UNKNOWN"
+            w = t; sub(/ .*/, "", w); bad = (index(fails, " " w " ") > 0)
+            if (v[7] == 1) {
+                if (bad && v[8] != 1) { printf "  %-22s %-9s %-10s %-9s harvested; unresolved failure (ae ack)\n", e, t, "", s7; continue }
+                if (mode == "changed") continue
+                printf "  %-22s %-9s %-10s %-9s harvested%s\n", e, t, "", s7, (bad ? "; acknowledged" : "")
+            } else printf "  %-22s %-9s %-10s %-9s %s\n", e, t, "", s7, "NOT HARVESTED"
+        }
+    }' "$STD/live" "$STD/acct" "$STD/view"
+}
+# status_brief: the routine view for session start. Lists only what needs attention, each group
+# bounded (AE_BRIEF_MAX lines, with the number left out); the history is counted, not listed.
+status_brief() {
+    local err="$1"
+    echo "== status (brief): $(ws_rel "$AE_HOME") =="
+    [ -z "$err" ] || echo "WARNING: $err"
+    LC_ALL=C awk -v max="${AE_BRIEF_MAX:-15}" -v fails=" $FAIL_STATES " -v err="$err" "$STATUS_AWK_LOAD"'
+    function add(g, line) { cnt[g]++; if (cnt[g] <= max) txt[g] = txt[g] line "\n" }
+    function show(g, title,   k) {
+        if (!cnt[g]) return
+        printf "%s (%d):\n%s", title, cnt[g], txt[g]
+        if (cnt[g] > max) printf "  ... %d more not shown (full list: ae status)\n", cnt[g] - max
+    }
+    END {
+        total = 0; subs = 0
+        for (i = 1; i <= nv; i++) {
+            split(V[i], v, "\t"); e = v[1]; j = v[2]; total++; subs += v[6]
+            if (j !~ /^[0-9_]+$/) { add("anom", sprintf("  %-22s BADLEDGER: no usable jobid (procedures/troubleshooting.md: delete that one line, resubmit)", e)); continue }
+            if (j in lv) { split(lv[j], f, "|"); add("live", sprintf("  %-22s %-9s job=%s  left %s  %s", e, f[3], j, f[5], f[6])); continue }
+            t = (j in st) ? st[j] : ""
+            if (t == "" && v[7] == 1 && err == "") { gone++; continue }   # harvested; its record was purged
+            if (t == "") { add("anom", sprintf("  %-22s job=%s not in Slurm accounting (UNKNOWN); check: ae slurm sacct -j %s", e, j, j)); continue }
+            w = t; sub(/ .*/, "", w)
+            if (w == "COMPLETED") { if (v[7] == 1) okh++; else add("harv", sprintf("  %-22s COMPLETED job=%s: ae harvest", e, j)); continue }
+            if (index(fails, " " w " ") > 0) {
+                if (v[7] == 1 && v[8] == 1) { ack++; continue }
+                add("fail", sprintf("  %-22s %-9s job=%s  %s", e, t, j, (v[7] == 1) ? "harvested, not acknowledged: ae logs " e "; record the cause in FINDINGS; then ae ack" : "NOT HARVESTED: ae harvest " e))
+                continue
+            }
+            add("anom", sprintf("  %-22s %s job=%s, but not live in squeue: recheck (ae status)", e, t, j))
+        }
+        printf "experiments: %d (latest submission of each; %d submissions in the ledger)\n", total, subs
+        show("live", "live"); show("fail", "failures needing attention"); show("harv", "finished, not harvested")
+        show("anom", "accounting anomalies")
+        printf "history: %d harvested COMPLETED, %d acknowledged failures, %d earlier submissions superseded%s (ae status lists every experiment)\n", okh, ack, (subs > total ? subs - total : 0), (gone ? ", " gone " harvested whose Slurm record is gone" : "")
+    }' "$STD/live" "$STD/acct" "$STD/view"
+    local sb; sb=$(cmd_standby_list)
+    if [ -n "$sb" ]; then echo "standby ($(grep -c . <<<"$sb")):"; echo "$sb"; else echo "standby: none"; fi
+    local inv n; inv=$(inv_branches); n=$(grep -c . <<<"$inv")
+    if [ -n "$inv" ]; then
+        echo "investigations: $n tinker branch(es); newest first:"; head -5 <<<"$inv" | sed 's/^/  /'
+        [ "$n" -le 5 ] || echo "  ... $((n - 5)) older not shown (ae status lists all)"
+    fi
+    return 0
+}
 
+# preview_cmd <head|tail> <remote file> <lines> <width> <bytes>: a remote command that prints a
+# bounded slice of a file: at most <lines> lines from its start (head) or end (tail), each cut to
+# <width> bytes, <bytes> in all. A tail keeps the LAST lines that fit (the traceback, the final
+# metrics). Whenever it leaves anything of the file out (lines beyond the slice, cut lines, the
+# byte limit), it prints one "[ae: truncated ...]" line: after a head, before a tail, so an
+# abbreviated view never looks complete. <lines> 0 = the whole file (still width- and
+# byte-bounded unless those are 0 too). Prints "(missing)" when the file does not exist.
+PREVIEW_AWK='
+BEGIN { for (i = 128; i < 192; i++) CONT = CONT sprintf("%c", i); for (i = 192; i < 256; i++) LEAD = LEAD sprintf("%c", i) }
+function cutl(x,   y) { if (w > 0 && length(x) > w) { cut++; y = substr(x, 1, w)
+        while (y != "" && index(CONT, substr(y, length(y), 1))) y = substr(y, 1, length(y) - 1)
+        if (y != "" && index(LEAD, substr(y, length(y), 1))) y = substr(y, 1, length(y) - 1)
+        return y " [ae: line cut at " w " of " length(x) " bytes]" } return x }
+function mark(n) { if (cut || over || total > n) printf "[ae: truncated: %d line(s) shown%s%s; file has %d lines]\n", n, (cut ? ", " cut " cut to " w " bytes" : ""), (over ? ", stopped at " b " bytes" : ""), total }
+{ i = index($0, "\034AE-TOTAL "); if (i) { total = substr($0, i + 10) + 0; if (i == 1) next; $0 = substr($0, 1, i - 1) } }
+mode == "head" { x = cutl($0); if (b > 0 && used + length(x) + 1 > b) { over = 1; if (x != $0) cut--; exit } print x; used += length(x) + 1; shown++; next }
+{ L[++nl] = $0 }
+END {
+    if (mode == "head") { mark(shown); exit }
+    k = nl + 1
+    while (k > 1) { x = cutl(L[k - 1]); if (b > 0 && used + length(x) + 1 > b) { over = 1; if (x != L[k - 1]) cut--; break }
+                    used += length(x) + 1; C[k - 1] = x; k-- }
+    if (total < nl) total = nl
+    mark(nl - k + 1); for (i = k; i <= nl; i++) print C[i]
+}'
+preview_cmd() {
+    local how="$1" f="$2" n="$3" w="$4" b="$5" sel
+    if [ "$n" -gt 0 ]; then sel="$how -n $n $f"; else sel="cat $f"; fi
+    # total: records, not newlines (a last line without a newline counts)
+    # A head counts the lines before it reads (its file is complete); a tail counts after, so a
+    # log that grows meanwhile can only over-report a cut (the count arrives as a last line).
+    if [ "$how" = head ]; then
+        echo "if [ ! -e $f ]; then echo '(missing)'; else total=\$(awk 'END { print NR }' $f); $sel | LC_ALL=C awk -v mode=head -v w=$w -v b=$b -v total=\"\$total\" '$PREVIEW_AWK'; fi"
+    else
+        echo "if [ ! -e $f ]; then echo '(missing)'; else { $sel; printf '\\034AE-TOTAL %s\\n' \"\$(awk 'END { print NR }' $f)\"; } | LC_ALL=C awk -v mode=tail -v w=$w -v b=$b '$PREVIEW_AWK'; fi"
+    fi
+}
+# bounds_args: parse [n] [--width W] [--bytes B] [--full] into PV_N PV_W PV_B (defaults first).
+bounds_args() {
+    PV_N="$1"; PV_W="$2"; PV_B="$3"; PV_FULL=0; shift 3
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --full) PV_FULL=1; PV_N=0; PV_W=0; PV_B=0; shift;;
+            --width|--bytes) [ $# -ge 2 ] && [ "$2" -ge 0 ] 2>/dev/null || die "$1 needs a whole number"
+                             if [ "$1" = --width ]; then PV_W="$2"; else PV_B="$2"; fi; shift 2;;
+            *) [ "$1" -gt 0 ] 2>/dev/null || die "expected a line count, --width N, --bytes N or --full (got '$1')"
+               PV_N="$1"; shift;;
+        esac
+    done
+}
 cmd_logs() {
-    load_config; ensure_link; local e="${1:-}"; local n="${2:-60}"; valid_name expid "$e"
+    load_config; ensure_link; local e="${1:-}"; valid_name expid "$e"; shift
+    bounds_args 60 400 16384 "$@"
     local j; j=$(ledger_job "$e"); valid_jobid "$j" || die "no usable jobid for $e (got '$j')"
-    echo "== last $n lines of $e (job $j) -- NEVER cat these, they run to 100s of KB =="
-    rsh "tail -n $n $RROOT/out/${j}_ae-$e.out 2>/dev/null || echo '(no log yet)'"
+    local f="$RROOT/out/${j}_ae-$e.out"
+    if [ "$PV_FULL" = 1 ]; then
+        echo "== the whole log of $e (job $j) -- --full: only when a bounded slice cannot answer the question =="
+    else
+        echo "== last $PV_N lines of $e (job $j) -- lines cut at $PV_W bytes, at most $PV_B bytes; more: --width/--bytes/--full =="
+    fi
+    rsh "$(preview_cmd tail "$f" "$PV_N" "$PV_W" "$PV_B")" | LC_ALL=C sed 's/^(missing)$/(no log yet)/'
     echo "== per-attempt history =="
     rsh "sacct -j $j -D -X -n -P -o State,ExitCode,Start,End,NodeList | sed 's/^/  /'"
 }
@@ -846,7 +1526,11 @@ cmd_harvest() {
     done
     [ -z "$one" ] || valid_name expid "$one"
     [ "$never_ran" = 0 ] || [ -n "$one" ] || die "usage: ae harvest <expid> --never-ran (records that its latest job never ran)"
-    local targets; targets=$( [ -n "$one" ] && echo "$one" || ledger_exps )
+    # Without an expid: every experiment that is not harvested yet, from ONE pass over the ledger
+    # and the markers (ledger_view), so a long study does not slow down every harvest.
+    local targets
+    if [ -n "$one" ]; then targets="$one"
+    else targets=$(ledger_view | awk -F'\t' '$1 != "" && $7 != 1 {print $1}'); fi
     # Batch the Slurm lookups (one squeue + one sacct), as cmd_status does.
     local live_all; live_all=$(sq "-h -u \$USER -t $LIVE_STATES -o '%i|%T'") || exit 1
     local hids="" e1
@@ -983,7 +1667,9 @@ cmd_harvest() {
             echo "  $e: could not move the new copy into place -- NOT harvested; the previous content is back."
             failed=1; continue
         fi
-        rsh "tail -n 40 $RROOT/out/${j}_ae-$e.out 2>/dev/null" > "$RESULTS_DIR/$e/tail.log" || true
+        # the log tail: 40 lines, each cut at 1000 bytes, 16 KB in all (a progress bar can be one huge line)
+        rsh "$(preview_cmd tail "$RROOT/out/${j}_ae-$e.out" 40 1000 16384)" 2>/dev/null \
+            | LC_ALL=C sed '/^(missing)$/d' > "$RESULTS_DIR/$e/tail.log" || true
         # The generated script is the COMPLETE recipe (preamble + phases); bring it
         # home so artifacts/results/<expid>/ fully describes what produced it.
         local esha2; esha2=$(ledger_expsha "$e")
@@ -997,6 +1683,46 @@ cmd_harvest() {
         echo "  harvested $e ($st, ${kb}KB, $n_remote artefact(s)) -> $res_rel/$e/  [FINDINGS.md updated]"
     done <<< "$targets"
     [ "$failed" = 0 ]
+}
+
+# ae ack <expid>... -m "<reason>": record that the latest job of each failed experiment was
+# reviewed. ae status --brief and --changed then count it as history instead of a failure that
+# needs attention. The reason goes to FINDINGS.md; the harvest marker gains ack=<job>. Nothing
+# else changes: a resubmission is a new job, which needs its own review.
+cmd_ack() {
+    load_config; ensure_link
+    local reason="" exps=() e
+    while [ $# -gt 0 ]; do
+        case "$1" in -m) [ -n "${2:-}" ] || die "ae ack: -m needs a reason"; reason="$2"; shift 2;;
+                     -*) die "ae ack: unknown option '$1'";; *) valid_name expid "$1"; exps+=("$1"); shift;; esac
+    done
+    [ ${#exps[@]} -gt 0 ] && [ -n "$reason" ] || die 'usage: ae ack <expid>... -m "<why this failure needs no further action>"'
+    case "$reason" in *"
+"*) die "ae ack: give the reason on one line";; esac
+    local ids="" j
+    for e in "${exps[@]}"; do
+        j=$(ledger_job "$e"); valid_jobid "$j" || die "$e: no usable jobid in the ledger (got '$j')"
+        is_harvested "$e" || die "$e: job $j is not harvested; run ae harvest $e first (its evidence must come home)"
+        ids="${ids:+$ids,}$j"
+    done
+    local acct; acct=$(rsh "sacct -j '$ids' -X -n -P -o JobID,State 2>/dev/null; echo __rc=\$?") || acct=""
+    [ "$(sed -n 's/^__rc=//p' <<<"$acct" | tail -1)" = 0 ] || die "cannot read Slurm accounting; nothing was recorded. Run ae ack again."
+    for e in "${exps[@]}"; do
+        j=$(ledger_job "$e")
+        local st; st=$(awk -F'|' -v id="$j" '$1==id {print $2; exit}' <<<"$acct")
+        case " $FAIL_STATES " in *" ${st%% *} "*) ;; *) die "$e: job $j is ${st:-not in Slurm accounting}, not a failure; nothing was recorded";; esac
+        [ -z "${first_st:-}" ] || [ "${st%% *}" = "$first_st" ] || die "$e ended ${st%% *}, ${exps[0]} ended $first_st: one reason covers failures of one kind only; acknowledge them separately"
+        local first_st="${first_st:-${st%% *}}"
+    done
+    for e in "${exps[@]}"; do
+        j=$(ledger_job "$e"); local mk="$RESULTS_DIR/$e/.harvested"
+        if grep -qx "ack=$j" "$mk" 2>/dev/null; then echo "  $e: job $j is already acknowledged"; continue; fi
+        local st; st=$(awk -F'|' -v id="$j" '$1==id {print $2; exit}' <<<"$acct")
+        # FINDINGS first, the marker last (as harvest): an interruption repeats the line, never loses it
+        printf -- '- %s  **%s**  %s  job=%s  acknowledged failure: %s\n' "$(date -u +%F)" "$e" "$st" "$j" "$reason" >> "$FINDINGS"
+        echo "ack=$j" >> "$mk"
+        echo "  acknowledged $e (job $j, $st)  [FINDINGS.md updated]"
+    done
 }
 
 # --- tinkering -------------------------------------------------------------
@@ -1119,9 +1845,12 @@ cmd_launch() {
 }
 
 cmd_report() {
-    load_config; ensure_link; local id="${1:-}"; valid_name "tinker id" "$id"
-    echo "== report: $AE_INV_PREFIX/$id =="
-    rsh "cat $RROOT/work/$id/.ae-report.md 2>/dev/null || echo '(agent has not written a report yet)'"
+    load_config; ensure_link; local id="${1:-}"; valid_name "tinker id" "$id"; shift
+    bounds_args 120 400 24576 "$@"
+    echo "== report: $AE_INV_PREFIX/$id$( [ "$PV_FULL" = 1 ] && echo ' (whole file)' || echo " (first $PV_N lines; more: --full)") =="
+    rsh "$(preview_cmd head "$RROOT/work/$id/.ae-report.md" "$PV_N" "$PV_W" "$PV_B")" \
+        | LC_ALL=C sed 's/^(missing)$/(agent has not written a report yet)/'
+    [ "${PIPESTATUS[0]}" = 0 ] || echo "(could not read the report from $AE_HOST)"
     echo "== commits on $AE_INV_PREFIX/$id =="
     git_repo fetch -q "$AE_REMOTE" "$AE_INV_PREFIX/$id:refs/remotes/$AE_REMOTE/$AE_INV_PREFIX/$id" 2>/dev/null || true
     git_repo log --oneline "$AE_BRANCH..$AE_REMOTE/$AE_INV_PREFIX/$id" 2>/dev/null | sed 's/^/  /' || echo "  (none)"
@@ -1251,8 +1980,13 @@ WORKSPACE (pass it on EVERY call; ae never picks or falls back to one)
                                  (e.g. research/<name>), or absolute; AE_HOME works too
 
 SETUP / HEALTH
+  ae bootstrap                   session start: the workspace's condition, what to read, what to do
+                                 (offline, read-only; never initialises, repairs or selects anything)
   ae paths                       where harness, repo, workspace and config resolve (offline)
-  ae init [--no-claude-md]       create the workspace, or add its missing documents (never overwrites)
+  ae init [--no-claude-md] [--spec <file>]
+                                 create the workspace, or add its missing documents (never overwrites);
+                                 --spec keeps a verbatim copy of the owner's specification in
+                                 project/owner/ (a relative path is relative to the host repository)
   ae setup                       one-time: create the remote layout, verify everything
   ae doctor                      health check (ssh, git, slurm, quota, standby)
 
@@ -1266,10 +2000,15 @@ STANDBY CAPACITY
 
 EXPERIMENTS
   ae submit <expid> [--after a,b] [--allow-dirty] [--replace]
-  ae status [--changed]          derived from squeue/sacct; --changed is quiet if idle
-  ae logs <expid> [n]            tail a slice of the job log + per-attempt history
+  ae status [--brief|--changed]  derived from squeue/sacct. --brief: only what needs attention,
+                                 history as counts; --changed: quiet if nothing needs attention
+  ae logs <expid> [n] [--width W] [--bytes B] [--full]
+                                 a bounded tail of the job log (60 lines, 400 bytes a line, 16 KB)
+                                 + per-attempt history; truncation is always marked
   ae harvest [expid]             pull distillates to artifacts/results/; appends to logs/FINDINGS.md
   ae harvest <expid> --never-ran record that its latest job never ran (nothing copied)
+  ae ack <expid>... -m "<reason>"
+                                 record that a harvested failure was reviewed (FINDINGS line)
   ae wait <expid> [secs]         bounded poll until it leaves the queue (default 600s)
   ae cancel <expid>
   ae slurm <squeue|sacct|sinfo|sprio|sstat|show> [args]      read-only Slurm queries (args quoted)
@@ -1284,10 +2023,10 @@ TINKERING
   ae launch <id> [--gpu|--gen] [--jobid J] [--topup]
                                  start a compute-side agent on a RUNNING standby;
                                  --topup submits a standby in that tier if none runs
-  ae report <id>                 read its report + commits
+  ae report <id> [--full]        read its report (bounded: 120 lines) + commits
   ae accept <id>                 squash-merge into the authoritative branch
 
-MONITORING (no agent tokens; see README)
+MONITORING (no agent tokens; procedures/monitoring.md)
   ae-watch -w <ws> [--once]      print one event line when a job fails or completes
   ae-capacity -w <ws> [hours]    measured GPU-hours, waits, preemptions per partition
   ae-topup -w <ws> <queue> [s]   ordered fleet submitter (queue path relative to the workspace)
@@ -1296,6 +2035,8 @@ H
 
 case "${1:-help}" in
     paths) shift; cmd_paths "$@";;
+    bootstrap) shift; cmd_bootstrap "$@";;
+    ack) shift; cmd_ack "$@";;
     init) shift; cmd_init "$@";;
     setup) shift; cmd_setup "$@";;
     doctor) shift; cmd_doctor "$@";;
