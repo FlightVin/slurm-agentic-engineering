@@ -157,6 +157,13 @@ done
 expect "harvest markers name each workspace's own job" 'grep -qx "job=$JA" "$RA/it-gpu/.harvested" && grep -qx "job=$JB" "$RB/it-gpu/.harvested"'
 expect "FINDINGS lines cite each workspace's results" 'grep -q "job=$JA *results=research/ws-a/artifacts/results/it-gpu/" "$WA/logs/FINDINGS.md" && grep -q "job=$JB *results=research/ws-b/artifacts/results/it-gpu/" "$WB/logs/FINDINGS.md" && ! grep -q "job=$JA" "$WB/logs/FINDINGS.md"'
 out=$("$AE" -w research/ws-a status 2>&1); expect "status: both ws-a experiments harvested" '[ "$(grep -c "harvested$" <<<"$out")" -eq 2 ]'
+out=$("$AE" -w research/ws-a status --brief 2>&1); echo "$out" | sed 's/^/        /'
+expect "status --brief: the history is two harvested successes, nothing needs attention" 'grep -q "^history: 2 harvested COMPLETED, 0 acknowledged failures" <<<"$out" && ! grep -qE "^(live|failures needing attention|finished, not harvested|accounting anomalies) " <<<"$out"'
+expect "tail.log is bounded (at most 40 lines and a marker)" '[ "$(grep -vc "^\[ae: truncated" "$RA/it-gpu/tail.log")" -le 40 ]'
+out=$("$AE" -w research/ws-a logs it-gpu 5 2>&1); echo "$out" | sed 's/^/        /'
+expect "ae logs: a bounded tail of the real log, marked, and the attempt history" 'grep -q "^== last 5 lines of it-gpu (job $JA)" <<<"$out" && grep -q "^\[ae: truncated: 5 line(s) shown; file has [0-9]* lines\]" <<<"$out" && grep -q "COMPLETED" <<<"$out"'
+b0=$(tree_sum "$P"); out=$("$AE" -w research/ws-a bootstrap 2>&1); echo "$out" | sed -n '1,4p' | sed 's/^/        /'
+expect "ae bootstrap is read-only and names a condition" '[ "$(tree_sum "$P")" = "$b0" ] && grep -q "^condition:  [A-Z]" <<<"$out"'
 
 echo "== a research-only commit reuses the worktree and the finished phases (one more tiny job)"
 git -C "$P" add -- research/ws-a && $G -C "$P" commit -q -m "research(ws-a): harvest" -- research/ws-a
