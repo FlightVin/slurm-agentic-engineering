@@ -19,7 +19,9 @@
 #                 [--max-errors N]             give up after N failed checks in a row
 #   --once        one check; prints events (exit 0) or nothing (exit 3; a failed check also
 #                 exits 3, with a message on stderr)
-# Failures (any terminal state other than COMPLETED) are ALWAYS reported.
+# Failures (any terminal state other than COMPLETED) are ALWAYS reported, for every submission.
+# DONE and ALL-COMPLETE count only the latest submission of each experiment (ledger order), and
+# only when Slurm lists it as COMPLETED.
 # Exit: 0 an event (or the --max-hours deadline: "expired"), 2 a setup error, 3 --once without an
 # event, 4 WATCH-ERROR: Slurm could not be read for --max-errors checks in a row (default: as many
 # as fit in 30 minutes, at least 3). The deadline holds while ssh fails, and every ssh call is
@@ -64,6 +66,7 @@ done
 ( ws_select "$WS_FLAG"; ws_require ) || exit 2
 ws_select "$WS_FLAG"
 [ -f "$AE_CONFIG" ] || { echo "ae-watch: no $AE_CONFIG (run ae -w <workspace> init)" >&2; exit 2; }
+_e=$(ws_config_syntax "$AE_CONFIG") || { echo "ae-watch: $AE_CONFIG is not valid bash ($_e)" >&2; exit 2; }
 # shellcheck disable=SC1090
 . "$AE_CONFIG"
 [ -n "${AE_HOST:-}" ] || { echo "ae-watch: AE_HOST not set" >&2; exit 2; }
@@ -114,7 +117,8 @@ check() {
     # One ssh call: this user's live jobs (to see a requeued job again) and sacct for the rest.
     local cmd="I='$q'"
     # (plain job ids only: a pending array job prints 123_[1-5], which sacct may refuse)
-    [ "$full" = 1 ] || cmd="$cmd; L=\$(squeue -h -u \$USER -t $LIVE_STATES -o %i 2>/dev/null | grep -E '^[0-9]+\$' | paste -sd, -); [ -z \"\$L\" ] || I=\"\${I:+\$I,}\$L\""
+    # (a failed squeue fails the check: an unreadable queue is never "nothing live")
+    [ "$full" = 1 ] || cmd="$cmd; L=\$(squeue -h -u \$USER -t $LIVE_STATES -o %i) || exit 3; L=\$(printf '%s\\n' \"\$L\" | grep -E '^[0-9]+\$' | paste -sd, -); [ -z \"\$L\" ] || I=\"\${I:+\$I,}\$L\""
     cmd="$cmd; [ -n \"\$I\" ] || exit 0; sacct -X -n -P -o JobID,JobName,State -j \"\$I\""
     # a failed check makes the next one a full check (cycle stays at a multiple of FULL_EVERY)
     bounded "$SSH_TIMEOUT" ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$AE_HOST" "$cmd" > "$TMPD/sacct" \
@@ -137,8 +141,18 @@ check() {
         [ -n "$id" ] || continue
         echo "F:$id:$st" >> "$WM"; ev="$ev FAIL $name($id)=$st;"
     done < "$TMPD/fails"
-    # completions: the LATEST job of each name is COMPLETED (earlier attempts ignored)
-    sort -t'|' -k2,2 -k1,1n "$TAB" | awk -F'|' '{last[$2]=$0} END{for(n in last) print last[n]}' > "$TMPD/latest"
+    # completions: the LATEST submission of each experiment, by ledger order, is COMPLETED. Its
+    # state comes from Slurm; when accounting does not list it yet (a resubmission seconds old),
+    # the experiment has no DONE: an earlier submission's COMPLETED never stands in for it.
+    # The same rule as ae (ledger_job, ledger_view): a line counts for every "expid":"<x>", in it,
+    # and its job id is the LAST "jobid" value of that line (a torn line glued to the next one
+    # credits the newer submission, never an older one).
+    LC_ALL=C awk '{ j = ""; r = $0
+             while (match(r, /"jobid": *"[^"]*"/)) { j = substr(r, RSTART, RLENGTH); sub(/^"jobid": *"/, "", j); sub(/"$/, "", j); r = substr(r, RSTART + RLENGTH) }
+             r = $0
+             while (match(r, /"expid":"[^"]*",/)) { last[substr(r, RSTART + 9, RLENGTH - 11)] = j; r = substr(r, RSTART + RLENGTH) } }
+         END { for (e in last) if (last[e] != "") print last[e] }' "$LEDGER" > "$TMPD/lastids"
+    awk -F'|' 'FILENAME == ARGV[1] { want[$1] = 1; next } ($1 in want)' "$TMPD/lastids" "$TAB" > "$TMPD/latest"
     awk -F'|' 'FILENAME == ARGV[1] { seen[$0] = 1; next } $3 ~ /^COMPLETED/ && !(("C:" $2 ":" $1) in seen)' "$WM" "$TMPD/latest" > "$TMPD/done"
     # Completions: at most 25 on the line (the watermark records them all); failures and group
     # events are never cut.
