@@ -303,13 +303,16 @@ ws_check_unique() {
     return 0
 }
 # ws_unique_conflicts: one "KEY=value<TAB><other workspace>" line for each WS_UNIQUE_KEYS value of the
-# selected workspace (its config sourced, defaults filled) that another workspace also uses.
+# selected workspace (its config sourced, defaults filled) that another workspace also uses. Under
+# WS_READONLY=1, a workspace whose config cannot be read without running it gives the line
+# "?<TAB><other workspace><TAB><reason>": its values could not be compared.
 ws_unique_conflicts() {
     local r k v line
     while IFS= read -r r; do
         [ -n "$r" ] && ! [ "$REPO/$r" -ef "$AE_HOME" ] || continue
         [ -f "$REPO/$r/$WS_CONFIG" ] || continue
         while IFS= read -r line; do
+            case "$line" in "?	"*) printf '?\t%s\t%s\n' "$r" "${line#?	}"; continue;; esac
             k="${line%%=*}"; v="${line#*=}"
             if [ -n "$v" ] && [ "${!k:-}" = "$v" ]; then printf '%s=%s\t%s\n' "$k" "$v" "$r"; fi
         done < <(ws_effective_unique "$REPO/$r/$WS_CONFIG")
@@ -317,13 +320,67 @@ ws_unique_conflicts() {
     return 0
 }
 # ws_effective_unique <config.sh>: KEY=value lines of WS_UNIQUE_KEYS for that config, defaults
-# included. Runs in a subshell, so the caller's own values stay untouched.
+# included. Runs in a subshell, so the caller's own values stay untouched. It reads the config
+# without running it (ws_config_set). When the config cannot be read that way, it runs it, except
+# under WS_READONLY=1 (ae bootstrap, ae paths): then it prints "?<TAB><reason>" and fails.
 ws_effective_unique() (
     for k in $WS_UNIQUE_KEYS; do unset "$k"; done
-    . "$1" >/dev/null 2>&1
+    if ! r=$(ws_config_set "$1"); then
+        [ "${WS_READONLY:-0}" != 1 ] || { printf '?\t%s\n' "$r"; exit 1; }
+        . "$1" >/dev/null 2>&1
+    else ws_config_set "$1" >/dev/null; fi
     ws_unique_defaults
     for k in $WS_UNIQUE_KEYS; do printf '%s=%s\n' "$k" "${!k:-}"; done
 )
+# ws_config_parse <config.sh>: read a config WITHOUT running it. It accepts the syntax the harness
+# writes and documents: comments, and lines of KEY=value assignments ("export" allowed, several
+# per line with ";", a trailing # comment), where a value is a bare word, '...' or "..." without
+# $, ` or \ (those need the shell to evaluate). Prints "V<TAB>KEY<TAB>value" per assignment, in
+# order (the last one wins). On anything else it prints "E<TAB><line><TAB><reason>" and fails:
+# the file then cannot be checked without running it.
+ws_config_parse() {
+    LC_ALL=C awk '
+    function fail(why) { printf "E\t%d\t%s\n", NR, why; exit 1 }
+    {
+        s = $0
+        if (index(s, "\r")) fail("a carriage return (Windows line ending): bash would keep it in the value")
+        while (1) {
+            sub(/^[ \t]+/, "", s)
+            if (s == "" || substr(s, 1, 1) == "#") break
+            sub(/^export[ \t]+/, "", s)
+            if (!match(s, /^[A-Za-z_][A-Za-z0-9_]*=/)) fail("not a plain KEY=value assignment")
+            k = substr(s, 1, RLENGTH - 1); s = substr(s, RLENGTH + 1); v = ""
+            while (s != "" && substr(s, 1, 1) !~ /[ \t;]/) {
+                c = substr(s, 1, 1)
+                if (c == "\047" || c == "\"") {
+                    i = index(substr(s, 2), c); if (!i) fail("a quote that does not close on its line")
+                    w = substr(s, 2, i - 1)
+                    if (c == "\"" && w ~ /[$`\\]/) fail("$, ` or \\ inside double quotes (only the shell can evaluate it)")
+                    v = v w; s = substr(s, i + 2)
+                } else if (match(s, /^[A-Za-z0-9_.\/:@%+,=#-]+/)) { v = v substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1) }
+                else fail("the shell character " c " outside quotes")
+            }
+            printf "V\t%s\t%s\n", k, v
+            sub(/^[ \t]+/, "", s)
+            if (s == "" || substr(s, 1, 1) == "#") break
+            if (substr(s, 1, 1) != ";") fail("text after the value (a command?)")
+            s = substr(s, 2)
+        }
+    }' "$1" 2>/dev/null
+}
+# ws_config_set <config.sh>: set the WS_UNIQUE_KEYS values that the config assigns, read by
+# ws_config_parse (never run). On a config it cannot read, prints "line N: reason" and fails.
+ws_config_set() {
+    local out t k v; out=$(ws_config_parse "$1") || { out=$(sed -n 's/^E	//p' <<<"$out"); printf 'line %s: %s\n' "${out%%	*}" "${out#*	}"; return 1; }
+    while IFS=$'\t' read -r t k v; do
+        case " $WS_UNIQUE_KEYS " in *" $k "*) printf -v "$k" '%s' "$v";; esac
+    done <<<"$out"
+    return 0
+}
+# ws_config_syntax <config.sh>: fail with bash's message when the file does not parse as bash
+# (bash -n parses without running anything). Every command that sources a config checks this
+# first, so a truncated or malformed file is refused instead of half-loaded.
+ws_config_syntax() { local e; e=$(bash -n "$1" 2>&1) || { printf '%s\n' "${e:-syntax error}" | head -1; return 1; }; }
 
 # ws_top_roots: every workspace root of the git work tree, relative to its TOP level (git's
 # own paths, as `git diff --name-only` prints them), one per line.

@@ -27,6 +27,7 @@ for _a in "$@"; do case "$_a" in -w|--workspace|--workspace=*) echo "ae-capacity
 ( ws_select "$WS_FLAG"; ws_require ) || exit 2
 ws_select "$WS_FLAG"
 [ -f "$AE_CONFIG" ] || { echo "ae-capacity: no $AE_CONFIG (run ae -w <workspace> init)" >&2; exit 2; }
+_e=$(ws_config_syntax "$AE_CONFIG") || { echo "ae-capacity: $AE_CONFIG is not valid bash ($_e)" >&2; exit 2; }
 # shellcheck disable=SC1090
 . "$AE_CONFIG"
 H="${1:-80}"

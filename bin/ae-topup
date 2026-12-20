@@ -38,6 +38,7 @@ esac
 for _a in "$@"; do case "$_a" in -w|--workspace|--workspace=*) echo "ae-topup: put -w/--workspace first" >&2; exit 2;; esac; done
 ( ws_select "$WS_FLAG"; ws_require ) || exit 2
 ws_select "$WS_FLAG"
+[ ! -f "$AE_CONFIG" ] || { _e=$(ws_config_syntax "$AE_CONFIG") || { echo "ae-topup: $AE_CONFIG is not valid bash ($_e)" >&2; exit 2; }; }
 # shellcheck disable=SC1090
 . "$AE_CONFIG" || { echo "ae-topup: no $AE_CONFIG (run ae -w <workspace> init)" >&2; exit 2; }
 [ -n "${1:-}" ] || { echo "usage: ae-topup -w <workspace> <queue-file> [interval-seconds]" >&2; exit 2; }

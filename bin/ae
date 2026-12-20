@@ -62,6 +62,7 @@ load_config() {
     grep -q '{{WORKSPACE_' "$AE_CONFIG" && die "$AE_CONFIG still holds template placeholders ({{WORKSPACE_...}}).
     It was copied by hand. Move it out of the workspace (ae init never overwrites), run 'ae -w $(ws_rel "$AE_HOME") init',
     then copy your own settings (AE_REMOTE_REPO, AE_BRANCH, ...) into the new file."
+    local syn; syn=$(ws_config_syntax "$AE_CONFIG") || die "$AE_CONFIG is not valid bash ($syn); nothing was done. Fix it first."
     # shellcheck disable=SC1090
     . "$AE_CONFIG"
     # Optional settings: unset = feature off / documented default.
@@ -101,13 +102,21 @@ first_run_done() {
 }
 # valid_name <what> <value>: expids and tinker ids become file and branch names: plain names only.
 valid_name() { case "$2" in ''|.*|*..*|*[!A-Za-z0-9._-]*) die "invalid $1 '$2' (letters, digits, '.', '_', '-'; not starting with '.')";; esac; }
-# config_state: offline summary of the workspace config for `ae paths` (no network, no die).
+# config_state: offline summary of the workspace config for `ae paths` and `ae bootstrap` (no
+# network, no die). It never runs the file: bash -n checks the syntax, ws_config_parse reads the
+# values. A file it cannot read that way is UNVERIFIED, never complete.
 config_state() {
     [ -f "$AE_CONFIG" ] || { echo "MISSING: ae -w $(ws_rel "$AE_HOME") init --no-claude-md"; return; }
     grep -q '{{WORKSPACE_' "$AE_CONFIG" && { echo "INVALID: template placeholders left; move it out of the workspace, then run ae init"; return; }
-    local miss; miss=$(bash -c '. "$1" >/dev/null 2>&1; shift; for v in "$@"; do [ -n "${!v:-}" ] || printf "%s " "$v"; done' \
-                       _ "$AE_CONFIG" $REQUIRED_CONFIG)
-    if [ -n "$miss" ]; then echo "INCOMPLETE: set ${miss% }"; else echo "complete"; fi
+    local e; e=$(ws_config_syntax "$AE_CONFIG") || { echo "INVALID: not valid bash: ${e#*: }"; return; }
+    local parsed; parsed=$(ws_config_parse "$AE_CONFIG") || {
+        e=$(sed -n 's/^E	//p' <<<"$parsed")
+        echo "UNVERIFIED: line ${e%%	*}: ${e#*	}; ae cannot check it without running it: write it as KEY='value'"; return; }
+    local miss="" v
+    for v in $REQUIRED_CONFIG; do
+        [ -n "$(awk -F'\t' -v k="$v" '$2 == k { x = $3 } END { print x }' <<<"$parsed")" ] || miss="$miss $v"
+    done
+    if [ -n "$miss" ]; then echo "INCOMPLETE: set${miss}"; else echo "complete"; fi
 }
 has_gen() { [ -n "$AE_PARTITION_GEN" ]; }   # optional second (e.g. non-preemptible) pool
 
@@ -705,15 +714,22 @@ cmd_bootstrap() {
     local checks="" H="$AE_HOME"
     if [ "$stamp_only" = 1 ]; then boot_index_stamp; return; fi
     chk() { checks="$checks$1"$'\n'; }
+    export WS_READONLY=1       # read-only: never run a config (this one or another workspace's)
     local cst; cst=$(config_state)
     case "$cst" in
         complete) chk "ok    config: complete";;
-        INVALID*) chk "FIX   config: $cst"
+        INVALID:\ template*) chk "FIX   config: $cst"
                   boot_set CONFIG-INVALID "move $WS_CONFIG to a scratch place outside the host repository, run ae -w $wsq init --no-claude-md, then copy the owner's settings back (procedures/troubleshooting.md, 'Workspace documents')";;
+        INVALID*) chk "FIX   config: $cst"
+                  boot_set CONFIG-INVALID "repair $WS_CONFIG where bash reports the error (it may be truncated: compare it with git, git -C <host repo> diff -- <workspace>/$WS_CONFIG); no ae command that reads it will run until then (procedures/troubleshooting.md, 'Workspace documents')";;
         *)        chk "WARN  config: $cst";;
     esac
     if [ -f "$AE_CONFIG" ] && ! grep -q '{{WORKSPACE_' "$AE_CONFIG"; then
-        local conf; conf=$( for k in $WS_UNIQUE_KEYS; do unset "$k"; done; . "$AE_CONFIG" >/dev/null 2>&1; ws_unique_defaults; ws_unique_conflicts )
+        local conf unk; conf=$( for k in $WS_UNIQUE_KEYS; do unset "$k"; done
+                                if ! r=$(ws_config_set "$AE_CONFIG"); then printf '?\tthis workspace\t%s\n' "$r"; exit 0; fi
+                                ws_config_set "$AE_CONFIG" >/dev/null; ws_unique_defaults; ws_unique_conflicts )
+        unk=$(grep '^?	' <<<"$conf"); conf=$(grep -v '^?	' <<<"$conf")
+        [ -z "$unk" ] || chk "WARN  conflict check incomplete: $(head -1 <<<"$unk" | cut -f2) has a config that cannot be read without running it ($(head -1 <<<"$unk" | cut -f3)); its remote root, tinker prefix and standby names were not compared"
         if [ -n "$conf" ]; then
             chk "STOP  conflict: $(head -1 <<<"$conf" | tr '\t' ' ' | sed 's/ / is also used by /')"
             boot_set CONFLICT "stop and report: two workspaces share a remote root, tinker prefix or standby name (a copied workspace?). Give one a new value only with the owner's approval"

@@ -61,7 +61,11 @@ of them new values only with the owner's approval).
   the ledger, Slurm.
 - `config:` is INCOMPLETE: set the values it names in `project/config.sh`. INVALID (template
   placeholders left): move the file to a scratch place outside the host repository, run
-  `ae init --no-claude-md`, and copy the owner's settings back.
+  `ae init --no-claude-md`, and copy the owner's settings back. INVALID (not valid bash): repair
+  the line bash names (a truncated file: compare it with git); every `ae` command that reads the
+  config refuses it until then. UNVERIFIED: `ae bootstrap` and `ae paths` never run the config,
+  so a line they cannot read as `KEY=value` (a command, `$(...)`, `$` inside double quotes) is
+  not checked; rewrite it as a plain `KEY='value'` line.
 - Two documents contradict each other: agent.md section 3 decides which one wins. Correct the
   derived document, and record the correction (a dated CORRECTION line in FINDINGS for results).
 - STATE or CHECKLIST is stale or absent: rebuild it from its sources (PROJECT.md, FINDINGS,
