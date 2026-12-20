@@ -987,8 +987,10 @@ cmd_doctor() {
     # so audit it from a CPU job, never from here.
     rsh "df -h \$HOME | tail -1" | awk '{print "  home:    "$3" used / "$2" ("$5"), "$4" free"}'
     echo "== capacity =="
-    local g; g=$(rsh "squeue -h -u \$USER -t R,PD -o '%b' | grep -o 'gpu:[0-9]*' | cut -d: -f2 | paste -sd+ - | bc 2>/dev/null")
-    info "gpus in flight: ${g:-0} / ${AE_MAX_GPUS_PER_USER:-?}"
+    local g
+    if g=$(sq "-h -u \$USER -t R,PD -o '%b'" 2>/dev/null); then g=$(grep -o 'gpu:[0-9]*' <<<"$g" | cut -d: -f2 | awk '{ s += $1 } END { print s + 0 }')
+    else g="? (squeue failed)"; fi
+    info "gpus in flight: $g / ${AE_MAX_GPUS_PER_USER:-?}"
     n_standby() { local o; o=$(sq "-h -u \$USER -n $1 -t $LIVE_STATES -o %i" 2>/dev/null) || { echo "? (squeue failed)"; return; }
                   grep -c . <<<"$o"; true; }
     info "standby cpu:    $(n_standby "$AE_DBG_CPU_NAME") / $AE_DBG_CPU_POOL   (default tinkering tier)"
@@ -1028,7 +1030,7 @@ cmd_pool() {
         if has_gen; then _pool_tier "$AE_DBG_GEN_NAME" "${want_gen:-$AE_DBG_GEN_POOL}" \
             "$AE_QOS_GEN" "--gres=gpu:$AE_DBG_GEN_GPUS" "$AE_DBG_GEN_CPUS" "$AE_DBG_GEN_TIME" "$AE_PARTITION_GEN"
         else info "standby[gen]: no second pool configured (AE_PARTITION_GEN unset) -- skipped"; fi;; esac
-    cmd_standby_list
+    cmd_standby_list || true   # an unreadable queue prints UNKNOWN; the pool itself was checked above
 }
 # Slurm holds a job at Priority=0 with reason `launch_failed_requeued_held` when a
 # node fails to launch it. Such a job is PENDING forever and was counted as live
@@ -1057,8 +1059,18 @@ _pool_tier() {
         [ -n "$jid" ] && info "  submitted $jid"
     done
 }
+# cmd_standby_list: this workspace's standby jobs, one line each (nothing when there are none).
+# When squeue cannot be read (ssh or squeue fails), it prints one "  UNKNOWN: ..." line and
+# fails: an unreadable queue is never "no standby".
 cmd_standby_list() {
-    rsh "squeue -h -u \$USER -n $AE_DBG_NAME,$AE_DBG_CPU_NAME,$AE_DBG_GEN_NAME -o '  %i %j %T %M %L %N %R'" || true
+    local out rc
+    out=$(rsh "squeue -h -u \$USER -n $AE_DBG_NAME,$AE_DBG_CPU_NAME,$AE_DBG_GEN_NAME -o '  %i %j %T %M %L %N %R' 2>/dev/null; echo __rc=\$?" 2>/dev/null)
+    rc=$(sed -n 's/^__rc=//p' <<<"$out" | tail -1)
+    if [ "$rc" != 0 ]; then
+        echo "  UNKNOWN: standbys cannot be listed (squeue ${rc:+exit $rc}${rc:-gave no answer from $AE_HOST}); run ae status again"
+        return 1
+    fi
+    sed '/^__rc=/d; /^$/d' <<<"$out"
 }
 # Oldest RUNNING standby across a comma-separated list of standby names: oldest
 # because PreemptParameters=youngest_first makes it the least likely to be taken next.
@@ -1430,8 +1442,9 @@ status_brief() {
         show("anom", "accounting anomalies")
         printf "history: %d harvested COMPLETED, %d acknowledged failures, %d earlier submissions superseded%s (ae status lists every experiment)\n", okh, ack, (subs > total ? subs - total : 0), (gone ? ", " gone " harvested whose Slurm record is gone" : "")
     }' "$STD/live" "$STD/acct" "$STD/view"
-    local sb; sb=$(cmd_standby_list)
-    if [ -n "$sb" ]; then echo "standby ($(grep -c . <<<"$sb")):"; echo "$sb"; else echo "standby: none"; fi
+    local sb
+    if ! sb=$(cmd_standby_list); then echo "standby: UNKNOWN${sb#  UNKNOWN}"
+    elif [ -n "$sb" ]; then echo "standby ($(grep -c . <<<"$sb")):"; echo "$sb"; else echo "standby: none"; fi
     local inv n; inv=$(inv_branches); n=$(grep -c . <<<"$inv")
     if [ -n "$inv" ]; then
         echo "investigations: $n tinker branch(es); newest first:"; head -5 <<<"$inv" | sed 's/^/  /'
