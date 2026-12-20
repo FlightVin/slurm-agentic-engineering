@@ -16,8 +16,20 @@
 # Usage: ae-watch -w <workspace> [--once] [--interval S] [--max-hours H]
 #                 [--suppress-done REGEX]      routine completions to stay quiet about
 #                 [--when-complete REGEX:N:LABEL]  one event when N matching expids are COMPLETED
-#   --once        one check; prints events (exit 0) or nothing (exit 3)
+#                 [--max-errors N]             give up after N failed checks in a row
+#   --once        one check; prints events (exit 0) or nothing (exit 3; a failed check also
+#                 exits 3, with a message on stderr)
 # Failures (any terminal state other than COMPLETED) are ALWAYS reported.
+# Exit: 0 an event (or the --max-hours deadline: "expired"), 2 a setup error, 3 --once without an
+# event, 4 WATCH-ERROR: Slurm could not be read for --max-errors checks in a row (default: as many
+# as fit in 30 minutes, at least 3). The deadline holds while ssh fails, and every ssh call is
+# stopped after AE_WATCH_SSH_TIMEOUT seconds (default 120), so a hung connection cannot stall it.
+#
+# Cost per check: the first check, and every AE_WATCH_FULL_EVERY-th (default 10), asks sacct for
+# every job id in the ledger. The checks between ask only for the jobs that have not reached a
+# final state yet, plus this user's live jobs (squeue), so a requeued job is seen again. The
+# events are the same as a full check gives; only a job that is requeued AND ends between two
+# checks is seen later, at the next full check.
 # ==========================================================================
 set -uo pipefail
 # The harness: follow symlinks to this script (a link to bin/ae on PATH), but keep a symlinked
@@ -30,7 +42,7 @@ WS_DIE_CODE=2   # a setup error exits 2: 1 must never look like an event or a tr
 # shellcheck source=../lib/workspace.sh
 . "$AE_DIR/lib/workspace.sh" || { echo "ae-watch: cannot load $AE_DIR/lib/workspace.sh" >&2; exit 2; }
 
-ONCE=0; IV=180; MAXH=15; SUPPRESS=""; WHEN=(); WS_FLAG=""
+ONCE=0; IV=180; MAXH=15; SUPPRESS=""; WHEN=(); WS_FLAG=""; MAXERR=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -w|--workspace|--workspace=?*)
@@ -38,9 +50,9 @@ while [ $# -gt 0 ]; do
             case "$1" in --workspace=*) WS_FLAG="${1#*=}"; shift;;
                          *) [ -n "${2:-}" ] || { echo "ae-watch: $1 needs a workspace path" >&2; exit 2; }; WS_FLAG="$2"; shift 2;; esac;;
         --once) ONCE=1; shift;;
-        --interval|--max-hours|--suppress-done|--when-complete)
+        --interval|--max-hours|--suppress-done|--when-complete|--max-errors)
             [ $# -ge 2 ] && [ -n "$2" ] || { echo "ae-watch: $1 needs a value" >&2; exit 2; }
-            case "$1" in --interval) IV="$2";; --max-hours) MAXH="$2";; --suppress-done) SUPPRESS="$2";;
+            case "$1" in --interval) IV="$2";; --max-hours) MAXH="$2";; --suppress-done) SUPPRESS="$2";; --max-errors) MAXERR="$2";;
                          *) case "$2" in *:[1-9]*:?*) ;; *) echo "ae-watch: --when-complete takes REGEX:N:LABEL with N >= 1" >&2; exit 2;; esac
                             n="${2#*:}"; n="${n%%:*}"; case "$n" in *[!0-9]*) echo "ae-watch: --when-complete N must be a number" >&2; exit 2;; esac
                             WHEN+=("$2");; esac
@@ -55,52 +67,120 @@ ws_select "$WS_FLAG"
 # shellcheck disable=SC1090
 . "$AE_CONFIG"
 [ -n "${AE_HOST:-}" ] || { echo "ae-watch: AE_HOST not set" >&2; exit 2; }
-for v in "$IV" "$MAXH"; do   # positive whole numbers: 0 or empty would poll Slurm in a busy loop
-    case "$v" in ''|*[!0-9]*) v=0;; esac
-    [ "$((10#$v))" -gt 0 ] || { echo "ae-watch: --interval and --max-hours take positive whole numbers" >&2; exit 2; }
+for v in "$IV" "$MAXH" "${MAXERR:-1}" "${AE_WATCH_FULL_EVERY:-10}" "${AE_WATCH_SSH_TIMEOUT:-120}" "${AE_WATCH_MAX_SECONDS:-1}"; do
+    case "$v" in ''|*[!0-9]*) v=0;; esac   # positive whole numbers: 0 or empty would poll Slurm in a busy loop
+    [ "$((10#$v))" -gt 0 ] || { echo "ae-watch: --interval, --max-hours, --max-errors, AE_WATCH_FULL_EVERY and AE_WATCH_SSH_TIMEOUT take positive whole numbers" >&2; exit 2; }
 done
 IV=$((10#$IV)); MAXH=$((10#$MAXH))     # base 10: a leading 0 (08, 09) is not octal
+FULL_EVERY=$((10#${AE_WATCH_FULL_EVERY:-10})); SSH_TIMEOUT=$((10#${AE_WATCH_SSH_TIMEOUT:-120}))
+if [ -n "$MAXERR" ]; then MAXERR=$((10#$MAXERR)); else MAXERR=$(( 1800 / IV )); [ "$MAXERR" -ge 3 ] || MAXERR=3; fi
 WM="$WATERMARK"; mkdir -p "$LOGS_DIR"; touch "$WM"
-deadline=$(( $(date +%s) + MAXH * 3600 ))
+# AE_WATCH_MAX_SECONDS: the same deadline in seconds (tests; it overrides --max-hours)
+deadline=$(( $(date +%s) + ${AE_WATCH_MAX_SECONDS:+10#}${AE_WATCH_MAX_SECONDS:-$(( MAXH * 3600 ))} ))
+TMPD=$(mktemp -d) || { echo "ae-watch: mktemp failed" >&2; exit 2; }
+trap 'rm -rf "$TMPD"' EXIT
+TAB="$TMPD/table"; : > "$TAB"      # id|name|state of every ledger job, as last read from sacct
+# Slurm states after which a job changes only when someone requeues it.
+FINAL_RE='^(COMPLETED|FAILED|CANCELLED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL|BOOT_FAIL|DEADLINE|REVOKED)'
+LIVE_STATES="PD,R,S,CG,CF,PR,RQ,RH,RF,RD,SE,ST,RS,SI,SO"
 
-check() {   # prints the event string (possibly empty); returns 1 on a transient ssh failure
+# bounded <secs> <command...>: run it, but stop it after <secs> (macOS has no timeout(1)).
+bounded() {
+    local t="$1"; shift
+    "$@" > "$TMPD/out" 2> "$TMPD/err" < /dev/null & local pid=$!
+    # The watchdog holds no pipe of ours (a stray sleep would keep a reader of our output waiting),
+    # and takes its sleep with it when it is stopped.
+    ( sleep "$t" & sp=$!; trap 'kill $sp 2>/dev/null; exit 0' TERM; wait $sp; kill -TERM "$pid" 2>/dev/null ) \
+        > /dev/null 2>&1 < /dev/null & local wd=$!
+    wait "$pid" 2>/dev/null; local rc=$?
+    kill -TERM "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
+    cat "$TMPD/out"; return $rc
+}
+
+# check: one look at Slurm. Writes the event string (possibly empty) to $TMPD/ev; returns 1 on a
+# transient ssh/Slurm failure. Runs in this shell (not in $( )), so the cycle count persists.
+# awk reads two files with FILENAME == ARGV[1] (never NR == FNR: an empty first file breaks it).
+cycle=0
+check() {
+    : > "$TMPD/ev"
     [ -s "$LEDGER" ] || return 0
-    local ids; ids=$(sed 's/.*"jobid":"\([0-9_]*\)".*/\1/' "$LEDGER" | grep -E '^[0-9]+$' | sort -u | paste -sd, -)
-    [ -n "$ids" ] || return 0
-    local out; out=$(ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$AE_HOST" \
-        "sacct -X -n -P -o JobID,JobName,State -j '$ids' 2>/dev/null") || return 1
+    sed 's/.*"jobid":"\([0-9_]*\)".*/\1/' "$LEDGER" | grep -E '^[0-9]+$' | sort -u > "$TMPD/all"
+    [ -s "$TMPD/all" ] || return 0
+    local full=0 q
+    [ $((cycle % FULL_EVERY)) -eq 0 ] && full=1
+    if [ "$full" = 1 ]; then q=$(paste -sd, - < "$TMPD/all")
+    else q=$(awk -F'|' -v re="$FINAL_RE" 'FILENAME == ARGV[1] { s = $3; sub(/ .*/, "", s); if (s ~ re) done[$1] = 1; next }
+                                          !($1 in done)' "$TAB" "$TMPD/all" | paste -sd, -); fi
+    # One ssh call: this user's live jobs (to see a requeued job again) and sacct for the rest.
+    local cmd="I='$q'"
+    # (plain job ids only: a pending array job prints 123_[1-5], which sacct may refuse)
+    [ "$full" = 1 ] || cmd="$cmd; L=\$(squeue -h -u \$USER -t $LIVE_STATES -o %i 2>/dev/null | grep -E '^[0-9]+\$' | paste -sd, -); [ -z \"\$L\" ] || I=\"\${I:+\$I,}\$L\""
+    cmd="$cmd; [ -n \"\$I\" ] || exit 0; sacct -X -n -P -o JobID,JobName,State -j \"\$I\""
+    # a failed check makes the next one a full check (cycle stays at a multiple of FULL_EVERY)
+    bounded "$SSH_TIMEOUT" ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$AE_HOST" "$cmd" > "$TMPD/sacct" \
+        || { cycle=0; return 1; }
+    cycle=$((cycle + 1))
+    # The table: a full check replaces it; an incremental one updates the rows it read. Only this
+    # workspace's jobs (the ledger's ids) enter it.
+    awk -F'|' 'FILENAME == ARGV[1] { own[$0] = 1; next } ($1 in own) && NF >= 3' "$TMPD/all" "$TMPD/sacct" > "$TMPD/new"
+    if [ "$full" = 1 ]; then cp "$TMPD/new" "$TAB"
+    else awk -F'|' 'FILENAME == ARGV[1] { n[$1] = $0; next } !($1 in n) { print } END { for (i in n) print n[i] }' "$TMPD/new" "$TAB" > "$TMPD/merged"
+         mv "$TMPD/merged" "$TAB"; fi
+    sort -t'|' -k1,1n -o "$TAB" "$TAB"
     local ev="" id name st key
-    # failures: every terminal non-COMPLETED attempt, once
+    # failures: every terminal non-COMPLETED attempt, once (one awk pass against the watermark)
+    awk -F'|' 'FILENAME == ARGV[1] { seen[$0] = 1; next }
+        { st = $3; sub(/ .*/, "", st)
+          if (st == "" || st ~ /^(PENDING|RUNNING|REQUEUED|REQUEUE_HOLD|PREEMPTED|COMPLETING|COMPLETED|SUSPENDED|CONFIGURING|RESIZING)$/) next
+          k = "F:" $1 ":" st; if (!(k in seen)) { seen[k] = 1; print $1 "|" $2 "|" st } }' "$WM" "$TAB" > "$TMPD/fails"
     while IFS='|' read -r id name st; do
-        st=${st%% *}
-        case "$st" in ""|PENDING|RUNNING|REQUEUED|REQUEUE_HOLD|PREEMPTED|COMPLETING|COMPLETED|SUSPENDED|CONFIGURING|RESIZING) continue;; esac
-        key="F:$id:$st"; grep -qxF "$key" "$WM" || { echo "$key" >> "$WM"; ev="$ev FAIL $name($id)=$st;"; }
-    done <<< "$out"
+        [ -n "$id" ] || continue
+        echo "F:$id:$st" >> "$WM"; ev="$ev FAIL $name($id)=$st;"
+    done < "$TMPD/fails"
     # completions: the LATEST job of each name is COMPLETED (earlier attempts ignored)
-    local latest; latest=$(echo "$out" | sort -t'|' -k2,2 -k1,1n | awk -F'|' '{last[$2]=$0} END{for(n in last) print last[n]}')
+    sort -t'|' -k2,2 -k1,1n "$TAB" | awk -F'|' '{last[$2]=$0} END{for(n in last) print last[n]}' > "$TMPD/latest"
+    awk -F'|' 'FILENAME == ARGV[1] { seen[$0] = 1; next } $3 ~ /^COMPLETED/ && !(("C:" $2 ":" $1) in seen)' "$WM" "$TMPD/latest" > "$TMPD/done"
+    # Completions: at most 25 on the line (the watermark records them all); failures and group
+    # events are never cut.
+    local ndone=0 more=0
     while IFS='|' read -r id name st; do
-        [ "${st%% *}" = COMPLETED ] || continue
-        key="C:$name:$id"; grep -qxF "$key" "$WM" && continue
-        echo "$key" >> "$WM"
+        [ -n "$id" ] || continue
+        echo "C:$name:$id" >> "$WM"
         if [ -n "$SUPPRESS" ] && echo "${name#ae-}" | grep -qE "$SUPPRESS"; then continue; fi
-        ev="$ev DONE $name($id);"
-    done <<< "$latest"
+        ndone=$((ndone + 1))
+        if [ "$ndone" -le 25 ]; then ev="$ev DONE $name($id);"; else more=$((more + 1)); fi
+    done < "$TMPD/done"
+    [ "$more" = 0 ] || ev="$ev DONE ... and $more more completions (ae status --brief);"
     # group completions
     local w re n label c
     for w in "${WHEN[@]:-}"; do
         [ -n "$w" ] || continue
         re=${w%%:*}; n=${w#*:}; label=${n#*:}; n=${n%%:*}
-        c=$(echo "$latest" | awk -F'|' '$3 ~ /^COMPLETED/ {print $2}' | sed 's/^ae-//' | grep -cE "$re")
+        c=$(awk -F'|' '$3 ~ /^COMPLETED/ {print $2}' "$TMPD/latest" | sed 's/^ae-//' | grep -cE "$re")
         key="G:$label"
         if [ "$c" -ge "$n" ] && ! grep -qxF "$key" "$WM"; then echo "$key" >> "$WM"; ev="$ev ALL-COMPLETE $label ($c/$n);"; fi
     done
-    printf '%s' "$ev"
+    printf '%s' "$ev" > "$TMPD/ev"
 }
 
+errs=0; since=""
 while :; do
-    ev=$(check) || { [ "$ONCE" = 1 ] && exit 3; sleep "$IV"; continue; }
-    if [ -n "$ev" ]; then echo "JOB EVENT:$ev"; exit 0; fi
-    [ "$ONCE" = 1 ] && exit 3
-    [ "$(date +%s)" -ge "$deadline" ] && { echo "ae-watch: expired after ${MAXH}h with no event"; exit 0; }
-    sleep "$IV"
+    if check; then
+        errs=0; since=""; ev=$(cat "$TMPD/ev")
+        if [ -n "$ev" ]; then echo "JOB EVENT:$ev"; exit 0; fi
+        [ "$ONCE" = 1 ] && exit 3
+    else
+        [ "$ONCE" = 1 ] && { echo "ae-watch: could not read Slurm (ssh or sacct failed)" >&2; exit 3; }
+        errs=$((errs + 1)); [ -n "$since" ] || since=$(date -u +%FT%TZ)
+        if [ "$errs" -ge "$MAXERR" ]; then
+            echo "ae-watch: WATCH-ERROR: could not read Slurm in $errs checks in a row (since $since): $(head -1 "$TMPD/err" 2>/dev/null)"
+            exit 4
+        fi
+    fi
+    now=$(date +%s)
+    if [ "$now" -ge "$deadline" ]; then
+        echo "ae-watch: expired after ${AE_WATCH_MAX_SECONDS:+${AE_WATCH_MAX_SECONDS}s}${AE_WATCH_MAX_SECONDS:-${MAXH}h} with no event${since:+ (Slurm unreadable since $since)}"; exit 0
+    fi
+    left=$((deadline - now))
+    if [ "$left" -lt "$IV" ]; then sleep "$left"; else sleep "$IV"; fi
 done
