@@ -1,9 +1,8 @@
-# Agent operating manual
+# Agent operating contract
 
-Read and follow @agent.md — it is the canonical operating manual for this harness.
+Read and follow @agent.md — the operating contract for this harness. It routes you to the
+procedures in `procedures/`; read those only when its section 11 says so.
 
 The owner names the research workspace, for example `research/01-Dec-18-2026/` in the host
-repository. Pass it to every command (`bin/ae -w <workspace> ...`). If the owner has not named
-one, ask; never choose one yourself. The owner also says whether to create (initialise) or
-resume it. Start every session with the "Session bootstrap" in agent.md:
-`bin/ae -w <workspace> paths` shows whether that request fits the directory.
+repository, and says whether to create or resume it. If they have not, ask; never choose one
+yourself. Start every session with `bin/ae -w <workspace> bootstrap` (read-only).

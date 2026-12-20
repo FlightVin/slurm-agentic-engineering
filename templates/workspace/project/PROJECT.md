@@ -1,10 +1,14 @@
 # PROJECT — <project name>
 
-<!-- The plug-in point for the science. The orchestrator reads this at every session start.
-     Keep the top section short (~30–60 lines); append owner amendments at the end, in order,
-     each with a date and a one-line summary. Never rewrite an amendment after the fact.
-     Longer research specifications go in project/ (for example project/specs/<topic>.md);
-     link them here. -->
+<!-- The research contract. Each session reads it from the top down to "## Amendments"
+     (ae bootstrap gives the line range). Keep that part short (aim for 30–80 lines; bootstrap
+     warns above 150).
+     The owner's original specifications stay verbatim in project/owner/ (ae init --spec); link
+     them here. Longer specifications you write go in project/<topic>.md; link them here.
+     Owner amendments go at the end, in order: verbatim, dated, never rewritten
+     (procedures/memory.md, "Owner amendments"). -->
+
+Original specification: <project/owner/<file>, or "none">
 
 ## Objective
 <!-- The question this project answers, in two or three sentences. -->
@@ -43,9 +47,20 @@
 - <file>: <contents>
 
 ## Writing standard
-All prose follows agent.md "Writing standard" and reports follow agent.md "Research reports".
+All prose follows agent.md section 10 (full text: procedures/writing.md); reports follow
+procedures/reporting.md.
 Owner additions for this project: <none>
 
+## Active owner requirements
+<!-- Every owner requirement in force, one line each, with the amendment it comes from. It is a
+     derived pointer: the amendments below are the source. After each new amendment, update it
+     and replace the line below with the one `ae bootstrap --index-stamp` prints
+     (procedures/memory.md). Delete the line of a superseded requirement.
+     - R1 [A1, NON-NEGOTIABLE]: <requirement, with its numbers and exceptions> -->
+Indexed through amendment: none
+
 ## Amendments
-<!-- ## Amendment A1 (owner, <YYYY-MM-DD>) — <title>
-     <text, verbatim or faithfully summarised> -->
+<!-- One per owner instruction, appended in order. Never edit, reorder or delete one.
+     ## Amendment A1 (owner, <YYYY-MM-DD HH:MM> <timezone>) — <title>
+     <text, verbatim; or "Summary:" and every requirement, number and condition>
+     Supersedes: <amendment and item, if any> -->

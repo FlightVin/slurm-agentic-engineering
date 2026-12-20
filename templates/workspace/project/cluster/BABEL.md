@@ -8,7 +8,7 @@
 > project, so script and job names below (`naivepoker_*`, `~/scripts/...`) are that project's; the
 > cluster facts are general. Addenda A/B and `project/cluster/CARD.md` supersede §3 on the `general` pool.
 > Queue wait times, start latencies and pool recommendations in this reference are historical
-> observations (2026-09), not guidance. Measure current conditions (agent.md "First run", step 9)
+> observations (2026-09), not guidance. Measure current conditions (procedures/first-run.md, step 9)
 > and choose pools per `project/cluster/CARD.md` "Choosing a pool".
 
 **Scope note.** This document covers only the two submission paths that actually work:

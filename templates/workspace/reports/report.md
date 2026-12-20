@@ -1,7 +1,7 @@
 # <Title: the research question, in plain words>
 
-<!-- The primary research report of this workspace. Rules: agent.md "Research reports" and
-     "Writing standard".
+<!-- The primary research report of this workspace. Rules: procedures/reporting.md and
+     procedures/writing.md.
      Reader: an ML researcher who wants to understand, evaluate and build on the work.
      Length: a 5–10 minute read (about 1,500–2,500 words, plus figures).
      - Put the main point first. Make each section build on the previous one.

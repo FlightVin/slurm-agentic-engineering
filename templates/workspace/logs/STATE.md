@@ -1,9 +1,7 @@
 # STATE — keep under ~60 lines; rewrite in place
 
-<!-- The compact current scientific state, written so a fresh orchestrator session can continue.
-     Verified facts only. Do NOT store derivable operational facts here (job states, node names,
-     queue positions, anything `ae status` / sacct can answer). Anything evicted from here must
-     already be in logs/FINDINGS.md, logs/DECISIONS.md, logs/YYYY-MM.md, or logs/IMPLEMENTATION-LOG.md. -->
+<!-- The compact current scientific state; verified facts only. Rules: procedures/memory.md
+     (no job states; evict only what already has its home; point by ids: F<n>, expid, job, A<n>, S<n>). -->
 
 ## Objective
 <!-- One or two lines; the current research objective or hypothesis under test. -->
@@ -21,6 +19,7 @@
 <!-- Current decisions that constrain the next steps. -->
 
 ## Blockers
+<!-- The CHECKLIST ids of blocked items ([!]) and why each matters; the detail is in CHECKLIST. -->
 
 ## Next actions
-<!-- Concrete enough to act on immediately. -->
+<!-- The CHECKLIST ids to do next, in order. -->

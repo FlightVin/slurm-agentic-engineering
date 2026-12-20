@@ -3,7 +3,7 @@ Everything you need in normal operation. Full reference: `project/cluster/BABEL.
 grep it, never load it). The limits below are the values configured in `project/config.sh` (recorded
 2026-09/10). **They are claims until verified:** the first run verifies them and records the
 result in "Verified on this account" below. This card makes no statement about queue wait
-times; measure them (agent.md "First run").
+times; measure them (procedures/first-run.md).
 
 ## Two pools — choose per experiment with `#EXP part=preempt|general|auto`
 | | `preempt` (`AE_PARTITION`) | `general` (`AE_PARTITION_GEN`) |
@@ -29,7 +29,8 @@ The harness does not prescribe a pool. For each experiment, choose by one of the
 
 State the choice and its reason in `logs/DECISIONS.md`.
 
-Suggestions (current owner preferences — not rules; the owner or the measurements override them):
+Suggestions (starting defaults, not owner instructions and not rules; an owner preference is an
+amendment in PROJECT.md, and it or the measurements override these):
 - Prototype and smoke-test on `general` (not preemptible); run jobs longer than 2 days on `preempt`.
 - Keep CPU standby (`ae pool cpu`) for tinkers; hold GPU standby only when GPU work is expected.
 
@@ -45,7 +46,7 @@ Mechanics (facts, not advice):
   applies on both pools. On `general` it covers node failure and walltime chaining.
 
 ## Verified on this account
-<!-- Filled by the first run (agent.md "First run", step 9); re-measure when conditions change.
+<!-- Filled by the first run (procedures/first-run.md, step 9); re-measure when conditions change.
      Record the date and the command for each value. -->
 | item | `preempt` | `general` | `preempt_cpu_qos` | how / date |
 |---|---|---|---|---|

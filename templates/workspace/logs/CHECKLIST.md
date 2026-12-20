@@ -1,24 +1,20 @@
 # CHECKLIST — the live execution plan
 
-<!-- The best current plan to the project's success criteria; not a history dump.
-     - Cover the full currently-understood path to the success criteria.
-     - Decompose active stages into concrete, testable subtasks; later stages may stay abstract
-       until they are reached, then expand them before starting.
-     - Mark state: [x] done  [~] active  [!] blocked  [ ] pending.
-     - Include validation, controls, ablations, failure analysis and reporting steps.
-     - Update whenever a task completes, evidence changes the plan, or a blocker appears.
-     - Owner instructions marked NON-NEGOTIABLE go first. -->
+<!-- The live execution plan to the success criteria, not a history dump: cover the full path,
+     with validation, controls, ablations, sanity checks, failure analysis and reporting. Rules: procedures/memory.md
+     ("Keep CHECKLIST active"). States: [x] done  [~] active  [!] blocked  [ ] pending  [-] dropped.
+     Stable ids (S1, S1.2), never reused. Section 0 tracks the owner requirements by id. -->
 
-## 0. Non-negotiable owner instructions
-- [ ] <instruction> (source: PROJECT.md amendment <id>)
+## 0. Owner requirements
+- [ ] R1 (A1, NON-NEGOTIABLE if so): <status, or the check that proves it>
 
-## 1. <stage>
-- [ ] <task>
-  - [ ] <concrete subtask with the command or check that proves it>
+## S1. <stage>
+- [ ] S1.1 <task>
+  - [ ] S1.1a <concrete subtask with the command or check that proves it>
 
-## 2. <stage>
-- [ ] <task>
+## S2. <stage>
+- [ ] S2.1 <task>
 
 ## Reporting
-- [ ] `reports/report.md` current with every durable finding (agent.md "Research reports")
-- [ ] Final report audited (agent.md "Auditing claims") and committed
+- [ ] `reports/report.md` current with every durable finding (procedures/reporting.md)
+- [ ] Final report audited (procedures/auditing.md) and committed

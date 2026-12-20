@@ -1,26 +1,24 @@
 # Handover — <YYYY-MM-DD HH:MM> UTC — <topic in a few words>
 
-<!-- Copy to handover/<YYYY-MM-DD>T<HHMM>Z-<topic>.md in the workspace. Rules: agent.md "Handovers";
-     write it to agent.md "Writing standard".
-     Purpose: the next session continues without rebuilding context from logs.
-     Keep it under ~60 lines. Point to STATE, CHECKLIST, FINDINGS and the report; do not copy them.
+<!-- Copy to handover/<YYYY-MM-DD>T<HHMM>Z-<topic>.md (UTC) in the workspace. Rules:
+     procedures/memory.md, "Handovers"; write it to agent.md section 10.
+     Purpose: bridge two sessions. Only what the next session cannot get from STATE, CHECKLIST,
+     FINDINGS, the report, the ledger, Slurm or git. Point to them; never copy them.
+     Update STATE and CHECKLIST first. Keep it under ~60 lines; most sections are a few lines.
      Delete these comments when you fill in the file. -->
 
-## Where the work stands
-<!-- Two or three sentences: the objective, and how far the work has come. -->
-
-## What this session did
-<!-- Results and changes, each with its evidence: expid, Slurm job ID, commit, artifact path. -->
-
 ## In flight
-<!-- Submitted jobs (expid and job ID), running tinkers, watchers to re-arm.
-     Slurm is the source of truth: the next session checks them with `ae status`. -->
+<!-- Identifiers only: expid and job ID of submitted work, tinker ids, watcher labels to re-arm.
+     Slurm is the source of truth: the next session checks them with `ae status --brief`. -->
 
-## Decisions and open questions
-<!-- Decisions made, with the reason. Questions that need the owner. -->
+## In the middle of
+<!-- What this session was doing when it stopped, and how far it got (file, step, commit). -->
 
-## Next steps
-<!-- In order. Each step names the command or file to start from. -->
+## Open questions
+<!-- Specific questions: for the owner, or judgement calls still open. Point to DECISIONS.md. -->
+
+## Next action
+<!-- The one immediate next step, with the command or file to start from. -->
 
 ## Traps
-<!-- What cost time in this session and can cost time again. -->
+<!-- What cost time in this session and can cost time again (omit if none). -->
