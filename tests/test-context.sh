@@ -788,4 +788,64 @@ o=$(MOCK_SSH_LOG="$log" AE_WATCH_FULL_EVERY=100 AE_WATCH_MAX_SECONDS=4 "$WT" -w 
 expect "another project's pending array job never reaches sacct" '! grep -q "WATCH-ERROR" <<<"$o" && [ "$(grep -c sacct "$log")" -ge 2 ]'
 : > "$MOCK_SLURM/live"
 
+# ---------------------------------------------------------------------------------------------
+echo "== stabilisation: watcher latest submission, read-only config checks, unknown queue state"
+"$AE" -w research/fx init --no-claude-md >/dev/null 2>&1; FX="$P/research/fx"; set_config "$FX"; fill_docs "$FX"
+led() { printf '{"expid":"%s","jobid":"%s","sha":"s","expsha":"s","code":"s","submitted":"2026-12-20T00:00:00Z","deps":""}\n' "$1" "$2" >> "$FX/logs/LEDGER.jsonl"; }
+led fx1 880001; echo "880001|ae-fx1|COMPLETED|0:0" >> "$MOCK_SLURM/jobs"
+led fx2 880003; echo "880003|ae-fx2|FAILED|1:0" >> "$MOCK_SLURM/jobs"
+led fx1 880002; led fx2 880004      # resubmitted; accounting does not list the new jobs yet
+o=$("$WT" -w research/fx --once --when-complete 'fx1:1:fxg' 2>&1); rc=$?
+expect "watch: an older COMPLETED never stands in for a resubmission missing from accounting (no DONE, no ALL-COMPLETE)" '! grep -q "DONE" <<<"$o" && ! grep -q "ALL-COMPLETE" <<<"$o"'
+expect "... while the older submission's failure is still reported" '[ $rc -eq 0 ] && grep -q "FAIL ae-fx2(880003)=FAILED" <<<"$o"'
+echo "880002|ae-fx1|RUNNING|0:0" >> "$MOCK_SLURM/jobs"
+o=$("$WT" -w research/fx --once --when-complete 'fx1:1:fxg' 2>&1); rc=$?
+expect "watch: the resubmission running: still no DONE" '[ $rc -eq 3 ] && [ -z "$o" ]'
+sed -i.x 's/^880002|ae-fx1|RUNNING|0:0$/880002|ae-fx1|COMPLETED|0:0/' "$MOCK_SLURM/jobs"
+o=$("$WT" -w research/fx --once --when-complete 'fx1:1:fxg' 2>&1)
+expect "watch: the resubmission COMPLETED: DONE and ALL-COMPLETE name it, never the older job" 'grep -q "DONE ae-fx1(880002);" <<<"$o" && grep -q "ALL-COMPLETE fxg (1/1)" <<<"$o" && ! grep -q "880001" <<<"$o"'
+printf '{"expid":"fx3","jobid":"880005","sha":"s","expsha":"s","code":"s","submitted":"x","deps":""}\n' >> "$FX/logs/LEDGER.jsonl"; echo "880005|ae-fx3|COMPLETED|0:0" >> "$MOCK_SLURM/jobs"
+printf '{"expid":"fx9","jo{"expid":"fx3","jobid":"880006","sha":"s","expsha":"s","code":"s","submitted":"x","deps":""}\n' >> "$FX/logs/LEDGER.jsonl"
+o=$("$WT" -w research/fx --once 2>&1)
+expect "watch: a torn ledger line credits the newer submission, as ae status does (no DONE for the older job)" '! grep -q "DONE ae-fx3(880005)" <<<"$o"'
+log="$T/ssh-fx.log"; : > "$log"; echo "880004|ae-fx2|RUNNING|0:0" >> "$MOCK_SLURM/jobs"
+MOCK_SQUEUE_ERROR=down MOCK_SSH_LOG="$log" AE_WATCH_FULL_EVERY=100 AE_WATCH_MAX_SECONDS=5 "$WT" -w research/fx --interval 1 >/dev/null 2>&1
+expect "watch: a failed squeue fails the incremental check, so the next one is full (never two incremental in a row)" '[ "$(grep -c squeue "$log")" -ge 1 ] && awk "/squeue/ { if (p) bad = 1; p = 1; next } { p = 0 } END { exit bad }" "$log"'
+# configuration: read-only and never "complete" when malformed or unreadable
+cp "$FX/project/config.sh" "$T/fx-config"
+printf 'AE_DEFAULT_TIME="08:00:00\n' >> "$FX/project/config.sh"
+expect "config: a truncated value is INVALID, never complete (ae paths, bootstrap)" 'grep -q "config:.*(INVALID: not valid bash" <<<"$("$AE" -w research/fx paths)" && grep -q "condition:  CONFIG-INVALID" <<<"$(boot research/fx)"'
+expect "... and commands that read it refuse it (ae status, ae-watch)" 'grep -q "is not valid bash" <<<"$("$AE" -w research/fx status 2>&1)" && "$WT" -w research/fx --once >/dev/null 2>&1; [ $? -eq 2 ]'
+cp "$T/fx-config" "$FX/project/config.sh"; echo "touch $T/fx-own-ran" >> "$FX/project/config.sh"
+"$AE" -w research/fo init --no-claude-md >/dev/null 2>&1; set_config "$P/research/fo"; cp "$P/research/fo/project/config.sh" "$T/fo-config"; echo "touch $T/fx-other-ran" >> "$P/research/fo/project/config.sh"
+o=$(boot research/fx); p=$("$AE" -w research/fx paths 2>&1)
+expect "config: bootstrap and paths never run a config, this one or another workspace's" '[ ! -e "$T/fx-own-ran" ] && [ ! -e "$T/fx-other-ran" ]'
+expect "... a config line that only the shell could evaluate is UNVERIFIED (reported, not complete)" 'grep -q "WARN  config: UNVERIFIED: line [0-9]*: not a plain KEY=value assignment" <<<"$o" && ! grep -q "(complete)" <<<"$p"'
+cp "$T/fx-config" "$FX/project/config.sh"
+expect "... another workspace's unreadable config: the conflict check says what it could not compare" 'grep -q "WARN  conflict check incomplete: research/fo has a config that cannot be read without running it" <<<"$(boot research/fx)" && [ ! -e "$T/fx-other-ran" ]'
+cp "$T/fo-config" "$P/research/fo/project/config.sh"
+echo 'AE_REMOTE_REPO="$HOME/elsewhere"' >> "$FX/project/config.sh"
+expect "config: \$ inside double quotes is UNVERIFIED" 'grep -q "UNVERIFIED: line [0-9]*: \$, \` or" <<<"$("$AE" -w research/fx paths)"'
+cp "$T/fx-config" "$FX/project/config.sh"
+printf "export AE_DBG_EXCLUDE=\"badnode1,badnode2\"   # flaky nodes\nAE_DEFAULT_CPUS=8; AE_SIGNAL='B:USR1@120'\nAE_X=a'b'\"c\"\n" >> "$FX/project/config.sh"
+expect "config: the supported syntax (export, ;, comments, mixed quotes) stays complete" 'grep -q "config:.*(complete)" <<<"$("$AE" -w research/fx paths)" && grep -q "ok    config: complete" <<<"$(boot research/fx)"'
+cp "$T/fx-config" "$FX/project/config.sh"
+sed 's/$/\r/' "$T/fx-config" > "$FX/project/config.sh"
+expect "config: Windows (CRLF) line endings are never complete" '! grep -q "(complete)" <<<"$("$AE" -w research/fx paths)" && grep -q "carriage return" <<<"$("$AE" -w research/fx paths)"'
+cp "$T/fx-config" "$FX/project/config.sh"
+# cluster queries: a failed squeue is UNKNOWN, never "no standby"
+o=$(MOCK_SSH_FAIL_MATCH="ae-dbg" "$AE" -w research/fx status --brief 2>&1)
+expect "status --brief: an unreadable standby query is UNKNOWN, never 'standby: none'" 'grep -q "^standby: UNKNOWN: standbys cannot be listed" <<<"$o" && ! grep -q "standby: none" <<<"$o"'
+o=$(MOCK_SSH_FAIL_MATCH="ae-dbg" "$AE" -w research/fx status 2>&1)
+expect "status: the same UNKNOWN line under == standby ==" 'grep -A1 "== standby ==" <<<"$o" | grep -q "UNKNOWN: standbys cannot be listed"'
+expect "status --brief: a readable empty queue still says 'standby: none'" 'grep -q "^standby: none" <<<"$("$AE" -w research/fx status --brief 2>&1)"'
+: > "$log"; MOCK_SSH_LOG="$log" "$AE" -w research/fx status --brief >/dev/null 2>&1
+sbn=$(grep -o -- '-n [^ ,]*,[^ ,]*,[^ ]*' "$log" | head -1 | cut -d, -f2)   # the cpu standby name, as ae asks squeue for it
+echo "880099|$sbn|RUNNING" > "$MOCK_SLURM/live"
+expect "status --brief: a live standby is listed" 'grep -q "^standby (1):" <<<"$("$AE" -w research/fx status --brief 2>&1)"'
+: > "$MOCK_SLURM/live"
+o=$(MOCK_SQUEUE_ERROR=down "$AE" -w research/fx doctor 2>&1)
+expect "doctor: GPUs in flight are unknown when squeue fails (never 0)" 'grep -q "gpus in flight: ? (squeue failed)" <<<"$o"'
+rm -rf "$FX" "$P/research/fo"
+
 finish
