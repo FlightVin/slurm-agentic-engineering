@@ -8,7 +8,11 @@ You name the research workspace (for example `research/01-Dec-18-2026/`), and yo
 whether to create it or resume it. Paths below are inside that workspace. You own two kinds of
 document, which the agent drafts with you, and two config values:
 - **`project/PROJECT.md`** — the science: question, hypothesis, how a run executes, where data lives, and
-  what a finished experiment must emit. This is where your project plugs in.
+  what a finished experiment must emit. This is where your project plugs in. You can write it
+  yourself (in `research/<name>/project/PROJECT.md` before the first run), or give the agent a
+  specification file: it keeps your original verbatim in `project/owner/` and builds PROJECT.md
+  from it without changing its meaning. Every later instruction you give is appended to
+  PROJECT.md as a dated amendment, verbatim; the agent keeps an index of the requirements in force.
 - **`artifacts/exp/<expid>.sh`** — one per experiment, about 15 lines, from `templates/exp.sh`.
 
 The two config values are `AE_REMOTE_REPO` and `AE_BRANCH` in `project/config.sh`. `ae init` writes
@@ -18,7 +22,7 @@ live values) or you port the harness to another cluster. Nothing else needs edit
 
 ## 2. One-time setup
 Do these steps once per project and laptop. On a new project the agent's first run does steps 2, 3, 4 and 6
-for you (agent.md, "First run").
+for you (`procedures/first-run.md`).
 1. **`~/.ssh/config`** (once per laptop). Set `ControlMaster auto`, `ControlPath ~/.ssh/cm-%r@%h:%p`,
    `ControlPersist 10m`, `ServerAliveInterval 15`, and add a `Host babel-*` wildcard for compute
    nodes. This is **mandatory**: without multiplexing, authentication took 5–31 s per command.
@@ -43,13 +47,15 @@ for you (agent.md, "First run").
 ```
 cd <repo>/slurm-agentic-engineering && claude
 ```
-Then say *"Resume the research workspace `research/<name>/`."* (or *"Initialise ..."* for a new
-one). There is no server. The harness's `CLAUDE.md` loads `agent.md`. (If you start Claude in the
+Then say *"Resume the research workspace `research/<name>/`."* (or *"Create the research workspace
+`research/<name>/` from my specification `<file>`."* for a new one). There is no server. The
+harness's `CLAUDE.md` loads `agent.md`, the short operating contract; the agent reads the
+procedures in `procedures/` only when an action needs them. (If you start Claude in the
 project root instead, either say "Read and follow `slurm-agentic-engineering/agent.md`" first, or
 give the project a `CLAUDE.md` that imports `agent.md`: `ae init` without `--no-claude-md` writes one. Commit it in the host repository: an untracked `CLAUDE.md` makes
-the tree dirty, and `ae submit` refuses a dirty tree.) The session runs `ae -w <workspace> paths`, reads `logs/STATE.md`,
-`logs/CHECKLIST.md`, the newest handover, `project/cluster/CARD.md` and `project/PROJECT.md`, runs
-`ae status`, and is ready to work. Add `slurm-agentic-engineering/bin` to `PATH`, or call
+the tree dirty, and `ae submit` refuses a dirty tree.) The session runs `ae -w <workspace> bootstrap` (read-only),
+reads what it lists (`logs/STATE.md`, `logs/CHECKLIST.md`, the newest handover, and the contract
+part of `project/PROJECT.md`), runs `ae status --brief`, and is ready to work. Add `slurm-agentic-engineering/bin` to `PATH`, or call
 `./slurm-agentic-engineering/bin/ae`.
 
 ## 4. How do I specify a hypothesis/experiment?
@@ -150,8 +156,13 @@ You and Claude read `artifacts/results/` and `logs/FINDINGS.md`, update `logs/ST
 with `--after`, so they need no supervision. Record judgement calls in `logs/DECISIONS.md`.
 
 **Automatic harvest:** run `bin/ae-watch -w <workspace>` as a background task. It wakes the agent only when a job
-ends, and the agent then runs `ae harvest`. Do not build an agent polling loop (`agent.md`). A
+ends, and the agent then runs `ae harvest`. Do not build an agent polling loop (`procedures/monitoring.md`). A
 scheduled check-in (for example Claude Code's `/loop`) is fine when the owner asks for one.
+
+**Failures stay visible.** A harvested failure stays under "failures needing attention" in
+`ae status --brief` until the agent resubmits it or records its review with
+`ae ack <expid> -m "<reason>"` (a FINDINGS line). Successes appear as counts, so the routine view
+stays short however long the study runs; `ae status` lists every experiment.
 
 ## 10. How does standby work?
 Babel has three standby tiers:
@@ -185,11 +196,13 @@ as follows:
   for the exact sha. The harness never retries it automatically; this is by design.
 
 ## 12. What does a fresh session read first?
-`CLAUDE.md` → `agent.md` (auto-loaded) → `bin/ae -w <workspace> paths` (agent.md "Session
-bootstrap" decides from its `workspace` and `first run` lines, and from whether you asked to
-create or to resume) → `logs/STATE.md` → `logs/CHECKLIST.md` → newest
-`handover/*.md` → `project/cluster/CARD.md` → `project/PROJECT.md` → `ae status`. This is about
-300 lines. Read everything else with grep, on demand.
+`CLAUDE.md` → `agent.md` (auto-loaded) → `bin/ae -w <workspace> bootstrap`. Bootstrap is
+read-only and offline. It names the workspace's condition (for example RESUME, MISSING,
+FIRST-RUN-INTERRUPTED, LEGACY, RESET, CONFLICT), the procedure to follow, and the exact files and
+line ranges to read: on a resume, `logs/STATE.md`, `logs/CHECKLIST.md`, the newest handover(s)
+and the contract part of `project/PROJECT.md` (plus the amendments when the requirements index is
+not proven current). Then `ae status --brief`. The cluster card, FINDINGS, the report and the
+procedures are read on demand (agent.md section 11).
 
 ## 13. Can several studies share one project?
 Yes. Create one workspace per study (`ae -w research/<name> init --no-claude-md`). Each has its own config,

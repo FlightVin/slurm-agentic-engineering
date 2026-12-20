@@ -1,0 +1,263 @@
+# Reference
+
+Facts about the harness that a reader looks up: terms, the workspace rules, manual setup, how a
+run works, where things live, the configuration, the commands, the tests and the known limits.
+The agent's rules are in `agent.md` and `procedures/`; the design is in `ARCHITECTURE.md`.
+
+## Terms
+
+- **authoritative branch** (`AE_BRANCH`): the branch whose commits runs are pinned to.
+- **pinned**: a job runs an exact commit that cannot change while it is queued.
+- **tinker**: a compute-side Claude agent that changes code on its own branch (`inv-<name>/<id>` by default).
+- **standby**: a long-running placeholder job that holds a node, so a tinker or check can start at
+  once (`AE_DBG_*` settings).
+- **pool**: a partition + QOS pair: `preempt`/`preempt_qos`, `general`/`normal`, and CPU-only
+  `preempt`/`preempt_cpu_qos`.
+- **tier**: the pool a standby uses: `cpu`, `gpu` (preempt GPU) or `gen` (general GPU).
+- **distillate**: the small result files a job writes to `$AE_RESULTS` for harvest.
+- **host repository**: the project repository that contains the harness.
+- **research workspace**: one directory in the host repository, for example
+  `research/01-Dec-18-2026/`, that holds all research state of one study. The harness holds none.
+
+## Research workspaces
+
+```
+<host repository>/
+├── research/
+│   └── 01-Dec-18-2026/          any name; one directory per study
+│       ├── artifacts/   exp/ (recipes), inv/ (tinker briefs), results/ (harvested), figures, audits
+│       ├── handover/    session handovers
+│       ├── logs/        STATE, CHECKLIST, FINDINGS, DECISIONS, IMPLEMENTATION-LOG, LEDGER.jsonl, YYYY-MM.md
+│       ├── project/     PROJECT.md, config.sh, cluster/ (CARD.md, BABEL.md), owner/ (the owner's original specifications)
+│       └── reports/     report.md, the primary research report
+└── slurm-agentic-engineering/   this harness
+```
+
+- You name the workspace; the agent never chooses one. Every command takes it, before the
+  command: `ae -w research/01-Dec-18-2026 <command>` (or `AE_HOME`). A relative path is relative
+  to the host repository root, from any working directory. `-w` and `AE_HOME` select a workspace
+  for one command; nothing remembers the choice between commands.
+- Without a workspace, `ae` refuses to run (except `help`, `paths` and `bootstrap`). It never
+  falls back to the harness directory, and it refuses a workspace inside the harness.
+- A host repository can hold several workspaces. `ae init` gives each one its own cluster
+  directory (`AE_REMOTE_ROOT`), tinker branch prefix and standby names. `ae submit --replace`,
+  `ae cancel` and `ae-topup` find live jobs by the workspace's ledger job ids, never by job name;
+  standbys are found by their workspace-specific names.
+- `ae submit` leaves every workspace out of its clean-tree check and its `--allow-dirty`
+  autocommit, so research state never blocks a submission or enters a code commit. The agent
+  commits workspace changes in their own commits.
+- Runs are keyed by a **code id**: a hash of the commit's tree without the workspaces. A
+  research-only commit therefore reuses the pinned worktree and the finished phases. Pinned
+  worktrees on Babel are sparse checkouts without the workspaces, so research state does not
+  fill `/home`. `ae accept` refuses a tinker branch that changes a workspace.
+- A file in `research/` outside every workspace still counts as dirty code. On macOS, Finder
+  can create `research/.DS_Store`; add `.DS_Store` to the host's `.git/info/exclude` (the
+  agent's first run does this), or to your global git ignore file.
+- A workspace path may not contain `"`, `\`, `*`, `?`, `[`, `]` or control characters, and
+  git must not ignore it or any file in it (the host repository tracks it; `ae init` refuses
+  and `ae doctor` warns when a rule such as `logs/`, `*.log` or `*.pt` would hide workspace
+  files). The fix that keeps such project rules: add `!/research/<name>/**` (the workspace) as
+  the last line of the host `.gitignore`; `ae init` prints the exact line. Expids
+  and tinker ids are plain names (letters, digits, `.`, `_`, `-`).
+- `ae init` adopts a directory without the `.ae-workspace` marker only while it holds nothing
+  but folders, `.gitkeep` and `.DS_Store`, or, with `--spec <workspace>/project/PROJECT.md`, also
+  the owner's own `project/PROJECT.md`. `ae init --spec <file>` keeps a verbatim copy of the
+  owner's specification in `project/owner/`.
+- `lib/workspace.sh` is the single definition of the layout and of these rules.
+
+## Add the harness to a project manually (what the first run does)
+
+The project must be a git repo with a GitHub remote, checked out on the authoritative branch.
+
+**1. Clone the harness into the project and create the workspace**
+```bash
+cd ~/path/to/myproject
+git clone git@github.com:FlightVin/slurm-agentic-engineering.git
+echo "/slurm-agentic-engineering" >> .git/info/exclude   # keep it out of the project's history (also as a symlink)
+echo ".DS_Store" >> .git/info/exclude                    # macOS Finder files would block ae submit
+export PATH="$PWD/slurm-agentic-engineering/bin:$PATH"     # optional; else use ./slurm-agentic-engineering/bin/ae
+ae -w research/01-Dec-18-2026 init --no-claude-md        # add --spec <file> to keep the owner's specification
+```
+`ae init` creates the workspace from `templates/workspace/`: `project/config.sh` (Babel values,
+plus this workspace's `AE_REMOTE_ROOT`, `AE_INV_PREFIX` and standby names), `project/PROJECT.md`,
+`project/cluster/{CARD,BABEL}.md`, `logs/*.md`, `reports/report.md`, a `.gitignore` for the
+watcher's bookkeeping, the `.ae-workspace` marker, and the empty directories
+`artifacts/{exp,inv,results}/` and `handover/` (each with a `.gitkeep`). It never overwrites an
+existing file, so it also completes an initialised workspace that lacks documents. Without
+`--no-claude-md`, it also writes a short `CLAUDE.md` in the project root that imports
+`agent.md`. Commit the workspace. Every later command takes the same `-w research/01-Dec-18-2026`;
+the examples below omit it.
+
+**2. Set the two per-project values in `research/<name>/project/config.sh`**
+```bash
+AE_REMOTE_REPO='$HOME/projects/myproject'   # single quotes: $HOME expands on Babel
+AE_BRANCH="main"                            # authoritative branch; runs are pinned to its commits
+```
+Leave everything else as it is. `ae paths` prints where each location resolves and whether the
+config is complete (it works offline).
+
+**3. Clone the project on Babel** at the path in `AE_REMOTE_REPO`
+```bash
+ssh babel 'mkdir -p ~/projects && git clone git@github.com:<you>/myproject.git ~/projects/myproject'
+```
+
+**4. Check the setup and run the self-tests.** Commit first and stay on `AE_BRANCH`: `ae submit`
+refuses uncommitted changes and untracked files.
+```bash
+ae setup                                    # creates ~/ae on Babel, then runs ae doctor
+ae submit ae-smoke && ae submit ae-smoke-dep --after ae-smoke    # CPU pool: pinning + chaining
+ae submit ae-smoke-gen                      # general pool: GPU visible + /data/user_data mounted
+ae wait ae-smoke-dep 3600 && ae wait ae-smoke-gen 3600 && ae harvest
+```
+(The agent waits with `bin/ae-watch` instead of `ae wait`; both work.) Pass criteria:
+- `ae doctor` shows `held:` for all three QOSes, and shows the free space on `/home`.
+- After the harvest, `artifacts/results/ae-smoke-dep/chain.json` contains `"ran_after_parent": true`.
+- `artifacts/results/ae-smoke/pin.json` shows `"pinned": true` and `qos` `preempt_cpu_qos`.
+- `artifacts/results/ae-smoke-gen/pool.json` shows `"partition": "general"` and `"user_data_mounted": "yes"`.
+
+**4b. Verify limits and measure the queues** (the first run does this). Check the GPU, CPU,
+running/submitted and wall-time limits of both pools with `sacctmgr show qos` and
+`scontrol show partition`. Measure the queue state and start times. Record all of it in
+`project/cluster/CARD.md` ("Verified on this account"). The docs make no claim about wait times.
+
+**5. Describe the project** in `project/PROJECT.md`: objective, success criteria, constraints,
+how a run executes (environment, entry point), and `PROJ_DATA` (for example
+`/data/user_data/$USER/myproject`). The agent can write this with you.
+
+**Update the harness later** with `git -C slurm-agentic-engineering pull`. The workspace is not in
+the harness, so a pull never touches research state.
+
+## How a run works
+
+1. **Define.** Write `artifacts/exp/<id>.sh` from `templates/exp.sh`. It has a header such as
+   `#EXP gpus=1 time=04:00:00 part=preempt` and a few `phase` steps, each with a "done" check.
+2. **Submit.** `ae submit <id>` refuses a dirty tree and pushes `AE_BRANCH`. It then generates the
+   Slurm script (requeue, 2-minute preemption signal), creates a detached worktree at that commit
+   on Babel, submits the job, and writes the ledger line. Routing: `gpus=0` → `preempt_cpu_qos`;
+   `part=general` → `normal`; `part=auto` → the pool that estimates the earlier start.
+3. **Preemption.** Slurm requeues the job under the same job ID, and the job skips finished phases.
+   A USR1 signal is a warning: 2 minutes before a preemption, or near the time limit. On every USR1,
+   the preamble writes `$AE_PREEMPT_FLAG`. The program can then save a checkpoint. If the program
+   exits, its phase must call `scontrol requeue`. `templates/exp.sh` shows how.
+4. **Monitor.** `ae status` asks Slurm. `ae-watch` (a plain script) wakes the agent only when a job
+   fails or completes.
+5. **Harvest.** `ae harvest` copies `$AE_RESULTS` home to `artifacts/results/<expid>/`
+   (≤ 20 MB per experiment) and appends to `logs/FINDINGS.md`. It records the job ID, so a rerun
+   with the same code and recipe is harvested again.
+
+**Code changes on compute go through tinkers.** `ae tinker <id> < brief.md` starts a tinker on a
+standby node, on branch `<AE_INV_PREFIX>/<id>`. The tinker cannot run `sbatch`, push to
+`AE_BRANCH`, force-push, run `rm -rf`, or use ssh. Read its result with `ae report <id>`; merge it
+with `ae accept <id>`. A tinker needs a RUNNING standby: start one with `ae pool <tier>`, pass
+`--jobid <J>` to reuse an allocation you hold, or pass `--topup` (it fills the requested tier
+only, up to `AE_DBG_*_POOL`; if the new standby has not started yet, run the command again).
+
+## Where things live
+
+Everything below is inside the research workspace, and the host repository tracks it, reset
+backups in `.reset-backups/` included. The workspace `.gitignore` leaves out only the watcher's
+bookkeeping (`logs/.ae-watch-wm`), `.DS_Store` files and harvest staging folders (`.incoming-*`).
+
+| path | contents | written by |
+|---|---|---|
+| `project/PROJECT.md` | the contract: objective, criteria, protocol, active owner requirements, amendments | owner + agent |
+| `project/owner/` | the owner's original specifications, verbatim (`ae init --spec`) | `ae init`, never edited |
+| `project/config.sh` | site config (Babel values, your two lines, this workspace's remote names) | owner + `ae init` |
+| `project/cluster/CARD.md`, `BABEL.md` | Babel facts (card: read; reference: grep) | agent adds dated facts to the card |
+| `logs/STATE.md`, `logs/CHECKLIST.md` | current scientific state; live plan | agent |
+| `logs/FINDINGS.md`, `logs/DECISIONS.md` | results (append-only); dated decisions | `ae` + agent |
+| `logs/IMPLEMENTATION-LOG.md` | harness changes and operational lessons (never results) | agent |
+| `logs/LEDGER.jsonl` | one line per submission: expid, jobid, commit sha, recipe hash, code id, deps, time | `ae submit` only |
+| `logs/YYYY-MM.md` | monthly reasoning log; retired checklist stages | agent |
+| `artifacts/exp/`, `artifacts/inv/`, `artifacts/results/` | recipes, tinker briefs, harvested distillates | agent, `ae` |
+| `artifacts/figures/`, `artifacts/audits/`, `artifacts/<topic>/` | plots, audits, investigation notes | agent |
+| `handover/` | session handovers (`templates/handover.md`) | agent |
+| `reports/report.md` | the primary research report | agent |
+
+On Babel, `~/ae/<repo>-<name>-<hash>/` (this workspace's `AE_REMOTE_ROOT`) holds pinned code
+(`code/`), job scripts (`jobs/`), Slurm logs (`out/`), results before harvest (`results/`),
+per-run scratch (`run/`), tinker dev worktrees (`work/`) and tinker briefs and agent logs (`inv/`).
+`ae report <id>` prints a tinker's report from `work/<id>/.ae-report.md`. Datasets and checkpoints
+go to `/data/user_data/$USER` (500 GB, compute nodes only). `/home` is 100 GB: never put
+checkpoints there.
+
+## Configuration (`project/config.sh`)
+
+| variable | you set it? | Babel value / meaning |
+|---|---|---|
+| `AE_REMOTE_REPO` | **yes** | Babel clone of the project (single-quoted, e.g. `'$HOME/projects/x'`); shared by the project's workspaces |
+| `AE_BRANCH` | **yes** | authoritative branch; runs are pinned to it; tinkers can never push to it |
+| `AE_REMOTE_ROOT` | `ae init` | `'$HOME/ae/<repo>-<name>-<hash>'`: this workspace's directory on Babel |
+| `AE_INV_PREFIX` | `ae init` | `inv-<name>`: tinker branch prefix in the shared git remote |
+| `AE_DBG_NAME`, `AE_DBG_CPU_NAME`, `AE_DBG_GEN_NAME` | `ae init` | `ae-dbg[-cpu\|-gen]-<repo>-<name>-<hash>`: this workspace's standby job names |
+| `AE_HOST` | no | `babel` (the ssh alias in the README) |
+| `AE_PARTITION`, `AE_QOS_GPU`, `AE_QOS_CPU` | no | `preempt`, `preempt_qos`, `preempt_cpu_qos` |
+| `AE_PARTITION_GEN`, `AE_QOS_GEN`, `AE_GEN_*` | no | `general`, `normal`; 8 GPUs, 10 running, 50 submitted, 2-day wall |
+| `AE_DEFAULT_TIME`, `AE_DEFAULT_CPUS` | no | `08:00:00`, 4 (Babel's own default walltime is 30 min) |
+| `AE_DBG_*` | no | standby: CPU ×2 (12 h), preempt GPU ×2 (24 h), general GPU ×2 (2 days) |
+| `AE_DBG_EXCLUDE` | optional | nodes no standby may use, e.g. a node with a known GPU fault |
+| `AE_MAX_GPUS_PER_USER`, `AE_MAX_SUBMIT` | no | 24, 100 (`preempt_qos`) |
+| `AE_HARVEST_MAX_KB` | no | per-experiment harvest cap, 20480 (20 MB) |
+| `AE_AGENT_CMD` | no | tinker agent command (default `claude --permission-mode acceptEdits`) |
+
+`<name>` is the workspace path inside the host repository without `research/` (`/` becomes
+`-`); `<hash>` is 6 hex digits of its absolute path. When the name loses characters (spaces,
+non-ASCII letters, dots), the tinker prefix also gets the hash. `ae init` refuses a value that
+another workspace of the repository already uses, and every `ae` command that loads the config
+refuses to run while two workspaces share one (for example after copying a workspace).
+
+Environment settings: `AE_BRIEF_MAX` (lines per group in `ae status --brief`, default 15);
+`AE_WATCH_FULL_EVERY` (every how many checks `ae-watch` asks for the whole ledger, default 10);
+`AE_WATCH_SSH_TIMEOUT` (seconds before `ae-watch` stops a hung ssh call, default 120).
+
+## Commands
+
+Every command except `help`, `paths` and `bootstrap` needs the workspace: `ae -w <workspace> <command>`.
+```
+ae bootstrap [--index-stamp] | paths | init [--no-claude-md] [--spec <file>] | setup | doctor
+ae pool [cpu|gpu|gen|all] | pool <ncpu> [ngpu] | attach [cpu|gpu|gen]
+ae submit <expid> [--after a,b] [--replace] [--allow-dirty]
+ae status [--brief|--changed] | logs <expid> [n] [--width W] [--bytes B] [--full]
+ae harvest [expid] | harvest <expid> --never-ran | ack <expid>... -m "<reason>"
+ae wait <expid> [s] | cancel <expid> | prune [--yes]
+ae slurm <squeue|sacct|sinfo|sprio|sstat|show> [args] | slurm <cancel|hold|release|requeue|requeuehold|update> <jobid> ...
+ae tinker <id> [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md
+ae investigate <id> [question] | launch <id> [--gpu|--gen] [--jobid J] [--topup] | report <id> [--full] | accept <id>
+ae-watch -w <ws> [--once] [--suppress-done RE] [--when-complete RE:N:LABEL] [--max-errors N]
+ae-capacity -w <ws> [hours] | ae-topup -w <ws> <queue-file> [interval]
+```
+`ae help` prints the full list. `ae pool cpu` holds CPU standby only. Plain `ae pool` also holds
+2 GPU standby in each GPU pool, which is 4 GPUs of quota with the default sizes.
+
+Bounded output: `ae logs` shows the last 60 lines, each cut at 400 bytes, 16 KB in all;
+`ae report` the first 120 lines; the harvested `tail.log` 40 lines of at most 1000 bytes, 16 KB. Each
+ends with an `[ae: truncated ...]` line when it left anything out; `--full`, `--width` and
+`--bytes` give more.
+
+## Tests
+
+```bash
+bash tests/run-all.sh                    # every offline suite below
+bash tests/test-preamble.sh              # preemption-vs-walltime logic
+bash tests/test-cli.sh                   # CLI entry points, paths, init, Babel defaults, permissions
+python3 tests/test_reset_project.py      # init/reset: layout, per-workspace config, backups, safety
+python3 tests/test_migrate_workspace.py  # legacy migration: mapping, verification, refusals
+bash tests/test-workspace.sh             # selection, cwd independence, isolation, git cleanliness
+bash tests/test-e2e-local.sh             # the real `ae` on the Babel defaults against mock ssh/Slurm
+bash tests/test-context.sh               # bootstrap, --spec, status --brief at scale, ack, bounded output, ae-watch, doc routing
+```
+On Babel, the self-tests (`ae-smoke`, `ae-smoke-dep`, `ae-smoke-gen`) are the end-to-end tests.
+Run them after any change to `bin/` or `lib/`. `bash tests/test-babel-integration.sh` runs a
+complete end-to-end check (two throwaway workspaces, a small GPU job and a dependent job on the
+`general` pool, harvest, file placement) and removes what it created.
+
+## Known limits
+
+- The tinker allowlist matches only the first word of a command (Claude Code permission rules).
+  Tests need `env …` and `python …`, so both are allowed. The allowlist therefore guards against
+  mistakes, not against a hostile agent. Deny rules cover the dangerous direct forms.
+- `part=auto` uses `sbatch --test-only` estimates. They break a tie; they do not promise a start time.
+- `AE_HOME` and `-w` select a workspace for one command. Nothing remembers the choice between
+  commands: pass it every time.
+- `ae-watch` sees a job that is requeued after it had finished and ends again within one check
+  interval only at its next full check (every tenth).

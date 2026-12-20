@@ -37,7 +37,9 @@ repository such as `research/01-Dec-18-2026/`:
 `lib/workspace.sh` is the single source of truth. It defines the layout (the `WS_*` lines, which
 `scripts/reset_project.py` and `scripts/migrate_workspace.py` also read), how a workspace is
 selected, which checks guard it, and the clean-tree check. `templates/workspace/` mirrors the
-layout. The design follows from five rules:
+layout. `templates/previous/` holds the PROJECT, CHECKLIST and STATE templates of the version
+before the procedures refactor; `ae bootstrap` uses them only to recognise a document that was
+never written. Never edit them. The design follows from five rules:
 
 - **Explicit selection.** Every command takes the workspace (`-w <path>` or `AE_HOME`). A
   relative path resolves against the host repository root, so the working directory never
@@ -75,6 +77,29 @@ layout. The design follows from five rules:
   so does the `--allow-dirty` autocommit. A harvest therefore never blocks the next submission,
   and research state never enters a code commit. Files in `research/` outside a workspace still
   count as dirty. The agent commits workspace changes in separate commits.
+
+## Instructions and memory: what the agent loads
+
+The agent's context is a budget. Three rules keep it small without losing a requirement:
+
+- **Progressive disclosure.** `agent.md` (always loaded through `CLAUDE.md`) holds only the rules
+  that apply at every moment: role, workspace isolation, owner authority and the sources of
+  truth, invariants, scientific integrity, session start, the loop, the memory model, completion,
+  the short writing standard, and a routing table. Each procedure (`procedures/*.md`) holds the
+  steps of one activity and is read when the routing table says so. `CLAUDE.md` imports only
+  `agent.md`; nothing imports a procedure.
+- **One home per fact.** Each workspace document has one responsibility (`agent.md` section 8).
+  The owner's words stay verbatim (`project/owner/`, the PROJECT.md amendments); the active
+  requirements index is derived from them. Its line `Indexed through amendment: A<n> (stamp <hex>)`
+  names the last amendment and a hash of the index lines, the whole amendments part and
+  `project/owner/`;
+  `ae bootstrap` recomputes both and, on any difference (an edited index line, a new or edited
+  amendment, owner text under another heading, a new owner file), sends the session to the amendments themselves. An
+  index line is a pointer: the agent reads the amendment before it acts on the requirement.
+- **Bounded routine reads.** `ae bootstrap` decides from the workspace alone what a session must
+  read; `ae status --brief` lists only what needs attention and counts the history; `ae logs`,
+  `ae report` and the harvested `tail.log` are bounded by lines and bytes and mark every cut.
+  Long histories retire into the monthly log behind stable ids, retrieved with grep.
 
 ## Why there is no daemon
 

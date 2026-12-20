@@ -28,7 +28,7 @@ AE_DBG_GEN_NAME="ae-dbg-gen-{{WORKSPACE_ID}}"
 
 # --- connection -----------------------------------------------------------
 AE_HOST="babel"                      # ssh alias for login.babel.cs.cmu.edu; MUST use
-                                     # ControlMaster (README "ssh"): unmultiplexed auth 5-31 s
+                                     # ControlMaster (README "Before you start"): unmultiplexed auth 5-31 s
 
 # --- remote layout --------------------------------------------------------
 AE_REMOTE="origin"                   # git remote shared by laptop and cluster

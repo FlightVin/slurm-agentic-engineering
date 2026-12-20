@@ -1,7 +1,7 @@
 # ---- LEGACY workspace paths ----
 # Research state now lives in a research workspace in the host repository (research/<name>/),
 # and `ae` never writes here. These patterns only keep a not-yet-migrated legacy workspace
-# out of the harness history (README, "Migrate a legacy workspace").
+# out of the harness history (procedures/migration.md).
 /config.sh
 /PROJECT.md
 /cluster/

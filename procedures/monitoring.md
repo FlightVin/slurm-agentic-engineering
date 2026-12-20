@@ -1,0 +1,74 @@
+# Monitoring without spending agent tokens
+
+Read this when jobs are queued or running, before you start or re-arm `ae-watch`, and when a
+watcher event arrives.
+
+## The rule
+
+Never monitor long-running jobs by waking the model again and again to ask whether anything
+changed. Deterministic scripts poll cheaply and wake you only when judgement is required: a job
+reaches a terminal state, a dependency becomes runnable, a preemption needs interpretation, an
+expected artifact appears, a failure occurs, or a set of jobs all complete.
+
+```
+agent decides -> agent submits -> script watches deterministic state
+   -> nothing interesting: no agent invocation, no tokens
+   -> meaningful event: script prints one line and exits -> agent inspects and decides
+```
+
+- A script may determine **that** an event happened. It must never decide **what to do**
+  (allowed: "job 183721 FAILED; wake orchestrator"; not allowed: "FAILED; patch code, resubmit").
+  A monitoring script never changes hyperparameters, patches code, reinterprets results,
+  accepts branches or submits different experiments.
+- Keep scripts cheap: deterministic checks, negligible compute, silent while nothing changes.
+- Never build `agent -> check queue -> nothing changed -> sleep -> agent -> ...`.
+- Scheduled check-ins (for example an hourly status pass, or a 12-hourly deep audit) are fine
+  when the owner wants them. Keep each pass short, and write down what it found.
+
+## `ae-watch`
+
+```
+bin/ae-watch -w <workspace> [--suppress-done REGEX] [--when-complete REGEX:N:LABEL]
+             [--interval S] [--max-hours H] [--max-errors N] [--once]
+```
+
+- Run it as a **background task** whose exit wakes you. Never `& disown` it: the events of a
+  detached watcher never reach you. Re-arm it after each event.
+- It prints one line and exits 0: `JOB EVENT: FAIL <name>(<id>)=<STATE>; DONE <name>(<id>); ...`.
+  Failures (any terminal state other than COMPLETED) and group events are always reported in
+  full; at most 25 completions are listed, then their count. `--suppress-done`
+  keeps routine completions quiet. `--when-complete REGEX:N:LABEL` fires once, when N matching
+  expids are COMPLETED; a label fires once per workspace, so give each group a new label.
+- `ae-watch: expired after <H>h` (exit 0) means the deadline passed with no event: re-arm it.
+- `WATCH-ERROR` (exit 4) means it could not read Slurm for `--max-errors` checks in a row
+  (default: 30 minutes of checks). Monitoring was blind: run `ae status --brief`, then
+  `procedures/troubleshooting.md`.
+- Its watermark `logs/.ae-watch-wm` stops the same event from being reported twice. It is
+  bookkeeping only, never authoritative state. Delete it to re-report everything.
+- Cost: the first check, and every tenth, ask sacct for every ledger job. The checks between ask
+  only for jobs that have not finished, plus this user's live jobs. The events are the same,
+  with one delay: a job that Slurm requeued and that finished between two checks is reported at
+  the next full check (up to ten intervals later).
+
+## When an event arrives
+
+1. Identify each event: expid, job ID, state.
+2. Read its evidence before you explain it: `ae status --brief`, `ae logs <expid>` (a bounded
+   tail; never `cat` a job log), `ae slurm sacct -j <id>`.
+3. Find the cause and record it (FINDINGS for results and failures, IMPLEMENTATION-LOG for
+   machinery). For a failure: `procedures/troubleshooting.md`. For completions:
+   `procedures/harvesting.md`, then `procedures/evaluation.md`.
+4. Decide the next step, update CHECKLIST, and re-arm the watcher if jobs remain.
+5. Keep the cluster working for the study (`procedures/slurm.md`): no GPU idles while a runnable
+   study job waits in the other pool (move it), and renew each standby you still need before
+   its wall time ends (12 h CPU, 24 h preempt GPU, 2 days general GPU).
+
+## Status views
+
+- `ae status --brief`: the routine view. Live jobs, failures that need attention (also harvested
+  ones nobody acknowledged), finished runs not harvested, accounting anomalies, standby and the
+  newest investigations. History appears as counts. Each list shows at most 15 lines and says how
+  many it left out.
+- `ae status`: every experiment, one line each. Use it to drill down.
+- `ae status --changed`: prints `no change` when nothing needs attention.
+- `ae wait <expid> [secs]`: a bounded poll for scripts; the agent uses `ae-watch`.

@@ -7,7 +7,7 @@ audits look like at the end of a long study; copy patterns, not content.
 
 The examples predate research workspaces, so their paths use the legacy layout. In a workspace,
 `state/` is `logs/`, `log/` is `logs/`, `exp/` `inv/` `results/` are under `artifacts/`, and
-`PROJECT.md`, `config.sh`, `cluster/` are under `project/` (README, "Migrate a legacy workspace").
+`PROJECT.md`, `config.sh`, `cluster/` are under `project/` (`procedures/migration.md`).
 
 | path | what it is |
 |---|---|
