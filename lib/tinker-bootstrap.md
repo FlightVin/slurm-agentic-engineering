@@ -9,8 +9,8 @@ HOW YOU FIT IN
   commit history here is WIP and will be collapsed, so commit early and often.
 
 YOU CAN BE PREEMPTED AT ANY MOMENT
-- The allocation can vanish with ~2 minutes' warning. `git commit` frequently;
-  the allocation's signal handler will commit and push anything left dirty.
+- The allocation can end with short notice. Commit on your investigation branch to
+  keep a checkpoint. The legacy worktree preserves local edits for operator recovery.
 - If you are restarted you will get this same brief again. Re-orient from the
   brief and `git log`, NOT from any memory of a previous session. Check what is
   already done before redoing it.

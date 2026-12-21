@@ -48,6 +48,8 @@ out=$("$AE" -w research/ws1 submit ae-smoke 2>&1); rc=$?; expect "dirty tree ref
 git -C "$P" checkout -q -- main.py
 
 echo "== submit the self-test pair"
+out=$("$AE" -w research/ws1 submit ae-smoke --expect-partition general 2>&1); rc=$?
+expect "a queue route mismatch is refused before submission" '[ "$rc" = 6 ] && grep -q "No job was submitted" <<<"$out" && [ ! -s "$WS/logs/LEDGER.jsonl" ]'
 out=$("$AE" -w research/ws1 submit ae-smoke 2>&1); rc=$?; echo "$out" | sed 's/^/        /'
 expect "ae-smoke submitted" '[ $rc -eq 0 ] && grep -q "^submitted ae-smoke " <<<"$out"'
 expect "gpus=0 routed to the Babel CPU QOS" 'grep -q "qos=preempt_cpu_qos" <<<"$out"'
@@ -136,7 +138,7 @@ echo "== standby exclude list"
 echo 'AE_DBG_EXCLUDE="badnode1,badnode2"' >> "$WS/project/config.sh"
 "$AE" -w research/ws1 pool cpu >/dev/null 2>&1
 expect "ae pool passes AE_DBG_EXCLUDE to sbatch" 'grep -q -- "--exclude=badnode1,badnode2 .*-J ae-dbg-cpu-$ID" "$MOCK_SLURM/sbatch-args"'
-expect "standby runs under this workspace's remote root" 'grep -q -- "AE_ROOT=$RR " "$MOCK_SLURM/sbatch-args" && [ -f "$RR/standby.sh" ]'
+expect "standby runs under this workspace's remote root" 'grep -qF -- "AE_ROOT=$RR,AE_STANDBY_PARTITION=" "$MOCK_SLURM/sbatch-args" && [ -f "$RR/standby.sh" ]'
 
 echo "== launch creates a missing tinker branch (default prefix inv-<name>)"
 mkdir -p "$I/t2"; echo "# brief t2" > "$I/t2/brief.md"

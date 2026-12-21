@@ -214,3 +214,35 @@ For routine startup, use the Codex manual-approval command in [Agent platforms](
 To roll back, use an ordinary Git revert. Preserve pending watch and submission records until
 their receipts or scheduler outcomes are reconciled. Keep `Babel-self-tests: due` on engine
 commits. The test fixtures do not clear a study's self-test requirement.
+
+## Production integration revision
+
+This increment starts from `c302a517f343e2c5c9725efdeccae21dd0daf639`.
+The preceding sections retain the evidence from earlier runs.
+
+| Area | Evidence and release status |
+|---|---|
+| Laptop controllers | Codex retains attended study approvals. A local Claude Code turn returned its exact sentinel with all tools disabled. |
+| Codex notification relay | Two authenticated turns acknowledged distinct typed events on the same persistent App Server thread across a process restart. The idle case made no provider turn. Delivery uses an experimental attended inbox. A separate local fixture used the production bootstrap before and after Codex compaction and App Server restart. Claude discovered its instructions and read the updated committed handover. Wake-up of an existing interactive research thread remains open. |
+| Scoped Tinkers | The guarded Babel General fixture ran Codex and Claude Code concurrently on a batch-owned standby. Both startup records preceded independently verified results. Codex edited one allowed file and the laptop published and accepted its exact SHA. Claude Code read its scoped file and returned the exact observation. The final worker snapshot also verified scoped cancellation and a new successful attempt after explicit retry. Slurm accounted for the standby's terminal state and the fixture removed its private directory. |
+| Preempt routes | Disposable Codex workers independently verified edits and completed exact-SHA acceptance on both authorized preempt routes. The controlled worker interruption was simulated. Natural scheduler preemption remains unobserved. |
+| Isolation | Babel supported Linux mount, PID and network namespaces. An access probe verified Codex command credential denial and an inner PID namespace distinct from the provider. The client requires network access to its service. Workers and verifiers have no GPU device mounts. The trusted batch supervisor shares the operator's UID. |
+| Scheduler | The private live guard refreshed site placement, checked held requests, verified the exact running allocation before dispatch, and reconciled terminal accounting. Ordinary pool uses a separate held verifier and optional literal account/node pins. The live result applies to the guarded path. |
+| Scientific authority | The laptop checks exact publication identity and requires the reviewed SHA for scoped acceptance. The worker receives a pinned code snapshot and brief. The independent verifier checks the code change or the exact inspection report. |
+| Provider authentication | The first Claude worker initialized but received a 401 from its expired OAuth token. After the owner renewed Claude login on Babel, scoped inspect passed. Worker credential mounts are read-only. Refresh or replace credentials through the normal attended provider workflow. |
+
+Babel advertised an 8-GPU per-user ceiling on General, 24 on preempt GPU, and a
+32-CPU per-job and 64-CPU per-user ceiling on the CPU-only QoS. Observed partition
+wall ceilings were two days for General and 31 days for preempt. These are scheduler
+ceilings. Eligible account names, node inventory, job IDs, job consumption and exact cleanup
+records remain private.
+
+The verified General worker snapshot is a separate fixture from the study's
+`ae-smoke`, `ae-smoke-dep` and `ae-smoke-gen` self-tests. Follow
+[the exact-revision self-test procedure](../procedures/first-run.md#steps) before running
+a study. Keep the historical phase guard anchored to its original offline revision.
+
+Platform references include [Codex App Server](https://learn.chatgpt.com/docs/app-server),
+[Codex permissions profiles](https://learn.chatgpt.com/docs/permissions),
+[Claude Code programmatic mode](https://code.claude.com/docs/en/headless), and
+[Slurm job steps](https://slurm.schedmd.com/srun.html).

@@ -357,7 +357,10 @@ class Contract(unittest.TestCase):
         tr = " ".join(read("procedures/troubleshooting.md").split())
         self.assertIn("A command blocked by the sandbox", tr)
         self.assertIn("usually did not reach the cluster", tr)
-        self.assertIn("The tinker is Claude Code", read("procedures/tinkers.md"))
+        tinkers = read("procedures/tinkers.md")
+        self.assertIn("Select Codex or Claude Code", tinkers)
+        self.assertIn("ae checkpoint <id> --attempt <ID>", tinkers)
+        self.assertIn("ae accept <id> --expected-head <SHA>", tinkers)
         self.assertNotIn("Claude Code asks each time", read("procedures/migration.md"))
         self.assertIn("Babel-self-tests: due", read("procedures/harness.md"))
 
@@ -484,7 +487,7 @@ class PlatformDocs(unittest.TestCase):
         for line in table.splitlines():
             cells = [c.strip() for c in line.strip("|").split("|")]
             if len(cells) == 2 and cells[0] not in ("class", "---"):
-                rows[cells[0]] = re.findall(r"`(ae(?:-[a-z]+)?(?: [a-z]+)?)`", cells[1])
+                rows[cells[0]] = re.findall(r"`(ae(?:-[a-z]+)?(?: [a-z-]+)?)`", cells[1])
         return rows
 
     def test_command_classes_match_bin_ae(self):

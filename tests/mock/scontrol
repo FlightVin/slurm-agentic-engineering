@@ -1,3 +1,9 @@
 #!/usr/bin/env bash
 # MOCK scontrol: records its arguments.
-echo "scontrol $*" >> "${MOCK_SLURM:-/tmp}/ctl-calls"
+S="${MOCK_SLURM:-/tmp}"
+echo "scontrol $*" >> "$S/ctl-calls"
+if [ "$#" = 4 ] && [ "$1 $2 $3" = '-o show job' ] && [ -f "$S/standby-$4" ]; then
+  cat "$S/standby-$4"
+elif [ "$#" = 2 ] && [ "$1" = release ] && [ -f "$S/standby-$2" ]; then
+  sed -i.bak -e 's/Priority=0 Reason=JobHeldUser/Priority=1 Reason=Priority/' "$S/standby-$2"
+fi

@@ -9,6 +9,21 @@ The behavior descriptions below document the original offline baseline. See the
 [live compatibility record](LIVE-COMPATIBILITY-VALIDATION.md) for later implementation and
 qualification evidence.
 
+## Current release status
+
+The dated [qualification record](LIVE-COMPATIBILITY-VALIDATION.md) lists the evidence
+for the scoped Codex and Claude implementation. The numbered entries below retain the
+original design and work history.
+
+| Items | Current implementation and remaining work |
+|---|---|
+| D1, D9 | Codex and Claude attended paths remain available. The experimental Codex relay qualifies a persistent notification thread and attended inbox. A local fixture qualified bootstrap after Codex compaction and Claude handover. Wake-up of an existing interactive research session remains open. |
+| D2, D4–D8, D10–D12, D15–D17 | Scoped Tinkers are available by explicit provider selection. Independent result verification, fenced attempts and laptop Git publication are implemented. Guarded worker execution passed on General and both authorized preempt routes. GPU devices inside the worker sandbox, additional provider setups and natural preemption remain unqualified. |
+| D18 | Durable top-up checks intended routing, preserves ambiguity evidence and leaves cross-partition moves to the operator. The legacy controller remains available. |
+| D19–D20 | Held test guard and actual General standby readiness passed. Continue to record exact release qualification and terminal disposal. Ordinary site placement retains separate evidence requirements. |
+| D3 | Antigravity worker implementation is intentionally deferred. |
+| D13–D14, D21–D22 | Prior host initialization, bootstrap JSON and capacity evidence remain in the validation records. |
+
 ## Why these items wait
 
 During the offline phase the cluster was unavailable. The owner made these files read-only:

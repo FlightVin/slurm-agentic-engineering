@@ -74,6 +74,9 @@ AE_DBG_GEN_TIME="2-00:00:00"         # general MaxTime: a standby is worth the f
 AE_DBG_GEN_POOL=2
 # Nodes no standby may use (comma list), e.g. a node with a known GPU driver fault.
 # AE_DBG_EXCLUDE="babel-p9-28"
+# Optional literal placement pins for standby submissions.
+# AE_DBG_ACCOUNT="approved-account"
+# AE_DBG_NODE="approved-node"
 
 # --- quota guards (sacctmgr show qos preempt_qos) -------------------------
 AE_MAX_GPUS_PER_USER=24              # MaxTRESPU gres/gpu on preempt_qos
@@ -89,5 +92,9 @@ AE_HARVEST_MAX_KB=20480              # per-experiment cap on what comes back to 
 # own AE_REMOTE_REPO clone.
 
 # --- tinkering agent ------------------------------------------------------
-# Command that runs the compute-side agent; the prompt is passed as its last argument.
-AE_AGENT_CMD="claude --permission-mode acceptEdits"
+# Scoped mode requires artifacts/inv/<id>/worker.json. See procedures/tinkers.md.
+# AE_WORKER_PROVIDER=codex           # or claude, also selectable with --provider
+# AE_CODEX_WORKER_AUTH_FILE=/absolute/remote/path/to/codex-auth.json
+# AE_CLAUDE_WORKER_AUTH_FILE=/absolute/remote/path/to/claude-credentials.json
+# AE_WORKER_BIN=/absolute/remote/path/to/provider
+# Existing workspaces with AE_AGENT_CMD retain the attended legacy Claude launcher.

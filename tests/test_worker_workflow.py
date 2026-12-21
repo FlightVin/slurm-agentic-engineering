@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Offline tests for scoped worker snapshots, attempt evidence, and Git publication."""
+import json
+import os
+import pwd
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib" / "worker"))
+import attempt
+import protocol
+import workflow
+
+
+BRANCH = "investigation/one"
+FIRST = "a" * 32
+SECOND = "b" * 32
+VALUE = "src/value.txt"
+VERIFY = "tests/verify.py"
+ROUTE = ["standby", "general", "normal"]
+
+
+def edit_plan(**overrides):
+    return dict(mode="edit", read=["src", "tests"], write=[VALUE], verify=VERIFY, timeout_seconds=20) | overrides
+
+
+def git(repo, *args):
+    return protocol.git(repo, *args).decode("utf-8").strip()
+
+
+class GitFixture(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.repo = self.root / "local"
+        self.remote = self.root / "remote.git"
+        self.repo.mkdir()
+        self.remote.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.remote, "init", "-q", "--bare")
+        git(self.repo, "config", "user.email", "fixture@example.invalid")
+        git(self.repo, "config", "user.name", "Fixture")
+        for path, value in {
+            VALUE: b"3\n",
+            VERIFY: b"assert True\n",
+            "research/private/result.txt": b"private research state\n",
+            "team/nested/project/.ae-workspace": b"",
+            "team/nested/project/state.txt": b"private workspace state\n",
+            "src/AGENTS.md": b"host instructions\n",
+            "src/agent-notes.txt": b"ordinary project data\n",
+            "src/.claude/settings.json": b"{}",
+            "outside.txt": b"outside file\n",
+        }.items():
+            self.write(path, value)
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "base")
+        self.base = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "remote", "add", "publication", str(self.remote))
+        git(self.repo, "push", "-q", "publication", "main", f"HEAD:refs/heads/{BRANCH}")
+        self.roots = workflow.workspace_roots(self.repo, self.base, [])
+        self.manifest = dict(attempt=FIRST, investigation="one", base_sha=self.base, roots=self.roots,
+                             plan=edit_plan(), created=1_700_000_000)
+        self.edits = {VALUE: protocol.entry("100644", b"4\n")}
+
+    def write(self, path, data):
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    def dirty_local(self):
+        self.write(VALUE, b"uncommitted worker-file change\n")
+        self.write("outside.txt", b"staged unrelated bytes\n")
+        git(self.repo, "add", "outside.txt")
+
+    def published(self, branch=BRANCH):
+        return workflow.remote_sha(self.repo, str(self.remote), branch)
+
+    def test_snapshot_reads_pinned_objects_and_excludes_nested_research_and_instruction_files(self):
+        self.dirty_local()
+        self.assertIn("team/nested/project", self.roots)
+        plan = protocol.read_plan(edit_plan(read=["."]), self.roots)
+        bundle = protocol.snapshot(self.repo, self.base, plan, self.roots)
+        self.assertEqual(set(bundle), {"outside.txt", "src/agent-notes.txt", VALUE, VERIFY})
+        self.assertEqual(protocol.decode_entry(bundle[VALUE]), b"3\n")
+        self.assertEqual(protocol.decode_entry(bundle["outside.txt"]), b"outside file\n")
+        for path in ("team/nested/project/state.txt", "src/.ClAuDe/settings.json",
+                     "src/AGENTS.override.md", "research/private/result.txt"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "protected path"):
+                protocol.read_plan(edit_plan(read=["."], write=[path]), self.roots)
+
+    def test_snapshot_refuses_tracked_symlink_in_a_read_scope(self):
+        (self.repo / "src/link").symlink_to("../outside.txt")
+        git(self.repo, "add", "src/link")
+        git(self.repo, "commit", "-qm", "tracked link")
+        linked = git(self.repo, "rev-parse", "HEAD")
+        with self.assertRaisesRegex(ValueError, "symlink or submodule"):
+            protocol.snapshot(self.repo, linked, edit_plan(), self.roots)
+
+    def test_inspect_rejects_edits_and_the_verifier_is_immutable(self):
+        with self.assertRaisesRegex(ValueError, "inspect mode forbids write"):
+            protocol.read_plan(edit_plan(mode="inspect"), self.roots)
+        with self.assertRaisesRegex(ValueError, "verifier|verify"):
+            protocol.read_plan(edit_plan(write=[VERIFY]), self.roots)
+        original = protocol.snapshot(self.repo, self.base, edit_plan(), self.roots)
+        tree = self.root / "attempt-tree"
+        protocol.materialize(tree, original, self.roots)
+        self.assertEqual(protocol.changes(tree, original, edit_plan(mode="inspect", write=[]), self.roots), {})
+        (tree / VALUE).write_text("4\n")
+        self.assertEqual(protocol.changes(tree, original, edit_plan(), self.roots), self.edits)
+        with self.assertRaisesRegex(ValueError, "outside its write scope"):
+            protocol.changes(tree, original, edit_plan(mode="inspect", write=[]), self.roots)
+        (tree / VALUE).unlink()
+        (tree / VALUE).symlink_to(self.repo / "outside.txt")
+        with self.assertRaisesRegex(ValueError, "unsupported or protected"):
+            protocol.changes(tree, original, edit_plan(), self.roots)
+
+    def test_launch_input_is_attempt_specific_and_preserves_unrelated_fetch_head(self):
+        (self.repo / ".git/FETCH_HEAD").write_text("fixture sentinel\n")
+        self.dirty_local()
+        brief = self.root / "brief.md"
+        brief.write_text("Change the scoped value only.\n")
+        (self.root / "worker.json").write_text(json.dumps(edit_plan()))
+        allocation = dict(job_id=42, restart=2, node="allowed-node", route=ROUTE, account="approved")
+        endpoint = Mock(root="/fixture/root")
+        endpoint.script.side_effect = [allocation, {"state": "running"}]
+        uploaded = {}
+
+        def record(paths, directory):
+            uploaded.update({path.name: path.read_bytes() for path in paths})
+            self.assertRegex(directory, r"^/fixture/root/worker-v2/one/[a-f0-9]{32}$")
+
+        endpoint.copy.side_effect = record
+        args = SimpleNamespace(id="one", provider="codex", auth_file="/fixture/auth", provider_bin="", authoritative="main",
+                               repo=self.repo, remote="publication", branch=BRANCH, brief=brief,
+                               exclude=[], route=[ROUTE], job=42, retry=False, account="approved", node="allowed-node")
+        with redirect_stdout(StringIO()):
+            workflow.launch(args, endpoint, "/fixture/server")
+        manifest = json.loads(uploaded["manifest.json"])
+        bundle = json.loads(uploaded["snapshot.json"])
+        self.assertEqual(manifest["branch"], BRANCH)
+        self.assertEqual(manifest["base_sha"], self.base)
+        self.assertEqual(manifest["allocation"], allocation)
+        self.assertEqual(manifest["brief_sha256"], protocol.digest(uploaded["brief.txt"]))
+        self.assertEqual(manifest["snapshot_sha256"], protocol.digest(uploaded["snapshot.json"]))
+        self.assertEqual(protocol.decode_entry(bundle[VALUE]), b"3\n")
+        with (self.repo / ".git/FETCH_HEAD").open() as value:
+            self.assertEqual(value.read(), "fixture sentinel\n")
+        self.assertEqual(git(self.repo, "for-each-ref", "refs/ae/worker-fetch/"), "")
+        dispatch = endpoint.script.call_args
+        self.assertEqual(dispatch.args[1:5], ("one", "dispatch", manifest["attempt"], "new"))
+        self.assertEqual(dispatch.kwargs["step"], allocation)
+
+    def test_checkpoint_preserves_staging_worktree_and_local_only_commits(self):
+        git(self.repo, "commit", "--allow-empty", "-qm", "local-only parent")
+        local = git(self.repo, "rev-parse", "HEAD")
+        self.dirty_local()
+        before = git(self.repo, "status", "--porcelain=v1")
+        staged = git(self.repo, "diff", "--cached")
+        checkpoint = workflow.commit_for(self.repo, self.manifest, self.edits)
+        self.assertEqual(git(self.repo, "rev-parse", f"{checkpoint}^"), self.base)
+        self.assertEqual(git(self.repo, "show", f"{checkpoint}:{VALUE}"), "4")
+        self.assertEqual(git(self.repo, "diff-tree", "--no-commit-id", "--name-only", "-r", checkpoint), VALUE)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD"), local)
+        self.assertEqual(git(self.repo, "status", "--porcelain=v1"), before)
+        self.assertEqual(git(self.repo, "diff", "--cached"), staged)
+        self.assertEqual(workflow.commit_for(self.repo, self.manifest, self.edits), checkpoint)
+        workflow.push_checkpoint(self.repo, "publication", BRANCH, self.base, checkpoint)
+        self.assertEqual(self.published(), checkpoint)
+        self.assertEqual(self.published("main"), self.base)
+        workflow.push_checkpoint(self.repo, "publication", BRANCH, self.base, checkpoint)
+        with self.assertRaisesRegex(ValueError, "different local commit"):
+            workflow.commit_for(self.repo, self.manifest, {VALUE: protocol.entry("100644", b"shifted\n")})
+
+    def test_distinct_attempts_and_divergence_preserve_the_unpublished_commit(self):
+        checkpoint = workflow.commit_for(self.repo, self.manifest, self.edits)
+        other = workflow.commit_for(self.repo, dict(self.manifest, attempt=SECOND, investigation="two"), self.edits)
+        self.assertNotEqual(checkpoint, other)
+        git(self.repo, "push", "publication", f"{other}:refs/heads/{BRANCH}")
+        with self.assertRaisesRegex(ValueError, "diverged"):
+            workflow.push_checkpoint(self.repo, "publication", BRANCH, self.base, checkpoint)
+        self.assertEqual(self.published(), other)
+        self.assertEqual(git(self.repo, "rev-parse", f"refs/ae/worker-checkpoint/{FIRST}"), checkpoint)
+        with self.assertRaisesRegex(ValueError, "outside its write scope"):
+            workflow.commit_for(self.repo, self.manifest, {"outside.txt": self.edits[VALUE]})
+
+    def test_concurrent_investigations_publish_only_their_own_refs(self):
+        second_branch = "investigation/two"
+        git(self.repo, "push", "publication", f"HEAD:refs/heads/{second_branch}")
+        self.dirty_local()
+        original_status = git(self.repo, "status", "--porcelain=v1")
+
+        def publish(manifest, branch, data):
+            edit = {VALUE: protocol.entry("100644", data)}
+            checkpoint = workflow.commit_for(self.repo, manifest, edit)
+            workflow.push_checkpoint(self.repo, "publication", branch, self.base, checkpoint)
+            return checkpoint
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first = workers.submit(publish, self.manifest, BRANCH, b"first\n")
+            second = workers.submit(publish, dict(self.manifest, attempt=SECOND, investigation="two"),
+                                    second_branch, b"second\n")
+            first_sha, second_sha = first.result(), second.result()
+        self.assertEqual(self.published(), first_sha)
+        self.assertEqual(self.published(second_branch), second_sha)
+        self.assertEqual(git(self.remote, "show", f"{first_sha}:{VALUE}"), "first")
+        self.assertEqual(git(self.remote, "show", f"{second_sha}:{VALUE}"), "second")
+        self.assertEqual(git(self.repo, "status", "--porcelain=v1"), original_status)
+
+    def test_ambiguous_push_reconciles_exact_remote_head(self):
+        checkpoint = workflow.commit_for(self.repo, self.manifest, self.edits)
+        calls = []
+
+        def dropped_reply(repo, *args, **kwargs):
+            result = protocol.git(repo, *args, **kwargs)
+            if "push" in args:
+                calls.append(args)
+                raise subprocess.TimeoutExpired("fixture push", timeout=1)
+            return result
+
+        with patch.object(workflow, "git", side_effect=dropped_reply):
+            workflow.push_checkpoint(self.repo, "publication", BRANCH, self.base, checkpoint)
+        self.assertEqual(self.published(), checkpoint)
+        self.assertEqual(len(calls), 1)
+
+    def test_ambiguous_push_preserves_checkpoint_when_ref_did_not_move(self):
+        checkpoint = workflow.commit_for(self.repo, self.manifest, self.edits)
+
+        def failed_push(repo, *args, **kwargs):
+            if "push" in args:
+                raise subprocess.TimeoutExpired("fixture push", timeout=1)
+            return protocol.git(repo, *args, **kwargs)
+
+        with patch.object(workflow, "git", side_effect=failed_push), self.assertRaisesRegex(ValueError, "unresolved"):
+            workflow.push_checkpoint(self.repo, "publication", BRANCH, self.base, checkpoint)
+        self.assertEqual(self.published(), self.base)
+        self.assertEqual(git(self.repo, "rev-parse", f"refs/ae/worker-checkpoint/{FIRST}"), checkpoint)
+
+    def test_push_fences_backward_ref_shift_between_preflight_and_advertisement(self):
+        git(self.repo, "commit", "--allow-empty", "-qm", "investigation advanced")
+        advanced = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "push", "publication", f"{advanced}:refs/heads/{BRANCH}")
+        checkpoint = workflow.commit_for(self.repo, dict(self.manifest, base_sha=advanced), self.edits)
+
+        def ref_shift(repo, *args, **kwargs):
+            if "push" in args:
+                git(self.remote, "update-ref", f"refs/heads/{BRANCH}", self.base, advanced)
+            return protocol.git(repo, *args, **kwargs)
+
+        with patch.object(workflow, "git", side_effect=ref_shift), self.assertRaisesRegex(ValueError, "unresolved"):
+            workflow.push_checkpoint(self.repo, "publication", BRANCH, advanced, checkpoint)
+        self.assertEqual(self.published(), self.base)
+
+
+class AttemptTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.directory = self.root / "one"
+        self.path = self.directory / FIRST
+        self.path.mkdir(parents=True)
+        self.allocation = dict(job_id=42, restart=2, node="allowed-node", route=ROUTE, account="approved")
+        self.manifest = dict(schema=2, workspace=protocol.digest(os.fsencode(self.root)), investigation="one",
+                             attempt=FIRST, branch=BRANCH, base_sha="e" * 40, plan=edit_plan(),
+                             roots=["research"], allocation=self.allocation)
+        attempt.store(self.directory / "current.json", {"attempt": FIRST})
+
+    def test_binding_requires_exact_owner_node_route_and_generation(self):
+        owner = pwd.getpwuid(os.getuid()).pw_name
+        row = dict(BatchHost="allowed-node", NodeList="allowed-node", JobName="standby", Partition="general",
+                   QOS="normal", Restarts="2", NumNodes="1", JobState="RUNNING", UserId=f"{owner}(1)", Account="approved")
+        (self.root / "standby").mkdir()
+        ready = self.root / "standby/42.2.ready"
+        ready.write_text("42 2 allowed-node\n")
+        with patch.object(attempt, "slurm_record", return_value=row):
+            self.assertEqual(attempt.binding(self.root, 42, [ROUTE]), self.allocation)
+            ready.write_text("42 1 allowed-node\n")
+            with self.assertRaisesRegex(ValueError, "readiness does not match"):
+                attempt.binding(self.root, 42, [ROUTE])
+        for modification in (dict(NumNodes="2"), dict(QOS="special"), dict(NodeList="elsewhere"),
+                             dict(UserId="another(1)"), dict(JobState="PENDING"), dict(Reservation="another")):
+            with self.subTest(modification=modification), patch.object(attempt, "slurm_record",
+                    return_value=dict(row, **modification)), self.assertRaisesRegex(ValueError, "standby"):
+                attempt.binding(self.root, 42, [ROUTE])
+
+    def test_supervisor_lease_detects_an_attempt_owned_by_another_process(self):
+        self.assertFalse(attempt.supervisor_alive(self.path))
+        with attempt.supervisor_lock(self.path) as lease:
+            attempt.fcntl.flock(lease.fileno(), attempt.fcntl.LOCK_EX)
+            self.assertTrue(attempt.supervisor_alive(self.path))
+        self.assertFalse(attempt.supervisor_alive(self.path))
+
+    def test_claim_and_report_are_bound_to_current_attempt_and_exact_evidence(self):
+        edits = {VALUE: protocol.entry("100644", b"4\n")}
+        report = b"Task report\n"
+        evidence = b"Independent verifier\n"
+        attempt.set_status(self.path, self.manifest, "complete", report_sha256=protocol.digest(report),
+                           verification=dict(evidence_sha256=protocol.digest(evidence),
+                                             changes_sha256=protocol.digest(protocol.encoded(edits))))
+        attempt.store(self.path / "changes.json", edits)
+        (self.path / "report.txt").write_bytes(report)
+        (self.path / "verification.txt").write_bytes(evidence)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            attempt.request(self.directory, "claim", expected_attempt=SECOND)
+        self.assertEqual(attempt.request(self.directory, "claim")["changes"], edits)
+        head = "a" * 40
+        attempt.request(self.directory, "published", FIRST, head)
+        status = attempt.request(self.directory, "show")
+        self.assertEqual(status["published"], {"attempt": FIRST, "sha": head})
+        self.assertEqual(status["report"], report.decode())
+        self.assertEqual(status["evidence"], evidence.decode())
+        with self.assertRaisesRegex(ValueError, "different SHA"):
+            attempt.request(self.directory, "published", FIRST, "b" * 40)
+        (self.path / "report.txt").write_bytes(b"changed claim\n")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            attempt.request(self.directory, "show")
+
+    def test_inspect_or_interrupted_attempt_cannot_claim_publication(self):
+        inspect = dict(self.manifest, plan=edit_plan(mode="inspect", write=[]))
+        for manifest, state in ((inspect, "complete"), (self.manifest, "interrupted")):
+            attempt.set_status(self.path, manifest, state)
+            with self.subTest(state=state), self.assertRaisesRegex(ValueError, "verified edit"):
+                attempt.request(self.directory, "claim")
+            self.assertFalse((self.path / "publication.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

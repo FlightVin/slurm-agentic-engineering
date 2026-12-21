@@ -3,7 +3,7 @@
 This harness lets an AI agent on your laptop run a research study on **CMU Babel**. The agent can
 be **OpenAI Codex**, **Claude Code** or **Google Antigravity** ([`docs/PLATFORMS.md`](docs/PLATFORMS.md)).
 The agent plans the work, submits Slurm jobs pinned to a commit, gives code changes to tinkers
-(Claude Code agents on compute nodes), brings small results home, and keeps the scientific state
+(Codex or Claude Code agents on compute nodes), brings small results home, and keeps the scientific state
 in a few short documents. Slurm stays the only source of truth for job status.
 
 It ships tuned for Babel: the config template and the cluster card hold Babel's measured pools,

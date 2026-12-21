@@ -23,8 +23,9 @@ done
 rc=0
 for t in "bash tests/test-preamble.sh" "bash tests/test-cli.sh" "python3 tests/test_reset_project.py" \
          "python3 tests/test_migrate_workspace.py" "bash tests/test-workspace.sh" "bash tests/test-e2e-local.sh" "bash tests/test-context.sh" \
-         "python3 tests/test_platforms.py" "python3 tests/test_worker_runner.py" "python3 tests/test_watch_delivery.py" \
-         "python3 tests/test_topup_recovery.py" "python3 tests/test_babel_guard.py"; do
+         "python3 tests/test_platforms.py" "python3 tests/test_worker_runner.py" "python3 tests/test_worker_provider.py" \
+         "python3 tests/test_worker_workflow.py" "python3 tests/test_watch_delivery.py" \
+         "python3 tests/test_topup_recovery.py" "python3 tests/test_standby_pool.py" "python3 tests/test_babel_guard.py"; do
     if out=$(env -i PATH="$sandbox/bin:$PATH" HOME="$sandbox/home" TMPDIR="$sandbox/tmp" \
              USER=ae-test LOGNAME=ae-test LANG="${LANG:-C}" PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1 \
              GIT_AUTHOR_NAME="AE Test" GIT_AUTHOR_EMAIL=ae-test@example.invalid \

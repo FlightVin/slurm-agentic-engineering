@@ -18,6 +18,7 @@
 #                 [--when-complete REGEX:N:LABEL]  one event when N matching expids are COMPLETED
 #                 [--max-errors N]             give up after N failed checks in a row
 #                 [--event-json]               experimental delivery for disposable fixtures
+#                 [--pending-json]             read pending delivery without polling
 #                 [--receipt ID]               offline receipt for one delivered JSON event
 #   --once        one check; prints events (exit 0) or nothing (exit 3; a failed check also
 #                 exits 3, with a message on stderr)
@@ -46,7 +47,7 @@ WS_DIE_CODE=2   # a setup error exits 2: 1 must never look like an event or a tr
 # shellcheck source=../lib/workspace.sh
 . "$AE_DIR/lib/workspace.sh" || { echo "ae-watch: cannot load $AE_DIR/lib/workspace.sh" >&2; exit 2; }
 
-ONCE=0; IV=180; MAXH=15; SUPPRESS=""; WHEN=(); WS_FLAG=""; MAXERR=""
+ONCE=0; IV=180; MAXH=15; SUPPRESS=""; WHEN=(); WS_FLAG=""; MAXERR=""; STATIC_CONFIG=0
 DELIVERY=""; RECEIPT=""; POLL_ARGS=0; delivery_index=0; original_args=("$@")
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -54,7 +55,7 @@ while [ $# -gt 0 ]; do
             [ -z "$WS_FLAG" ] || { echo "ae-watch: the workspace is given twice" >&2; exit 2; }
             case "$1" in --workspace=*) WS_FLAG="${1#*=}"; shift;;
                          *) [ -n "${2:-}" ] || { echo "ae-watch: $1 needs a workspace path" >&2; exit 2; }; WS_FLAG="$2"; shift 2;; esac;;
-        --event-json|--receipt|--delivery-worker|--text-worker)
+        --event-json|--pending-json|--receipt|--delivery-worker|--text-worker)
             [ -z "$DELIVERY" ] || { echo "ae-watch: choose one delivery option" >&2; exit 2; }
             DELIVERY="$1"
             delivery_index=$((${#original_args[@]} - $#))
@@ -65,6 +66,7 @@ while [ $# -gt 0 ]; do
             fi
             shift;;
         --once) POLL_ARGS=1; ONCE=1; shift;;
+        --static-config) POLL_ARGS=1; STATIC_CONFIG=1; shift;;
         --interval|--max-hours|--suppress-done|--when-complete|--max-errors)
             POLL_ARGS=1
             [ $# -ge 2 ] && [ -n "$2" ] || { echo "ae-watch: $1 needs a value" >&2; exit 2; }
@@ -87,6 +89,10 @@ if [ "$DELIVERY" = --receipt ]; then
     [ "$POLL_ARGS" = 0 ] || { echo "ae-watch: --receipt does not poll" >&2; exit 2; }
     exec python3 "$AE_DIR/lib/watch-delivery.py" "$REPO" "$AE_HOME" "$WATERMARK" receipt "$RECEIPT"
 fi
+if [ "$DELIVERY" = --pending-json ]; then
+    [ "$POLL_ARGS" = 0 ] || { echo "ae-watch: --pending-json does not poll" >&2; exit 2; }
+    exec python3 "$AE_DIR/lib/watch-delivery.py" "$REPO" "$AE_HOME" "$WATERMARK" pending
+fi
 if [ "$DELIVERY" = --event-json ]; then
     exec python3 "$AE_DIR/lib/watch-delivery.py" "$REPO" "$AE_HOME" "$WATERMARK" watch "$delivery_index" "$_s" "${original_args[@]}"
 fi
@@ -104,11 +110,27 @@ if [ "$DELIVERY" = --delivery-worker ]; then
     owner="${AE_WATCH_DELIVERY_OWNER:-}"
     [[ "$owner" =~ ^[0-9]+$ ]] && : <&"$owner" ||
         { echo "ae-watch: missing delivery owner" >&2; exit 2; }
+    relay_owner="${AE_WATCH_RELAY_OWNER:-}"
+    if [ -n "$relay_owner" ]; then
+        [[ "$relay_owner" =~ ^[0-9]+$ ]] && : <&"$relay_owner" || \
+            { echo "ae-watch: missing relay owner" >&2; exit 2; }
+        owner="$owner,$relay_owner"
+    fi
 fi
 [ -f "$AE_CONFIG" ] || { echo "ae-watch: no $AE_CONFIG (run ae -w <workspace> init)" >&2; exit 2; }
-_e=$(ws_config_syntax "$AE_CONFIG") || { echo "ae-watch: $AE_CONFIG is not valid bash ($_e)" >&2; exit 2; }
-# shellcheck disable=SC1090
-. "$AE_CONFIG"
+if [ "$STATIC_CONFIG" = 1 ]; then
+    parsed=$(ws_config_parse "$AE_CONFIG") || {
+        echo "ae-watch: --static-config requires plain assignments in $AE_CONFIG" >&2; exit 2;
+    }
+    AE_HOST=$(printf '%s\n' "$parsed" | awk -F '\t' '$1 == "V" && $2 == "AE_HOST" {v=$3} END {print v}')
+    [[ "$AE_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || {
+        echo "ae-watch: --static-config requires an SSH host alias in AE_HOST" >&2; exit 2;
+    }
+else
+    _e=$(ws_config_syntax "$AE_CONFIG") || { echo "ae-watch: $AE_CONFIG is not valid bash ($_e)" >&2; exit 2; }
+    # shellcheck disable=SC1090
+    . "$AE_CONFIG"
+fi
 [ -n "${AE_HOST:-}" ] || { echo "ae-watch: AE_HOST not set" >&2; exit 2; }
 for v in "$IV" "$MAXH" "${MAXERR:-1}" "${AE_WATCH_FULL_EVERY:-10}" "${AE_WATCH_SSH_TIMEOUT:-120}" "${AE_WATCH_MAX_SECONDS:-1}"; do
     case "$v" in ''|*[!0-9]*) v=0;; esac   # positive whole numbers: 0 or empty would poll Slurm in a busy loop
@@ -131,7 +153,7 @@ TMPD=$(mktemp -d) || { echo "ae-watch: mktemp failed" >&2; exit 2; }
 trap 'rm -rf "$TMPD"' EXIT
 TAB="$TMPD/table"; : > "$TAB"      # id|name|state of every ledger job, as last read from sacct
 # Slurm states after which a job changes only when someone requeues it.
-FINAL_RE='^(COMPLETED|FAILED|CANCELLED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL|BOOT_FAIL|DEADLINE|REVOKED)'
+FINAL_RE='^(COMPLETED|FAILED|CANCELLED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL|BOOT_FAIL|DEADLINE|REVOKED)$'
 LIVE_STATES="PD,R,S,CG,CF,PR,RQ,RH,RF,RD,SE,ST,RS,SI,SO"
 
 # Keep the lease in the watcher. A killed SSH subprocess or timer must not keep it.
@@ -140,16 +162,12 @@ without_lease() (
     exec "$@"
 )
 
-# bounded <secs> <command...>: run it, but stop it after <secs> (macOS has no timeout(1)).
+# Keep the timeout and owner check active even when SSH ignores TERM.
 bounded() {
     local t="$1"; shift
-    without_lease "$@" > "$TMPD/out" 2> "$TMPD/err" < /dev/null & local pid=$!
-    # The watchdog holds no pipe of ours (a stray sleep would keep a reader of our output waiting),
-    # and takes its sleep with it when it is stopped.
-    ( eval "exec $lease>&-"; sleep "$t" & sp=$!; trap 'kill $sp 2>/dev/null; exit 0' TERM; wait $sp; kill -TERM "$pid" 2>/dev/null ) \
-        > /dev/null 2>&1 < /dev/null & local wd=$!
-    wait "$pid" 2>/dev/null; local rc=$?
-    kill -TERM "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
+    without_lease python3 "$AE_DIR/lib/watch-delivery.py" --query "$t" "$owner" "$@" \
+        > "$TMPD/out" 2> "$TMPD/err" < /dev/null
+    local rc=$?
     cat "$TMPD/out"; return $rc
 }
 
@@ -166,36 +184,56 @@ check() {
     local full=0 q
     [ $((cycle % FULL_EVERY)) -eq 0 ] && full=1
     if [ "$full" = 1 ]; then q=$(paste -sd, - < "$TMPD/all")
-    else q=$(awk -F'|' -v re="$FINAL_RE" 'FILENAME == ARGV[1] { s = $3; sub(/ .*/, "", s); if (s ~ re) done[$1] = 1; next }
+    else q=$(awk -F'|' -v re="$FINAL_RE" 'FILENAME == ARGV[1] { if ($3 ~ re) done[$1] = 1; next }
                                           !($1 in done)' "$TAB" "$TMPD/all" | paste -sd, -); fi
     # One ssh call: this user's live jobs (to see a requeued job again) and sacct for the rest.
     local cmd="I='$q'"
     # (plain job ids only: a pending array job prints 123_[1-5], which sacct may refuse)
     # (a failed squeue fails the check: an unreadable queue is never "nothing live")
     [ "$full" = 1 ] || cmd="$cmd; L=\$(squeue -h -u \$USER -t $LIVE_STATES -o %i) || exit 3; L=\$(printf '%s\\n' \"\$L\" | grep -E '^[0-9]+\$' | paste -sd, -); [ -z \"\$L\" ] || I=\"\${I:+\$I,}\$L\""
-    cmd="$cmd; [ -n \"\$I\" ] || exit 0; sacct -X -n -P -o JobID,JobName,State -j \"\$I\""
+    cmd="$cmd; [ -n \"\$I\" ] || exit 0; F=JobID,JobName,State%64; if sacct --helpformat | grep -qw Restarts; then F=\$F,Restarts; fi; sacct -X -n -P -o \"\$F\" -j \"\$I\""
     # a failed check makes the next one a full check (cycle stays at a multiple of FULL_EVERY)
     bounded "$SSH_TIMEOUT" ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$AE_HOST" "$cmd" > "$TMPD/sacct" \
         || { cycle=0; return 1; }
     cycle=$((cycle + 1))
     # The table: a full check replaces it; an incremental one updates the rows it read. Only this
     # workspace's jobs (the ledger's ids) enter it.
-    awk -F'|' 'FILENAME == ARGV[1] { own[$0] = 1; next } ($1 in own) && NF >= 3' "$TMPD/all" "$TMPD/sacct" > "$TMPD/new"
+    awk -F'|' 'BEGIN { OFS = FS }
+        FILENAME == ARGV[1] { own[$0] = 1; next }
+        ($1 in own) && NF >= 3 {
+            sub(/^[[:space:]]+/, "", $3)
+            sub(/[[:space:]].*/, "", $3)
+            sub(/\+$/, "", $3)
+            print
+        }' "$TMPD/all" "$TMPD/sacct" > "$TMPD/new"
     if [ "$full" = 1 ]; then cp "$TMPD/new" "$TAB"
     else awk -F'|' 'FILENAME == ARGV[1] { n[$1] = $0; next } !($1 in n) { print } END { for (i in n) print n[i] }' "$TMPD/new" "$TAB" > "$TMPD/merged"
          mv "$TMPD/merged" "$TAB"; fi
     sort -t'|' -k1,1n -o "$TAB" "$TAB"
     local ev="" id name st key
-    # failures: every terminal non-COMPLETED attempt, once (one awk pass against the watermark)
-    awk -F'|' 'FILENAME == ARGV[1] { seen[$0] = 1; next }
-        { st = $3; sub(/ .*/, "", st)
-          if (st == "" || st ~ /^(PENDING|RUNNING|REQUEUED|REQUEUE_HOLD|PREEMPTED|COMPLETING|COMPLETED|SUSPENDED|CONFIGURING|RESIZING)$/) next
-          k = "F:" $1 ":" st; if (!(k in seen)) { seen[k] = 1; print $1 "|" $2 "|" st } }' "$WM" "$TAB" > "$TMPD/fails"
-    while IFS='|' read -r id name st; do
+    # A preemption may requeue the job. Treat its transition separately from a failure.
+    awk -F'|' -v final="$FINAL_RE" 'FILENAME == ARGV[1] { seen[$0] = 1; next }
+        { st = $3
+          n = $4 ~ /^[0-9]+$/ ? $4 + 0 : 0
+          if (n > 0 && !(("R:" $1 ":" n) in seen)) {
+              k = "R:" $1 ":" n; seen[k] = 1; print k "|restarted|" $1 "|" $2 "|RESTARTED|" n
+          }
+          if (st == "PREEMPTED") { k = "P:" $1; kind = "preempted" }
+          else if (st ~ final && st != "COMPLETED") { k = "F:" $1 ":" st; kind = "failed" }
+          else next
+          if (n > 0) k = k ":" n
+          if (!(k in seen)) { seen[k] = 1; print k "|" kind "|" $1 "|" $2 "|" st "|" n } }' \
+          "$WM" "$TAB" > "$TMPD/fails"
+    local kind restart
+    while IFS='|' read -r key kind id name st restart; do
         [ -n "$id" ] || continue
-        echo "F:$id:$st" >> "$WM" || [ "$DELIVERY" != --delivery-worker ] || return 2
-        if [ "$DELIVERY" = --delivery-worker ]; then printf 'failed\0%s\0%s\0%s\0' "$id" "$name" "$st" >> "$PAYLOAD" || return 2; fi
-        ev="$ev FAIL $name($id)=$st;"
+        echo "$key" >> "$WM" || [ "$DELIVERY" != --delivery-worker ] || return 2
+        if [ "$DELIVERY" = --delivery-worker ]; then printf '%s\0%s\0%s\0%s\0%s\0' "$kind" "$id" "$name" "$st" "$restart" >> "$PAYLOAD" || return 2; fi
+        case "$kind" in
+            failed) ev="$ev FAIL $name($id)=$st;";;
+            preempted) ev="$ev PREEMPTED $name($id);";;
+            restarted) ev="$ev RESTARTED $name($id) attempt $restart;";;
+        esac
     done < "$TMPD/fails"
     # completions: the LATEST submission of each experiment, by ledger order, is COMPLETED. Its
     # state comes from Slurm; when accounting does not list it yet (a resubmission seconds old),
@@ -209,15 +247,20 @@ check() {
              while (match(r, /"expid":"[^"]*",/)) { last[substr(r, RSTART + 9, RLENGTH - 11)] = j; r = substr(r, RSTART + RLENGTH) } }
          END { for (e in last) if (last[e] != "") print last[e] }' "$LEDGER" > "$TMPD/lastids"
     awk -F'|' 'FILENAME == ARGV[1] { want[$1] = 1; next } ($1 in want)' "$TMPD/lastids" "$TAB" > "$TMPD/latest"
-    awk -F'|' 'FILENAME == ARGV[1] { seen[$0] = 1; next } $3 ~ /^COMPLETED/ && !(("C:" $2 ":" $1) in seen)' "$WM" "$TMPD/latest" > "$TMPD/done"
+    awk -F'|' 'FILENAME == ARGV[1] { seen[$0] = 1; next }
+        $3 == "COMPLETED" {
+          k = "C:" $2 ":" $1; n = $4 ~ /^[0-9]+$/ ? $4 + 0 : 0
+          if (n > 0) k = k ":" n
+          if (!(k in seen)) print $1 "|" $2 "|" $3 "|" n "|" k
+        }' "$WM" "$TMPD/latest" > "$TMPD/done"
     # Completions: at most 25 on the line (the watermark records them all); failures and group
     # events are never cut.
     local ndone=0 more=0
-    while IFS='|' read -r id name st; do
+    while IFS='|' read -r id name st restart key; do
         [ -n "$id" ] || continue
-        echo "C:$name:$id" >> "$WM" || [ "$DELIVERY" != --delivery-worker ] || return 2
+        echo "$key" >> "$WM" || [ "$DELIVERY" != --delivery-worker ] || return 2
         if [ -n "$SUPPRESS" ] && echo "${name#ae-}" | grep -qE -- "$SUPPRESS"; then continue; fi
-        if [ "$DELIVERY" = --delivery-worker ]; then printf 'completed\0%s\0%s\0%s\0' "$id" "$name" "COMPLETED" >> "$PAYLOAD" || return 2; fi
+        if [ "$DELIVERY" = --delivery-worker ]; then printf 'completed\0%s\0%s\0%s\0%s\0' "$id" "$name" "$st" "$restart" >> "$PAYLOAD" || return 2; fi
         ndone=$((ndone + 1))
         if [ "$ndone" -le 25 ]; then ev="$ev DONE $name($id);"; else more=$((more + 1)); fi
     done < "$TMPD/done"
@@ -227,11 +270,11 @@ check() {
     for w in "${WHEN[@]:-}"; do
         [ -n "$w" ] || continue
         re=${w%%:*}; n=${w#*:}; label=${n#*:}; n=${n%%:*}
-        c=$(awk -F'|' '$3 ~ /^COMPLETED/ {print $2}' "$TMPD/latest" | sed 's/^ae-//' | grep -cE -- "$re")
+        c=$(awk -F'|' '$3 == "COMPLETED" {print $2}' "$TMPD/latest" | sed 's/^ae-//' | grep -cE -- "$re")
         key="G:$label"
         if [ "$c" -ge "$n" ] && ! grep -qxF "$key" "$WM"; then
             echo "$key" >> "$WM" || [ "$DELIVERY" != --delivery-worker ] || return 2
-            if [ "$DELIVERY" = --delivery-worker ]; then printf 'group\0%s\0%s\0%s\0' "$label" "$c" "$n" >> "$PAYLOAD" || return 2; fi
+            if [ "$DELIVERY" = --delivery-worker ]; then printf 'group\0%s\0%s\0%s\0\0' "$label" "$c" "$n" >> "$PAYLOAD" || return 2; fi
             ev="$ev ALL-COMPLETE $label ($c/$n);"
         fi
     done
@@ -239,8 +282,7 @@ check() {
 }
 
 owner_alive() {
-    python3 -c 'import select, sys
-sys.exit(bool(select.select([int(sys.argv[1])], [], [], float(sys.argv[2]))[0]))' "$owner" "$1"
+    without_lease python3 "$AE_DIR/lib/watch-delivery.py" --alive "$owner" "$1"
 }
 
 errs=0; since=""

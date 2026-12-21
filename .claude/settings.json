@@ -60,7 +60,13 @@
       "Bash(python3 slurm-agentic-engineering/tests/test_worker_runner.py)",
       "Bash(python3 slurm-agentic-engineering/tests/test_watch_delivery.py)",
       "Bash(python3 slurm-agentic-engineering/tests/test_topup_recovery.py)",
-      "Bash(python3 slurm-agentic-engineering/tests/test_babel_guard.py)"
+      "Bash(python3 slurm-agentic-engineering/tests/test_babel_guard.py)",
+      "Bash(python3 tests/test_worker_provider.py)",
+      "Bash(python3 tests/test_worker_workflow.py)",
+      "Bash(python3 tests/test_standby_pool.py)",
+      "Bash(python3 slurm-agentic-engineering/tests/test_worker_provider.py)",
+      "Bash(python3 slurm-agentic-engineering/tests/test_worker_workflow.py)",
+      "Bash(python3 slurm-agentic-engineering/tests/test_standby_pool.py)"
     ]
   }
 }

@@ -17,6 +17,9 @@ from pathlib import Path
 
 EXP = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
 JOB = re.compile(r"[1-9][0-9]*")
+GPU_TRES = re.compile(r"(?:gres[:/])?gpu(?::([A-Za-z0-9_.-]+))?[:=]([0-9]+)", re.I)
+ALLOCATING = {"RUNNING", "SUSPENDED", "COMPLETING", "CONFIGURING", "RESIZING", "SIGNALING", "STAGE_OUT"}
+MOVABLE = {"None", "Priority", "Resources", "QOSMaxGRESPerUser"}
 
 
 def replace(path, payload):
@@ -86,7 +89,7 @@ def new_ledger_jobs(ledger, intent):
     return jobs
 
 
-def resolve(path, ledger, job):
+def resolve(path, ledger, job, *route):
     intent = pending(path)
     if intent is None:
         raise ValueError("no pending submission to resolve")
@@ -98,6 +101,11 @@ def resolve(path, ledger, job):
     else:
         if not JOB.fullmatch(job) or jobs != {job}:
             raise ValueError("the resolved job is not the only new experiment ledger entry")
+        if route:
+            if len(route) != 2 or any(not EXP.fullmatch(part) for part in route) or route[0] == route[1]:
+                raise ValueError("invalid top-up routing evidence")
+            routing = {"expid": experiment, "job_id": job, "submitted_partition": route[0], "wanted_partition": route[1]}
+            replace(path / "routing-notice.json", json.dumps(routing).encode())
         key = intent.get("receipt_key", "done")
         if not re.fullmatch(r"done(?:-[0-9a-f]{64})?", key):
             raise ValueError("invalid submission receipt key")
@@ -177,8 +185,11 @@ def supervise(command, path, lease, generation, stop_request):
 
 def watchdog(liveness, lease, generation, stop_path, *command):
     owner = int(liveness)
-    if select.select([owner], [], [], 0)[0] or Path(stop_path).exists():
+    stop_path = Path(stop_path)
+    if select.select([owner], [], [], 0)[0] or stop_path.exists():
         return 0
+    identity = {"generation": stop_path.name.removeprefix("stop-"), "pid": os.getpid()}
+    replace(stop_path.parent / "watchdog.json", json.dumps(identity).encode())
     reader, writer = os.pipe()
     env = dict(os.environ, AE_TOPUP_WATCHDOG=str(reader))
     try:
@@ -191,30 +202,105 @@ def watchdog(liveness, lease, generation, stop_path, *command):
         os.close(reader)
     try:
         while proc.poll() is None:
-            if Path(stop_path).exists() or select.select([owner], [], [], 0.2)[0]:
-                stop(proc)
+            if stop_path.exists() or select.select([owner], [], [], 0.2)[0]:
                 return 0
         return proc.returncode
     finally:
         os.close(writer)
+        # Let run_child observe EOF and reap its own process group before
+        # considering a forced stop of the controller group.
         if proc.poll() is None:
-            stop(proc)
+            try:
+                proc.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                stop(proc)
 
 
-def run_child(watchdog, *command):
+def run_child(watchdog, *command, timeout=None):
     owner = int(watchdog)
     if select.select([owner], [], [], 0)[0]:
         return 4
+    deadline = None if timeout is None else time.monotonic() + timeout
     proc = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL)
     try:
         while proc.poll() is None:
-            if select.select([owner], [], [], 0.2)[0]:
+            expired = deadline is not None and time.monotonic() >= deadline
+            if expired or select.select([owner], [], [], 0.2)[0]:
                 stop(proc)
                 return 4
         return proc.returncode
     finally:
         if proc.poll() is None:
             stop(proc)
+
+
+def gpu_count(tres):
+    untyped, typed = [], []
+    for entry in re.sub(r"\([^()]*\)", "", tres).split(","):
+        match = GPU_TRES.fullmatch(entry)
+        if match:
+            (typed if match[1] else untyped).append(int(match[2]))
+        elif re.match(r"(?:gres[:/])?gpu(?:[:=]|$)", entry, re.I):
+            raise ValueError("unrecognized GPU request")
+    if len(untyped) > 1 or (untyped and typed and untyped[0] != sum(typed)):
+        raise ValueError("inconsistent GPU request")
+    return untyped[0] if untyped else sum(typed)
+
+
+def idle_move(main, general, quota, cap, queue, ledger):
+    """Find one owned pending GPU job that fits available general capacity."""
+    rows = [row.split("|") for row in sys.stdin.read().splitlines() if row]
+    gen = [row for row in rows if row[1] == general]
+    if int(cap) and len(gen) >= int(cap):
+        return
+    allocated = sum(gpu_count(r[5]) * int(r[6]) for r in gen if r[2] in ALLOCATING)
+    available = int(quota) - allocated
+    if available <= 0:
+        return
+
+    def eligible(r):
+        return r[2] == "PENDING" and r[3] in MOVABLE and r[7] in ("", "NULL", "(null)")
+
+    if any(eligible(row) and 0 < gpu_count(row[5]) * int(row[6]) <= available for row in gen):
+        return
+    latest = {}
+    for line in ledger_bytes(ledger).splitlines():
+        record = json.loads(line)
+        latest[record["expid"]] = record["jobid"]
+    candidates = {row[0]: row for row in rows if row[1] == main and eligible(row)
+                  and JOB.fullmatch(row[0]) and 0 < gpu_count(row[5]) * int(row[6]) <= available}
+    for line in queue.read_text().splitlines():
+        exp = line.split("|", 1)[0]
+        job = latest.get(exp)
+        if job in candidates and candidates[job][4] == f"ae-{exp}":
+            print(f"{job}|{exp}|{allocated}")
+            return
+
+
+def active_generation(path):
+    try:
+        with (path / "active").open("r", encoding="ascii") as generation:
+            try:
+                fcntl.flock(generation, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                current = generation.read()
+            else:
+                return None
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch(r"[0-9a-f]{32}", current):
+        raise ValueError("invalid active top-up generation")
+    return current
+
+
+def watchdog_pid(path, current):
+    if not current:
+        return None
+    try:
+        record = json.loads((path / "watchdog.json").read_bytes())
+    except FileNotFoundError:
+        return None
+    return record["pid"] if record["generation"] == current else None
 
 
 def main(repo, workspace, ledger, operation, *args):
@@ -233,7 +319,7 @@ def main(repo, workspace, ledger, operation, *args):
                 raise ValueError("invalid submission receipt key")
             begin(path, ledger, args[0], key)
         else:
-            if not JOB.fullmatch(args[0]):
+            if not (len(args) == 1 and args[0] == "confirmed-absent") and not (args and JOB.fullmatch(args[0])):
                 raise ValueError("missing scheduler job ID")
             resolve(path, ledger, *args)
         return 0
@@ -245,23 +331,18 @@ def main(repo, workspace, ledger, operation, *args):
         except BlockingIOError:
             active = True
         if operation == "status":
+            current = active_generation(path) if active else None
             queue = path / "queue"
             digest = hashlib.sha256(queue.read_bytes()).hexdigest() if queue.exists() else None
-            print(json.dumps({"schema": 1, "active": active, "pending": pending(path), "queue_sha256": digest}))
+            routing = path / "routing-notice.json"
+            print(json.dumps({"schema": 1, "active": active, "pending": pending(path), "queue_sha256": digest,
+                              "watchdog_pid": watchdog_pid(path, current),
+                              "last_route_mismatch": json.loads(routing.read_bytes()) if routing.is_file() else None}))
         elif operation == "stop":
             if active:
-                try:
-                    with (path / "active").open("r", encoding="ascii") as generation:
-                        try:
-                            fcntl.flock(generation, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        except BlockingIOError:
-                            current = generation.read()
-                        else:
-                            raise ValueError("top-up lease has no running generation; no stop was recorded")
-                except FileNotFoundError:
+                current = active_generation(path)
+                if not current:
                     raise ValueError("top-up lease is starting or finishing; no stop was recorded")
-                if not re.fullmatch(r"[0-9a-f]{32}", current):
-                    raise ValueError("invalid active top-up generation")
                 replace(path / f"stop-{current}", b"requested\n")
         elif active:
             raise ValueError("another durable top-up owns the workspace lease")
@@ -307,6 +388,11 @@ if __name__ == "__main__":
             sys.exit(bool(select.select([int(sys.argv[2])], [], [], float(sys.argv[3]))[0]))
         if sys.argv[1] == "child":
             sys.exit(run_child(*sys.argv[2:]))
+        if sys.argv[1] == "bounded":
+            sys.exit(run_child(*sys.argv[2:], timeout=120))
+        if sys.argv[1] == "idle":
+            idle_move(*sys.argv[2:6], *(Path(value) for value in sys.argv[6:]))
+            sys.exit(0)
         sys.exit(main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:]))
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"durable top-up: {error}")

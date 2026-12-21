@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Persist and replay watcher deliveries for an explicitly selected fixture."""
+"""Persist and replay scheduler deliveries for one workspace."""
 import fcntl
 import hashlib
 import json
 import os
 import re
+import select
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
+
+sys.dont_write_bytecode = True
+from watch_state import read_state, replace_state, state_for
 
 
 def output(kind, status, **data):
@@ -17,44 +23,67 @@ def output(kind, status, **data):
     return status
 
 
-def replace_state(path, state):
-    fd, tmp = tempfile.mkstemp(prefix=".delivery-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(state, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-        fd_dir = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(fd_dir)
-        finally:
-            os.close(fd_dir)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
-
-
 def read_events(path):
     fields = path.read_bytes().decode("utf-8", "surrogateescape").split("\0")
-    if fields.pop() or len(fields) % 4:
+    if fields.pop() or len(fields) % 5:
         raise ValueError("incomplete event records")
     events = []
-    for kind, a, b, c in zip(fields[::4], fields[1::4], fields[2::4], fields[3::4]):
+    for kind, a, b, c, attempt in zip(*(fields[i::5] for i in range(5))):
         if kind == "group":
             events.append({"type": kind, "label": a, "completed": int(b), "target": int(c)})
-        elif kind in ("failed", "completed") and re.fullmatch(r"[0-9]+", a):
-            events.append({"type": kind, "job_id": a, "name": b, "state": c})
+        elif kind in ("failed", "completed", "preempted", "restarted") and re.fullmatch(r"[0-9]+", a):
+            event = {"type": kind, "job_id": a, "name": b, "state": c}
+            if attempt and attempt != "0":
+                event["restarts"] = int(attempt)
+            events.append(event)
         else:
             raise ValueError("invalid event record")
     return events
 
 
+def kill_group(proc, signum):
+    try:
+        os.killpg(proc.pid, signum)
+    except ProcessLookupError:
+        pass
+
+
+def owner_fds(value):
+    return [int(fd) for fd in value.split(",") if fd]
+
+
+def bounded_query(seconds, owner, *argv):
+    owner = owner_fds(owner)
+    deadline = time.monotonic() + int(seconds)
+    if select.select(owner, [], [], 0)[0]:
+        return 124
+    proc = subprocess.Popen(argv, start_new_session=True)
+    try:
+        while proc.poll() is None:
+            left = deadline - time.monotonic()
+            if left <= 0 or select.select(owner, [], [], min(0.1, left))[0]:
+                return 124
+        return proc.returncode
+    finally:
+        if proc.returncode is None:
+            kill_group(proc, signal.SIGTERM)
+            try:
+                proc.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                pass
+            kill_group(proc, signal.SIGKILL)
+            proc.wait()
+
+
 def run_watcher(command, env, lease):
+    relay_owner = owner_fds(env.get("AE_WATCH_RELAY_OWNER", ""))
+    if len(relay_owner) > 1 or any(fd < 3 or not stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in relay_owner):
+        raise ValueError("invalid relay owner descriptor")
     owner, liveness = os.pipe()
     env["AE_WATCH_DELIVERY_OWNER"] = str(owner)
     try:
         proc = subprocess.Popen(["bash", *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                start_new_session=True, env=env, pass_fds=(lease, owner))
+                                start_new_session=True, env=env, pass_fds=(lease, owner, *relay_owner))
     except BaseException:
         os.close(liveness)
         raise
@@ -131,14 +160,15 @@ def receipt(identifier, state_path, state):
 def main(repo, workspace, watermark, operation, *args):
     os.umask(0o077)
     workspace = workspace.resolve(strict=True)
-    workspace_id = hashlib.sha256(os.fsencode(workspace)).hexdigest()
-    git_path = subprocess.check_output(
-        ["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-path", f"ae-watch/{workspace_id}"],
-        text=True, timeout=5,
-    ).rstrip("\n")
-    state_dir = Path(git_path)
-    state_dir.mkdir(parents=True, exist_ok=True)
+    _, state_dir = state_for(repo, workspace)
     path = state_dir / "delivery.json"
+    if operation == "pending":
+        try:
+            pending = read_state(path)["pending"]
+        except FileNotFoundError:
+            pending = None
+        return output("event", 0, **pending["delivery"]) if pending else output("empty", 0)
+    state_dir.mkdir(parents=True, exist_ok=True)
     lease = os.open(state_dir / "lease", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         try:
@@ -157,14 +187,11 @@ def main(repo, workspace, watermark, operation, *args):
             os.set_inheritable(lease, True)
             os.execvpe("bash", ["bash", args[0], "--text-worker", *args[1:]], env)
         try:
-            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
-                state = json.load(f)
+            state = read_state(path)
         except FileNotFoundError:
             known = watermark.read_bytes() if watermark.exists() else b""
             state = {"schema": 1, "pending": None, "watermark": known.decode("utf-8", "surrogateescape"),
                      "last_receipt": None}
-        if state["schema"] != 1:
-            raise ValueError("incompatible watcher state")
         if operation == "receipt":
             return receipt(args[0], path, state)
         return watch(args[1:], int(args[0]) + 1, workspace, lease, path, state)
@@ -179,6 +206,10 @@ def interrupted(_signum, _frame):
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupted)
     try:
+        if sys.argv[1] == "--query":
+            sys.exit(bounded_query(*sys.argv[2:]))
+        if sys.argv[1] == "--alive":
+            sys.exit(bool(select.select(owner_fds(sys.argv[2]), [], [], float(sys.argv[3]))[0]))
         sys.exit(main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:]))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         sys.exit(output("error", 2, message=f"watcher delivery unavailable ({type(error).__name__})"))

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Workspace selection for the opt-in local Codex notification relay.
+set -uo pipefail
+AE_PROG=ae-relay
+die() { echo "ae-relay: $*" >&2; exit 2; }
+_s="$0"
+while [ -L "$_s" ]; do
+    _t=$(readlink "$_s")
+    case "$_t" in /*) _s="$_t";; *) _s="$(dirname "$_s")/$_t";; esac
+done
+AE_DIR="$(cd "$(dirname "$_s")/.." && pwd)"
+if [ "$#" -lt 3 ] || { [ "$1" != -w ] && [ "$1" != --workspace ]; }; then
+    die "usage: ae-relay -w <workspace> (status | run [watch options] | inbox [ID] | handled ID)"
+fi
+. "$AE_DIR/lib/workspace.sh" || exit 2
+ws_clear_git_overrides
+ws_select "$2"
+ws_require
+shift 2
+exec python3 "$AE_DIR/lib/watch-relay.py" "$REPO" "$AE_HOME" "$AE_DIR/bin/ae-watch" "$@"

@@ -29,7 +29,7 @@ har_status=$(git -C "$H" status --porcelain --untracked-files=no) || exit 2
     { echo "fixture requires clean tracked harness inputs" >&2; exit 2; }
 HARNESS_SHA=$(git -C "$H" rev-parse HEAD) || exit 2
 umask 077
-T=$(mktemp -d "${IT_LOCAL_TMPDIR:-/tmp}/ae-it.XXXXXXXX") || exit 2
+T=$(mktemp -d "${IT_LOCAL_TMPDIR:-${TMPDIR:-/tmp}}/ae-it.XXXXXXXX") || exit 2
 T=$(cd "$T" && pwd -P) || exit 2
 printf "private fixture manifest directory: %s\n" "$T"
 policy_user=$(python3 "$H/tests/integration/babel_guard.py" snapshot-policy "$IT_POLICY_FILE" "$T/policy.json") || exit 2
@@ -39,17 +39,18 @@ AE_IT_REAL_SSH=$(command -v ssh) || exit 2
 AE_IT_REAL_SCP=$(command -v scp) || exit 2
 PYTHON=$(command -v python3) || exit 2
 export AE_IT_REAL_SSH AE_IT_REAL_SCP
-export AE_IT_SOCKET="$T/m"
-# OpenSSH adds a temporary suffix when opening a multiplexed connection.
-"$PYTHON" -c 'import os,sys; sys.exit(len(os.fsencode(sys.argv[1])) > 80)' "$AE_IT_SOCKET" ||
-    { echo "fixture needs a short local temporary directory" >&2; exit 2; }
+export AE_IT_SOCKET_DIR="$T"
+# Anchor the short relative socket name in the private fixture directory for
+# every SSH process. OpenSSH adds its own suffix while creating the socket.
 OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ForwardAgent=no
       -o ClearAllForwardings=yes -o PermitLocalCommand=no -o ConnectTimeout=8
-      -o ServerAliveInterval=8 -o ServerAliveCountMax=2 -o ControlMaster=no -o "ControlPath=$AE_IT_SOCKET")
+      -o ServerAliveInterval=8 -o ServerAliveCountMax=2 -o ControlMaster=no -o ControlPath=./m)
+fixture_ssh() ( cd "$T" && exec "$AE_IT_REAL_SSH" "$@"; )
+fixture_scp() ( cd "$T" && exec "$AE_IT_REAL_SCP" "${OPTS[@]}" "$@"; )
 rsh() {
     local command
     command=$("$PYTHON" "$H/tests/integration/babel_ssh.py" clean-remote "$*") || return 2
-    "$AE_IT_REAL_SSH" -n -T "${OPTS[@]}" babel "$command"
+    fixture_ssh -n -T "${OPTS[@]}" babel "$command"
 }
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 left() {
@@ -62,10 +63,15 @@ HOSTA=babel; PART=general; QOS=normal
 P="$T/project"; export AE_REPO="$P"
 HC="$P/slurm-agentic-engineering"; AE="$HC/bin/ae"
 WA="$P/research/ws-a"; WB="$P/research/ws-b"
-AE_IT_ROOT=""; ROOT_ACQUIRED=0; GUARD_READY=0; export AE_IT_ROOT
+AE_IT_ROOT=""; ROOT_ACQUIRED=0; GUARD_READY=0; topup_pid=""; export AE_IT_ROOT
 cleanup() {
     local result=$?
     trap - EXIT INT TERM HUP
+    if [ -n "$topup_pid" ]; then
+        "$HC/bin/ae-topup" -w research/ws-a --durable-stop >/dev/null 2>&1 || true
+        kill -TERM "$topup_pid" 2>/dev/null || true
+        wait "$topup_pid" 2>/dev/null || true
+    fi
     if [ -n "$AE_IT_ROOT" ]; then
         if [ "$GUARD_READY" = 1 ]; then
             if ! rsh "python3 '$AE_IT_ROOT/guard.py' cleanup" > "$T/cleanup.log" 2>&1; then
@@ -83,16 +89,16 @@ cleanup() {
             result=2
         fi
     fi
-    "$AE_IT_REAL_SSH" "${OPTS[@]}" -O exit babel >/dev/null 2>&1 || true
+    fixture_ssh "${OPTS[@]}" -O exit babel >/dev/null 2>&1 || true
     log "local fixture and manifest: $T"
     exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-alias_user=$("$AE_IT_REAL_SSH" -G "${OPTS[@]}" babel 2>/dev/null | awk '$1 == "user" {print $2}') || exit 2
+alias_user=$(fixture_ssh -G "${OPTS[@]}" babel 2>/dev/null | awk '$1 == "user" {print $2}') || exit 2
 [ "$alias_user" = "$policy_user" ] || { echo "Babel SSH alias selects an unapproved user" >&2; exit 2; }
-"$AE_IT_REAL_SSH" -o ControlMaster=yes -o ControlPersist=30 "${OPTS[@]}" -T -N -f babel ||
+fixture_ssh -o ControlMaster=yes -o ControlPersist=30 "${OPTS[@]}" -T -N -f babel ||
     { echo "cannot open private SSH connection" >&2; exit 2; }
 actual_user=$(rsh 'id -un') || exit 2
 [ "$actual_user" = "$policy_user" ] || { echo "Babel effective user differs from fixture policy" >&2; exit 2; }
@@ -109,14 +115,14 @@ ROOT_ACQUIRED=1
 mkdir -p "$HC" "$T/bin" || exit 2
 git -C "$H" archive "$HARNESS_SHA" -- bin lib scripts templates selftest config.example.sh tests/integration |
     tar xf - -C "$HC" || exit 2
-"$AE_IT_REAL_SCP" "${OPTS[@]}" "$HC/tests/integration/babel_guard.py" "babel:$AE_IT_ROOT/guard.py" &&
-    "$AE_IT_REAL_SCP" "${OPTS[@]}" "$HC/tests/integration/babel_placement.py" "babel:$AE_IT_ROOT/babel_placement.py" &&
-    "$AE_IT_REAL_SCP" "${OPTS[@]}" "$T/policy.json" "babel:$AE_IT_ROOT/policy.json" || exit 2
+fixture_scp "$HC/tests/integration/babel_guard.py" "babel:$AE_IT_ROOT/guard.py" &&
+    fixture_scp "$HC/tests/integration/babel_placement.py" "babel:$AE_IT_ROOT/babel_placement.py" &&
+    fixture_scp "$T/policy.json" "babel:$AE_IT_ROOT/policy.json" || exit 2
 GUARD_READY=1
 rsh "python3 '$AE_IT_ROOT/guard.py' preflight" || exit 2
 
 printf '#!/bin/bash\nexec %q %q "$@"\n' "$PYTHON" "$HC/tests/integration/babel_ssh.py" >"$T/bin/ssh"
-printf '#!/bin/bash\nexec %q ' "$AE_IT_REAL_SCP" >"$T/bin/scp"
+printf '#!/bin/bash\ncd %q || exit 2\nexec %q ' "$T" "$AE_IT_REAL_SCP" >"$T/bin/scp"
 printf '%q ' "${OPTS[@]}" >>"$T/bin/scp"
 printf '"$@"\n' >>"$T/bin/scp"
 chmod u+x "$T/bin/ssh" "$T/bin/scp" || exit 2
@@ -203,14 +209,41 @@ rsh "test -d '$RRA/jobs' && test -d '$RRB/jobs'" || exit 1
 
 echo "== submit the general parent and dependent"
 left >/dev/null || exit 1
-oa=$(cd "$HC" && "$AE" -w research/ws-a submit it-gpu) || exit 1
-expect "general parent submitted" 'grep -q "part=general  qos=normal  gpus=1" <<<"$oa"'
-left >/dev/null || exit 1
-od=$(cd / && "$AE" -w "$WA" submit it-dep --after it-gpu) || exit 1
-expect "general dependent submitted" 'grep -q "part=general  qos=normal  gpus=1" <<<"$od"'
+if [ "${IT_TOPUP_FLEET:-0}" = 1 ]; then
+    current=$(rsh "squeue --local --me -h -p general -o '%i'") || exit 1
+    used=$(awk 'NF && $0 !~ /^[0-9]/ {exit 1} NF {n++} END {print n+0}' <<<"$current") || exit 1
+    printf 'AE_MAX_SUBMIT=%s\n' "$((used + 1))" >>"$WA/project/config.sh"
+    printf '%s\n' 'it-gpu|main|-' 'it-dep|main|it-gpu' > "$WA/artifacts/it-fleet.txt"
+    "$HC/bin/ae-topup" -w research/ws-a --durable artifacts/it-fleet.txt 2 > "$T/topup.log" 2>&1 &
+    topup_pid=$!
+    fleet_result=1
+    while left >/dev/null && kill -0 "$topup_pid" 2>/dev/null; do
+        if grep -q '^TOPUP it-gpu job=.* -> general$' "$T/topup.log" &&
+           grep -q '^TOPUP it-dep job=.* -> general$' "$T/topup.log"; then
+            fleet_result=0
+            break
+        fi
+        sleep 1
+    done
+    "$HC/bin/ae-topup" -w research/ws-a --durable-stop || true
+    kill -TERM "$topup_pid" 2>/dev/null || true
+    wait "$topup_pid" 2>/dev/null || true
+    topup_pid=""
+    [ "$fleet_result" = 0 ] || { cat "$T/topup.log" >&2; exit 1; }
+else
+    oa=$(cd "$HC" && "$AE" -w research/ws-a submit it-gpu) || exit 1
+    expect "general parent submitted" 'grep -q "part=general  qos=normal  gpus=1" <<<"$oa"'
+    left >/dev/null || exit 1
+    od=$(cd / && "$AE" -w "$WA" submit it-dep --after it-gpu) || exit 1
+    expect "general dependent submitted" 'grep -q "part=general  qos=normal  gpus=1" <<<"$od"'
+fi
 JA=$(ledger_jobid "$WA/logs/LEDGER.jsonl" it-gpu); JD=$(ledger_jobid "$WA/logs/LEDGER.jsonl" it-dep)
-expect "the dependent carries afterany on its parent job" 'grep -q -- "--dependency=afterany:$JA$" <<<"$od"'
-SHA=$(git -C "$P" rev-parse HEAD); KEY=$(grep -o 'code=[0-9a-f]*' <<<"$oa" | cut -d= -f2)
+if [ "${IT_TOPUP_FLEET:-0}" != 1 ]; then
+    expect "the dependent carries afterany on its parent job" 'grep -q -- "--dependency=afterany:$JA$" <<<"$od"'
+fi
+SHA=$(git -C "$P" rev-parse HEAD)
+KEY=$(sed -n 's/.*"expid":"it-gpu".*"code":"\([0-9a-f]*\)".*/\1/p' "$WA/logs/LEDGER.jsonl" | head -1)
+[ -n "$KEY" ] || exit 1
 
 echo "== attended watcher with a shared deadline"
 TIME_LEFT=$(left) || exit 1

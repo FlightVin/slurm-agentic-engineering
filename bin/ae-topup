@@ -7,8 +7,9 @@
 # Each cycle (default every 300 s):
 #   1. submit the next entries while the destination pool is under its submit cap
 #      (AE_MAX_SUBMIT / AE_GEN_MAX_SUBMIT). `ae submit` places the job by its #EXP
-#      part=; if that differs from <dest>, the job is moved with `scontrol update`.
-#   2. no-idle rule (only with a second pool): if the gen pool has a free GPU and no
+#      part=. Legacy mode moves a job whose route differs from <dest>. Durable mode
+#      records the mismatch and waits for operator reconciliation.
+#   2. legacy no-idle rule (only with a second pool): if the gen pool has a free GPU and no
 #      runnable pending gen job, move the oldest runnable pending main-pool job named
 #      in the queue file to gen.
 # Prints one line per action (stdout = event stream for the orchestrator). Skips a cycle
@@ -88,15 +89,28 @@ case "$Q" in /*) ;; *) Q="$AE_HOME/$Q";; esac
 [ -f "$Q" ] || { echo "ae-topup: no queue file $Q" >&2; exit 2; }
 MAIN="$AE_PARTITION"; GEN="${AE_PARTITION_GEN:-}"
 MAIN_CAP="${AE_MAX_SUBMIT:-100}"; GEN_CAP="${AE_GEN_MAX_SUBMIT:-0}"; GEN_GPUS="${AE_GEN_MAX_GPUS:-0}"
+LIVE_STATES="PD,R,S,CG,CF,PR,RQ,RH,RF,RD,SE,ST,RS,SI,SO"
 DONE="$Q.done"
 if [ "$DURABLE" = 1 ]; then DONE="$AE_TOPUP_DIR/done"; fi
-touch "$DONE"
+touch "$DONE" || exit 2
 export AE_TOPUP_RECEIPTS="$RECEIPTS"
 watchdog_alive() { python3 "$AE_DIR/lib/topup-recovery.py" alive "$watchdog" "$1"; }
 run_child() { python3 "$AE_DIR/lib/topup-recovery.py" child "$watchdog" "$@"; }
-rsh() { run_child ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$AE_HOST" "$@"; }
-# own_ids: this workspace's job ids, '|'-delimited for matching against the snapshot.
-own_ids() { sed -n 's/.*"jobid":"\([0-9_]*\)".*/|\1|/p' "$LEDGER" 2>/dev/null; }
+rsh() {
+    python3 "$AE_DIR/lib/topup-recovery.py" bounded "$watchdog" \
+        ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$AE_HOST" "$@"
+}
+read_queue() {
+    if snap=$(rsh "squeue --local --me --array -t $LIVE_STATES -h -o '%i|%P|%T|%r|%j|%b|%D|%E'" 2>/dev/null) &&
+       awk -F'|' 'NF && (NF != 8 || $1 !~ /^[0-9]/ || $2 == "" || $3 == "" || $7 !~ /^[0-9]+$/) {exit 1}' <<<"$snap"; then
+        [ "${queue_unknown:-0}" = 0 ] || echo "TOPUP-QUEUE-RECOVERED scheduler query succeeded"
+        queue_unknown=0
+    else
+        [ "${queue_unknown:-0}" = 1 ] || echo "TOPUP-QUEUE-UNKNOWN scheduler query failed; submissions and moves paused"
+        queue_unknown=1
+        return 1
+    fi
+}
 # own_live <expid>: is this workspace's latest job for <expid> in the snapshot?
 own_live() {
     local j; j=$(grep -F "\"expid\":\"$1\"," "$LEDGER" 2>/dev/null | tail -1 | sed -n 's/.*"jobid":"\([0-9_]*\)".*/\1/p')
@@ -104,8 +118,10 @@ own_live() {
 }
 move() {   # move <jobid> <main|gen>
     watchdog_alive 0 || return 4
-    if [ "$2" = gen ]; then rsh "scontrol update JobId=$1 Partition=$GEN QOS=$AE_QOS_GEN"
-    else rsh "scontrol update JobId=$1 Partition=$MAIN QOS=$AE_QOS_GPU"; fi
+    local part="$MAIN" qos="$AE_QOS_GPU" args
+    if [ "$2" = gen ]; then part="$GEN"; qos="$AE_QOS_GEN"; fi
+    args=$(printf '%q ' "JobId=$1" "Partition=$part" "QOS=$qos")
+    rsh "scontrol update $args"
 }
 while watchdog_alive 0; do
     dirty=$(ws_repo_status | head -1)                 # same rule as ae submit
@@ -114,51 +130,92 @@ while watchdog_alive 0; do
         was_dirty="$dirty"; watchdog_alive "$IV" || exit 0; continue
     fi
     was_dirty=""
-    snap=$(rsh 'squeue -u $USER -h -o "%i|%P|%T|%r|%j|%b"' 2>/dev/null) || { watchdog_alive "$IV" || exit 0; continue; }
+    read_queue || { watchdog_alive "$IV" || exit 0; continue; }
     nmain=$(awk -F'|' -v p="$MAIN" '$2==p' <<<"$snap" | wc -l | tr -d ' ')
     ngen=0; [ -n "$GEN" ] && ngen=$(awk -F'|' -v p="$GEN" '$2==p' <<<"$snap" | wc -l | tr -d ' ')
     while IFS='|' read -r exp dest after; do
-        [ -z "$exp" ] && continue
+        [ -z "$exp$dest$after" ] && continue
+        if ! [[ "$exp" =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*$ ]] || [[ "$exp" = *..* ]] ||
+            ! { [ "$dest" = main ] || [ "$dest" = gen ]; }; then
+            echo "TOPUP-INVALID queue entry" >&2
+            exit 2
+        fi
         grep -qxF "$exp" "$DONE" && continue
         grep -qsxF "$exp" "$AE_TOPUP_DIR/$RECEIPTS" && continue
         own_live "$exp" && { echo "$exp" >> "$DONE"; continue; }
         [ "$dest" = gen ] && [ -z "$GEN" ] && dest=main
-        [ "$dest" = main ] && [ "$nmain" -ge "$MAIN_CAP" ] && continue
+        [ "$dest" = main ] && [ "$MAIN_CAP" -gt 0 ] && [ "$nmain" -ge "$MAIN_CAP" ] && continue
         [ "$dest" = gen ] && [ "$GEN_CAP" -gt 0 ] && [ "$ngen" -ge "$GEN_CAP" ] && continue
-        dep=""; [ -n "$after" ] && [ "$after" != "-" ] && dep="--after $after"
-        watchdog_alive 0 || exit 0
-        journal begin "$exp" || exit 4
-        out=$(run_child "$AE" -w "$AE_HOME" submit "$exp" $dep 2>&1 < /dev/null)
-        submit_rc=$?
-        jid=$(grep -oE '^submitted .* job=[0-9]+' <<<"$out" | grep -oE '[0-9]+$')
-        part=$(grep -oE 'part=[^ ]+' <<<"$out" | head -1 | cut -d= -f2)
-        if [ "$submit_rc" != 0 ] || ! [[ "$jid" =~ ^[0-9]+$ ]] || ! journal after "$jid"; then
-            echo "TOPUP-SUBMIT-FAILED $exp: submission outcome unknown. Reconcile before restart."
-            exit 4
+        dep=()
+        if [ -n "$after" ] && [ "$after" != "-" ]; then
+            [[ "$after" =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*(,[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$ ]] &&
+                [[ "$after" != *..* ]] || { echo "TOPUP-INVALID dependency list" >&2; exit 2; }
+            dep=(--after "$after")
         fi
         watchdog_alive 0 || exit 0
         want="$MAIN"; [ "$dest" = gen ] && want="$GEN"
-        if [ "$part" != "$want" ]; then
-            if msg=$(move "$jid" "$dest" 2>&1); then echo "TOPUP $exp job=$jid -> $want (moved)"
-            else echo "TOPUP-MOVE-FAILED $exp job=$jid stays on $part: $(head -1 <<<"$msg")"; fi
-        else echo "TOPUP $exp job=$jid -> $part"; fi
-        [ "$dest" = gen ] && ngen=$((ngen+1)) || nmain=$((nmain+1))
+        verify_route=()
+        [ "$DURABLE" = 0 ] || verify_route=(--expect-partition "$want")
+        journal begin "$exp" || exit 4
+        out=$(run_child "$AE" -w "$AE_HOME" submit "$exp" ${dep[@]+"${dep[@]}"} ${verify_route[@]+"${verify_route[@]}"} 2>&1 < /dev/null)
+        submit_rc=$?
+        if [ "$DURABLE" = 1 ] && [ "$submit_rc" = 6 ]; then
+            journal after confirmed-absent || exit 4
+            echo "TOPUP-ROUTE-REFUSED $exp: recipe cannot submit to $want; no job was created"
+            exit 4
+        fi
+        submission=$(grep '^submitted ' <<<"$out")
+        jid=$(grep -oE ' job=[0-9]+' <<<"$submission" | cut -d= -f2)
+        part=$(grep -oE ' part=[^ ]+' <<<"$submission" | cut -d= -f2)
+        gpus=$(grep -oE ' gpus=[0-9]+' <<<"$submission" | cut -d= -f2)
+        route=()
+        if [ "$DURABLE" = 1 ] && [ "$part" != "$want" ] && [ "$gpus" != 0 ]; then
+            route=("${part:-unknown}" "$want")
+        fi
+        if [ "$submit_rc" != 0 ] || ! [[ "$jid" =~ ^[0-9]+$ ]] || ! journal after "$jid" ${route[@]+"${route[@]}"}; then
+            echo "TOPUP-SUBMIT-FAILED $exp: submission outcome unknown. Reconcile before restart."
+            exit 4
+        fi
+        if [ -n "${route[0]:-}" ]; then
+            echo "TOPUP-ROUTE-MISMATCH $exp job=$jid submitted to ${part:-unknown}, requested $want; inspect Slurm before restarting"
+            exit 4
+        fi
+        watchdog_alive 0 || exit 0
+        if [ "$part" = "$want" ]; then
+            echo "TOPUP $exp job=$jid -> $part"
+        elif ! [[ "$gpus" =~ ^[1-9][0-9]*$ ]]; then
+            echo "TOPUP $exp job=$jid -> ${part:-unknown} (GPU request not verified for move)"
+        elif move "$jid" "$dest" >/dev/null 2>&1; then
+            part="$want"
+            echo "TOPUP $exp job=$jid -> $part (moved)"
+        else
+            echo "TOPUP-MOVE-UNKNOWN $exp job=$jid requested $want; inspect Slurm before restarting"
+            exit 4
+        fi
+        if [ -n "$GEN" ] && [ "$part" = "$GEN" ]; then
+            ngen=$((ngen+1))
+        elif [ "$part" = "$MAIN" ]; then
+            nmain=$((nmain+1))
+        else
+            echo "TOPUP-ROUTE-UNKNOWN $exp job=$jid; inspect Slurm before restarting"
+            exit 4
+        fi
         if [ "$DURABLE" = 0 ]; then echo "$exp" >> "$DONE"; fi
     done < "$Q"
-    # no idle second-pool GPU while a runnable job waits on the main pool
-    if [ -n "$GEN" ] && [ "$GEN_GPUS" -gt 0 ]; then
-        snap=$(rsh 'squeue -u $USER -h -o "%i|%P|%T|%r|%j|%b"' 2>/dev/null) || { watchdog_alive "$IV" || exit 0; continue; }
-        grun=$(awk -F'|' -v p="$GEN" '$2==p && $3=="RUNNING" && $6 ~ /gpu/' <<<"$snap" | wc -l | tr -d ' ')
-        grunnable=$(awk -F'|' -v p="$GEN" '$2==p && $3=="PENDING" && $4!="Dependency" && $4!="JobHeldUser" && $4!="BeginTime"' <<<"$snap" | wc -l | tr -d ' ')
-        if [ "$grun" -lt "$GEN_GPUS" ] && [ "$grunnable" -eq 0 ]; then
-            mine=$(own_ids)
-            while IFS='|' read -r exp dest after; do
-                jid=$(awk -F'|' -v p="$MAIN" -v n="ae-$exp" '$2==p && $3=="PENDING" && $5==n && $4!="Dependency" {print $1}' <<<"$snap" \
-                      | while read -r c; do grep -qxF "|$c|" <<<"$mine" && echo "$c"; done | head -1)
-                [ -z "$jid" ] && continue
-                if msg=$(move "$jid" gen 2>&1); then echo "TOPUP-IDLEFILL $exp job=$jid $MAIN -> $GEN ($grun/$GEN_GPUS running)"; break
-                else echo "TOPUP-IDLEFILL-FAILED $exp job=$jid: $(head -1 <<<"$msg")"; fi
-            done < "$Q"
+    # Legacy no-idle moves have no journal. Durable mode leaves routing to the operator.
+    if [ "$DURABLE" = 0 ] && [ -n "$GEN" ] && [ "$GEN_GPUS" -gt 0 ]; then
+        read_queue || { watchdog_alive "$IV" || exit 0; continue; }
+        result=$(printf '%s\n' "$snap" | python3 "$AE_DIR/lib/topup-recovery.py" \
+                 idle "$MAIN" "$GEN" "$GEN_GPUS" "$GEN_CAP" "$Q" "$LEDGER") ||
+            { echo "TOPUP-CAPACITY-UNKNOWN general GPU usage could not be verified"; watchdog_alive "$IV" || exit 0; continue; }
+        if [ -n "$result" ]; then
+            IFS='|' read -r jid exp grun <<<"$result"
+            if move "$jid" gen >/dev/null 2>&1; then
+                echo "TOPUP-IDLEFILL $exp job=$jid $MAIN -> $GEN ($grun/$GEN_GPUS allocated)"
+            else
+                echo "TOPUP-IDLEFILL-UNKNOWN $exp job=$jid requested $GEN; inspect Slurm before restarting"
+                exit 4
+            fi
         fi
     fi
     watchdog_alive "$IV" || exit 0

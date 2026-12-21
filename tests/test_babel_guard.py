@@ -311,7 +311,7 @@ class FixtureSafety(unittest.TestCase):
         subprocess.run(git + ["commit", "-qm", "private fixture files"], check=True)
         fake_ssh = self.bin / "ssh"
         fake_ssh.write_text("""#!/bin/bash
-printf '%s\n' "$*" >> "$TRANSPORT_LOG"
+printf '%s|%s\n' "$PWD" "$*" >> "$TRANSPORT_LOG"
 case " $* " in
     *" -G "*) echo "user fixture-user";;
     *" -N "*|*" -O exit "*) exit 0;;
@@ -327,7 +327,7 @@ esac
         env = dict(self.env, TRANSPORT_LOG=str(log), IT_POLICY_FILE=str(self.root / "policy.json"))
         for key in ("IT_HOST", "IT_PARTITION", "IT_QOS", "IT_WAIT_SECONDS"):
             env.pop(key, None)
-        with tempfile.TemporaryDirectory(prefix="ae-it-test.", dir="/tmp") as sandbox:
+        with tempfile.TemporaryDirectory(prefix="ae-it-test." + "x" * 110) as sandbox:
             env["IT_LOCAL_TMPDIR"] = sandbox
             result = subprocess.run(["bash", local / "tests/test-babel-integration.sh", "--live"],
                                     cwd=local, env=env, capture_output=True, text=True, timeout=8)
@@ -335,9 +335,13 @@ esac
             self.assertEqual(len(roots), 1, result.stderr)
             self.assertEqual(roots[0].stat().st_uid, os.getuid())
             self.assertEqual(roots[0].stat().st_mode & 0o077, 0)
+            calls = log.read_text()
+            for call in calls.splitlines():
+                cwd, args = call.split("|", 1)
+                self.assertEqual(Path(cwd), roots[0].resolve())
+                self.assertIn("-o ControlPath=./m", args)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("effective user differs", result.stderr)
-        calls = log.read_text()
         self.assertIn("id -un", calls)
         self.assertNotIn("mkdir", calls)
         self.assertNotIn("transfer", calls)
@@ -400,14 +404,20 @@ elif program == "scontrol":
     elif action == "job":
         if settings.get("evicted"):
             sys.exit(6)
-        deadline = next(arg.partition("=")[2] for arg in
-                        json.loads((root / "invocations").read_text().splitlines()[-1])
-                        if arg.startswith("--deadline="))
+        request = json.loads((root / "invocations").read_text().splitlines()[-1])
+        opts = dict(arg.split("=", 1) for arg in request if arg.startswith("--") and "=" in arg)
+        deadline = opts["--deadline"]
         route = "maxlab" if settings.get("rewrite") else partition
-        tres = "cpu=1,mem=1G,node=1,gres/gpu=1" if gpu else "cpu=1,mem=1G,node=1"
-        print(f"JobId=80 UserId=fixture-user(101) Comment={root.name} Account=fixture-account QOS={qos}",
-              f"Partition={route} JobState=PENDING Priority=0 ReqNodeList=safe-node NumNodes=1-1 NumCPUs=1",
-              f"Requeue=0 Restarts=0 TimeLimit=00:{minutes:02d}:00 Deadline={deadline} ReqTRES={tres}")
+        intent = json.loads((root / "intent.json").read_text())
+        cpus, mem, span = ("4", "4G", 8) if "sources" in intent else ("1", "1G", minutes)
+        tres = f"cpu={cpus},mem={mem},node=1" + (",gres/gpu=1" if gpu else "")
+        state = "RUNNING" if settings.get("running") else "COMPLETED" if settings.get("terminal") else "PENDING"
+        nodes = "NodeList=safe-node BatchHost=safe-node NumNodes=1" if state != "PENDING" else "NumNodes=1-1"
+        allocated = f"AllocTRES={tres}" if state != "PENDING" else ""
+        actual_cpus = "1" if settings.get("wrong_cpus") else cpus
+        print(f"JobId=80 JobName={root.name} UserId=fixture-user(101) Comment={root.name} Account=fixture-account QOS={qos}",
+              f"Partition={route} JobState={state} Priority=0 ReqNodeList=safe-node {nodes} NumCPUs={actual_cpus}",
+              f"Requeue=0 Restarts=0 TimeLimit=00:{span:02d}:00 Deadline={deadline} ReqTRES={tres} {allocated}")
     elif action == "release":
         (root / "release").write_text(args[-1])
     else:
@@ -429,7 +439,12 @@ elif program == "squeue":
     if settings.get("still_live"):
         print("80")
 elif program == "sacct":
-    print("80|fixture-user|COMPLETED")
+    if not settings.get("missing_accounting"):
+        print("80|fixture-user|COMPLETED")
+elif program == "srun":
+    with (root / "step-requests").open("a") as out:
+        out.write(json.dumps(args) + "\n")
+    print('{"state":"running"}')
 else:
     sys.exit(92)
 """
@@ -455,7 +470,7 @@ class ShortProbeSafety(unittest.TestCase):
         (self.root / "deadline").write_text(str(int(time.time()) + 60))
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", SBATCH_ACCOUNT="MaxLab",
                         SBATCH_PARTITION="MaXlAb", SLURM_CONF="/another/cluster")
-        for tool in ("id", "sacctmgr", "scontrol", "sinfo", "sbatch", "scancel", "squeue", "sacct"):
+        for tool in ("id", "sacctmgr", "scontrol", "sinfo", "sbatch", "scancel", "squeue", "sacct", "srun"):
             p = self.bin / tool
             p.write_text(f"#!{sys.executable}\n{PROBE_SCHEDULER}")
             p.chmod(0o700)
@@ -530,6 +545,63 @@ class ShortProbeSafety(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / "job.id").read_text(), "80\n")
         self.assertEqual((self.root / "cancellations").read_text(), "80\n")
+
+    def stage_standby(self):
+        (self.root / "standby.sh").write_text("#!/bin/bash\nexit 0\n")
+        sources = self.root / "worker-files"
+        sources.mkdir(mode=0o700)
+        for name in ("attempt.py", "protocol.py", "provider.py", "runner.py"):
+            (sources / name).write_text("# synthetic worker code\n")
+        return sources
+
+    def test_guarded_standby_pins_allocation_and_matches_staged_worker_sources(self):
+        sources = self.stage_standby()
+        submission = self.run_guard("submit", "--standby", "--live")
+        self.assertEqual(submission.returncode, 0, submission.stderr)
+        request = json.loads((self.root / "invocations").read_text())
+        for flag in ("--time=8", "--cpus-per-task=4", "--mem=4G", "--hold", "--no-requeue"):
+            self.assertIn(flag, request)
+        self.store("mock.json", {"running": True})
+        attempt = "1" * 32
+        directory = self.root / "workspace" / "worker-v2" / "verify" / attempt
+        shutil.copytree(sources, directory)
+        (directory / "manifest.json").write_text('{"provider":"codex","provider_bin":""}\n')
+        ready = self.root / "workspace" / "standby" / "80.0.ready"
+        ready.parent.mkdir()
+        ready.write_text("80 0 safe-node\n")
+        command = ("step", "80", "verify", attempt, "new")
+        result = self.run_guard(*command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        step = json.loads((self.root / "step-requests").read_text())
+        for flag in ("--jobid=80", "--nodelist=safe-node", "--overlap", "--exact", "--export=NIL", "--gres=gpu:1"):
+            self.assertIn(flag, step)
+        self.assertEqual(step[-5:], ["in-step", "80", "verify", attempt, "new"])
+        self.assertNotEqual(self.run_guard("step", "81", "verify", attempt, "new").returncode, 0)
+        (directory / "runner.py").write_text("# unexpected worker code\n")
+        refused = self.run_guard(*command)
+        self.assertIn("executable bytes differ", refused.stderr)
+        self.assertEqual(len((self.root / "step-requests").read_text().splitlines()), 1)
+
+    def test_guarded_standby_does_not_release_wrong_held_resources(self):
+        self.stage_standby()
+        self.store("mock.json", {"wrong_cpus": True})
+        refused = self.run_guard("submit", "--standby", "--live")
+        self.assertIn("NumCPUs", refused.stderr)
+        self.assertFalse((self.root / "release").exists())
+        self.assertEqual((self.root / "cancellations").read_text(), "80\n")
+        self.assertFalse((self.root / "owned.id").exists())
+        self.assertEqual((self.root / "identified.id").read_text(), "80\n")
+        self.store("mock.json", {"evicted": True})
+        self.assertIn("verified by accounting", self.run_guard("reconcile").stdout)
+
+    def test_guarded_standby_reconcile_waits_for_terminal_accounting(self):
+        self.stage_standby()
+        result = self.run_guard("submit", "--standby", "--live")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.store("mock.json", {"terminal": True, "missing_accounting": True})
+        self.assertIn("not yet verified by accounting", self.run_guard("reconcile").stderr)
+        self.store("mock.json", {"terminal": True})
+        self.assertIn("terminal 80 COMPLETED", self.run_guard("reconcile").stdout)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 import re
 
 
-def fixture_tres(tres, gpus):
+def fixture_tres(tres, gpus, *, cpus=1, memory="1G"):
     fields = {}
     typed = []
     for entry in tres.split(","):
@@ -16,7 +16,7 @@ def fixture_tres(tres, gpus):
             typed.append(int(value))
         else:
             return False
-    return (fields.get("cpu") == "1" and fields.get("mem") == "1G" and fields.get("node") == "1"
+    return (fields.get("cpu") == str(cpus) and fields.get("mem") == memory and fields.get("node") == "1"
             and (fields.get("gres/gpu") == str(gpus) if gpus else "gres/gpu" not in fields)
             and (not typed or sum(typed) == gpus))
 

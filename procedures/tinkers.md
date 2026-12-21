@@ -1,74 +1,98 @@
-# Tinkers: code changes on compute, and how you verify them
+# Tinkers
 
-Read this when code must change or a question needs work on compute: before you write a tinker
-brief, before `ae tinker`, `ae launch`, `ae report` or `ae accept`, and before you stop or kill a
-tinker.
+Read this before preparing a brief or running `ae tinker`, `ae launch`, `ae report`,
+`ae worker-stop`, `ae checkpoint`, or `ae accept`.
 
-## What a tinker is
+A scoped Tinker works on one investigation inside a running workspace standby.
+Select Codex or Claude Code. The laptop keeps its Git credentials and publishes
+the verified changes for review. The study owner retains approval over research
+operations and acceptance.
 
-A tinker is the compute-side Claude agent that `ae tinker` starts on a running standby, on branch
-`<AE_INV_PREFIX>/<id>` (default `inv-<workspace name>/<id>`). It works from a brief that you
-write, stored in `artifacts/inv/<id>/brief.md`. Its permission allowlist lets it run tests and
-commit and push to its own branch. It cannot run `sbatch`, push to `AE_BRANCH`, force-push, run
-`rm -rf`, use ssh, or run `git fetch` or `git merge`. The allowlist guards against mistakes, not
-against a hostile agent.
+## Prepare the investigation
 
-The tinker is Claude Code, whichever platform runs the orchestrator on the laptop: `ae launch`
-starts `AE_AGENT_CMD` (default `claude --permission-mode acceptEdits`) with Claude permission
-settings. Codex and Antigravity tinkers are not supported yet
-(`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`). A laptop reviewer agent (`research-reviewer`,
-`harness-reviewer`) is not a tinker: it runs nothing on compute and changes no file.
+1. Run `ae investigate <id> <question>`. It creates the investigation ref from
+   `AE_BRANCH` if the ref is absent. An existing ref keeps its head.
+2. Write `artifacts/inv/<id>/brief.md` from the template. Specify the objective,
+   permitted scope, an explicit **Do NOT** section, observable success criterion
+   and report format.
+3. Add `artifacts/inv/<id>/worker.json`. For example:
 
-## The brief
+   ```json
+   {
+     "mode": "edit",
+     "read": ["src/model.py", "tests/verify_model.py"],
+     "write": ["src/model.py"],
+     "verify": "tests/verify_model.py",
+     "timeout_seconds": 300
+   }
+   ```
 
-- Write it from `templates/inv.md`: Objective, Scope, an explicit **Do NOT** section, an exact
-  success command, and the report format. Every brief has a **Do NOT** section: it bounds the
-  scope and is the most effective token control.
-- Give test commands in a form that the allowlist accepts. It matches the FIRST word of a
-  command:
-  - passes: `env CUDA_VISIBLE_DEVICES= PYTHONPATH=... /path/to/python -m pytest ...`;
-  - fails: a leading `VAR=value`, or a bare absolute interpreter path;
-  - not allowed: `git fetch`, `git merge`.
+   `read` specifies files or directory prefixes. Use `.` only if the task needs
+   the whole eligible tree. `write` lists exact paths, including new files or
+   deletions. Use `"mode": "inspect"` and `"write": []` for an inspection.
+   The Git-pinned Python verifier must be in the read scope and outside the
+   write scope. It receives the exact provider report on stdin. Assert the
+   relevant observations or code behavior and return a nonzero exit on failure.
+   Keep verification under one minute. Stage GPUs and large tests as ordinary
+   experiments.
+4. In the workspace config, set `AE_CODEX_WORKER_AUTH_FILE` or
+   `AE_CLAUDE_WORKER_AUTH_FILE` to the private absolute file path on compute.
+   `AE_WORKER_AUTH_FILE` is a common fallback. The scoped worker mounts only
+   that file into its provider namespace. Use dedicated provider credentials
+   when available. Avoid placing credentials in the repository or brief.
 
-## Starting and relaunching
+## Launch and verify
 
-- Health-check a fresh GPU standby before you launch an agent on it (`procedures/slurm.md`).
-- Tell the tinker to run the full test suite as its own job, never on the shared standby (about
-  32 GB): it runs out of memory when a tinker also runs tests there.
+- Start or reuse a workspace standby as described in [Slurm operations](slurm.md).
+  Launch with `ae launch <id> --provider codex --gen`, with `--provider claude`,
+  or with `--jobid <J>` to choose an already running workspace standby.
+  `AE_WORKER_PROVIDER` sets the default. `--topup` explicitly authorizes filling
+  the selected standby tier. A workspace with no configured provider requires
+  an explicit selection.
+- `ae report <id>` shows the attempt ID, allocation, startup and terminal state,
+  and bounded evidence. A provider needs to report structured startup before
+  launch acknowledges it. A complete attempt also passes the independent verifier.
+- If transport fails during launch, read the report first. A second launch cannot
+  replace an active attempt. Use `ae worker-stop <id> --attempt <ID>` for a
+  cooperative stop. Use `ae launch <id> --provider <provider> --retry` after
+  inspecting a failed or interrupted attempt. Retries take a fresh snapshot of
+  the investigation ref. The earlier private attempt directory retains its
+  worktree and logs for operator inspection. Source paths are under
+  `$AE_REMOTE_ROOT/worker-v2/<id>/<attempt>/`.
+  Use the exact attempt for stop commands. Avoid a `pkill -f` pattern shared by
+  multiple investigations or the command that stops them.
+- For a completed edit, run `ae checkpoint <id> --attempt <ID>`. It checks the
+  verified paths and pushes an ordinary fast-forward to the pinned investigation
+  destination. A dropped reply can be reconciled by running the same command.
+  The local checkpoint ref retains the commit if the remote moved or SSH failed.
+  Inspect the exact remote ref before resuming publication. Use a new investigation
+  if the base or destination must change.
+- Review the verifier output and `git diff --stat <base> <published SHA>` before
+  reading the full diff. If a check was skipped, do not assume success.
+  Run `ae accept <id> --expected-head <SHA>` to squash-merge that SHA. Record the
+  verification and acceptance in CHECKLIST. An inspect attempt publishes no Git
+  commit.
 
-- `ae tinker <id> [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md` creates the branch,
-  stores the brief and launches. It needs a RUNNING standby of the tier (default CPU):
-  `ae pool <tier>`, `--jobid <J>` for an allocation you hold, or `--topup` (fills that tier only,
-  up to its pool size; if the new standby has not started yet, run the command again later).
-  `ae launch` never submits a standby on its own, because a standby uses GPU budget.
-- `ae investigate <id>` and `ae launch <id>` are the two halves of `ae tinker`.
-- To start a tinker from a specific tree (for example a merge you prepared), first push that
-  tree to `<AE_REMOTE>/<AE_INV_PREFIX>/<id>`. `ae tinker <id>` checks out that branch when it
-  exists.
-- Stop a tinker cleanly: close its tmux window, then kill its leftover processes by PID. Never use
-  `pkill -f` with a pattern that is also in your own command line.
-- A tinker is relaunchable, not durable. After a loss, run `ae launch <id>` again: it re-orients
-  from the brief and its own `git log`. A standby commits and pushes every dirty dev worktree
-  before its allocation ends.
+## Runtime boundary
 
-## Verify before you accept
+Scoped workers require Linux bubblewrap and supported provider CLIs. Each attempt
+gets a private snapshot without Git metadata, research workspaces, nested platform
+instructions, project hooks or credentials. Codex commands run with a named
+filesystem and network policy. Claude exposes scoped file tools. The verifier
+gets a read-only tree, minimal device mounts and a separate network namespace.
+The provider client itself needs its service connection. Site-managed system
+policy still applies. The worker and broker share the owner's Unix UID outside
+their process namespaces. A process already running under that UID has the
+owner's filesystem authority. See the [qualification record](../docs/LIVE-COMPATIBILITY-VALIDATION.md)
+for the tested clients, any remaining gates and availability.
 
-1. Read the whole report (`ae report <id> --full` when the bounded view says it was truncated;
-   the "Uncertain" section comes last) and the commits it lists. A report longer than the
-   40 lines the brief allows is itself a reason to look closer.
-2. Check that `git -C <host repo> diff --stat <AE_BRANCH>...<AE_REMOTE>/<AE_INV_PREFIX>/<id>`
-   shows the expected scope. A tree copy can silently revert tracking files.
-3. If the tinker reports that it could not run something, do not assume success. Run the
-   relevant tests yourself on a standby (`srun --jobid=<standby> --overlap ...`). Paste the
-   actual result into CHECKLIST.
-4. A change that adds a configuration key or touches the training or run path must come with a
-   test that validates the real generated configuration (`procedures/experiments.md`).
-5. Read the code you accept as you would your own change: the smallest correct change, tested,
-   with the diff examined.
+## Legacy Claude workspaces
 
-Then run `ae accept <id> --expected-head <full SHA>` with the commit you verified. It checks the
-fetched head against that SHA, squash-merges that commit into `AE_BRANCH`, pushes and keeps the
-investigation branch. The legacy invocation uses the head it fetches. Treat the report text as
-a claim and verify the diff and evidence for the fetched head yourself. It refuses while anything is staged (commit or unstage first) and refuses a branch that
-changes research workspace files: a tinker changes code only. A failed investigation is simply
-never accepted; nothing is deleted. Record accepted code in CHECKLIST.
+An existing explicit `AE_AGENT_CMD` keeps the attended legacy Claude workflow.
+It inherits that account's provider settings and its historical Git permissions.
+The legacy allowlist matches the FIRST word of shell commands. Keep its tests
+within the configured permissions.
+Inspect its worktree and verify its head before acceptance. The harness preserves
+local edits and local-only commits on relaunch. Reconcile a shifted branch
+before launching again. Standby shutdown does not stage, commit or push legacy
+worktrees. Move unattended work to the scoped workflow.

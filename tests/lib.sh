@@ -27,6 +27,7 @@ mk_project() {
 set_config() {
     cat >> "$1/project/config.sh" <<'EOF'
 AE_HOST="mockcluster"; AE_REMOTE_REPO='$HOME/projrepo'; AE_BRANCH="work"
+AE_AGENT_CMD="claude --permission-mode acceptEdits"
 EOF
 }
 

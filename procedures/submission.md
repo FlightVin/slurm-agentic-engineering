@@ -93,8 +93,9 @@ blocks restart. The operator reconciles the exact attempt with Slurm before usin
 `--durable-resolve <job-id>` or `--durable-resolve confirmed-absent`. Use the latter only after
 independently proving the attempt never created a job. The journal requires the former ID to
 match a new ledger entry. If Slurm accepted the job before its ledger entry was recorded, keep
-the queue paused and preserve the scheduler evidence. The mode marks submission before a
-requested pool move, so verify that move separately after interruption.
+the queue paused and preserve the scheduler evidence. Durable top-up checks the expected
+partition before submission and leaves cross-pool moves to the operator. Its status preserves
+any returned route mismatch for inspection.
 
 Use `ae-capacity --strict` in a disposable fixture to require a successful accounting response.
 Exit 4 means the capacity is unknown. This mode reads plain configuration assignments.

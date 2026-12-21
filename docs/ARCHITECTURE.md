@@ -17,8 +17,8 @@ code is pinned, and how tinkers and standby work.
       (code only)
 ```
 
-The laptop agent is Codex, Claude Code or Antigravity (`docs/PLATFORMS.md`); the tinkers on the
-cluster are Claude Code. Only **git** carries code (and the tracked research workspaces, which
+The laptop agent is Codex, Claude Code or Antigravity (`docs/PLATFORMS.md`); scoped tinkers on the
+cluster use Codex or Claude Code. Only **git** carries code (and the tracked research workspaces, which
 pinned worktrees leave out) between the places. Only **small distillates** come home. Job status
 is never copied anywhere: the harness asks Slurm for it each time.
 
@@ -177,24 +177,16 @@ requeue 20 hours later runs byte-identical code.
 
 ## The tinkering loop
 
-```
-laptop:  ae tinker <id> < brief.md
-           ├─ branch <prefix>/<id> off the authoritative branch, pushed
-           ├─ dev worktree $AE_REMOTE_ROOT/work/<id> (sparse: no research workspace),
-           │  hard-reset to origin/<prefix>/<id>
-           └─ tinker as a tmux WINDOW on the standby job's server
-compute: tinker reads brief → edits → verifies → commits → pushes → .ae-report.md
-laptop:  ae report <id>   → ae accept <id>  (squash-merge, branch kept as archive)
-         ae submit <expid>                  (pinned to the merged sha)
-```
+The laptop fetches the exact investigation ref. It builds a scoped snapshot and an
+attempt manifest with the expected allocation, generation, brief digest and Git base.
+A batch-owned tmux server starts the selected provider with private filesystem and
+process namespaces. The provider emits a startup record before launch acknowledges it.
+A pinned verifier checks the result on compute.
 
-Three details make this loop work:
-- The tinker is **relaunchable, not durable**. Run `ae launch` again, and the tinker re-orients from
-  the brief and its own `git log`, never from a conversation.
-- The tinker runs in the standby batch job's tmux server, because a tmux session that an `srun`
-  step creates dies when that step exits (verified).
-- The standby job's USR1/TERM handler **commits and pushes every dirty dev worktree** before the
-  allocation ends. A preemption loses only the tinker's uncommitted work.
+The laptop retrieves the evidence and builds the verified commit through a temporary Git
+index. The configured investigation ref receives a fast-forward. The authoritative ref
+changes through explicit exact-SHA acceptance. Each attempt keeps its private worktree
+for recovery. A standby signal reaches only supervisors of its own batch generation.
 
 ## Standby capacity — the tradeoff, stated
 
@@ -215,5 +207,5 @@ CPU, because most code and data work needs no GPU; `ae tinker <id> --gpu` opts i
 - `ae launch` never submits a standby on its own, because a standby uses the project's GPU budget.
   With no standby running, it stops. `--topup` fills the requested tier only, up to its pool size.
 - `AE_DBG_EXCLUDE` (config.sh) keeps standbys off known-bad nodes.
-- Standby names are per workspace. A standby saves only the dev worktrees under its own
-  `AE_REMOTE_ROOT`, so a tinker must run on a standby of its own workspace.
+- Standby names and readiness records belong to the workspace. A worker verifies its job,
+  node and restart generation before running.

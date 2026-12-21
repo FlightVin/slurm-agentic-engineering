@@ -180,7 +180,7 @@ Paths are in the harness.
 | `procedures/monitoring.md` | jobs are queued or running, or standby is held; before starting or re-arming `ae-watch`; when an event arrives |
 | `procedures/harvesting.md` | jobs finished; before `ae harvest`, `--never-ran`, `ae ack`; when harvest exits 1 |
 | `procedures/slurm.md` | before `ae pool`, `ae slurm` job control, `ae cancel`, moving jobs, storage cleanup |
-| `procedures/tinkers.md` | code must change, or a question needs compute; before a brief, `ae tinker`, `ae launch`, `ae report`, `ae accept`, or stopping a tinker |
+| `procedures/tinkers.md` | code must change, or a question needs compute; before a brief, `ae tinker`, `ae launch`, `ae report`, `ae checkpoint`, `ae accept`, or `ae worker-stop` |
 | `procedures/evaluation.md` | results arrived; you use a published result; before you accept a claim, update FINDINGS or STATE, or mark a task complete |
 | `procedures/auditing.md` | after a milestone; on the owner's schedule; before a final report |
 | `procedures/reporting.md` | before you write `reports/report.md` or report results to the owner |

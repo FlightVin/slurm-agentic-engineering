@@ -21,7 +21,7 @@ Decide your role from the request before you act. If the request is unclear, ask
    of it before your next action. This is always the case at session start, after a compaction
    or a resume, and after a switch from another agent platform.
 2. Before an `ae` command that changes state (`init`, `setup`, `submit`, `cancel`, `pool`,
-   `slurm`, `investigate`, `tinker`, `launch`, `accept`, `harvest`, `ack`, `prune`, and
+   `slurm`, `investigate`, `tinker`, `launch`, `checkpoint`, `worker-stop`, `accept`, `harvest`, `ack`, `prune`, and
    `ae-topup`), make sure that `agent.md` sections 4 and 11 are in your context. If they are
    not, read them again.
 3. The owner names the research workspace and says whether to create or to resume it. If either

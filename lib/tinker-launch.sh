@@ -47,13 +47,16 @@ for f in '.claude/' '.ae-report.md'; do
     grep -qxF "$f" "$GD/info/exclude" 2>/dev/null || echo "$f" >> "$GD/info/exclude"
 done
 
-tmux -L "$TMUX_SOCK" kill-window -t "$SESSION:$ID" 2>/dev/null || true
+if tmux -L "$TMUX_SOCK" list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -qxF "$ID"; then
+    echo "FATAL: a legacy worker window for $ID already exists. Stop that window before relaunching."
+    exit 1
+fi
 # The agent CLI comes from the laptop's config (AE_AGENT_CMD, written to $AE_ROOT/agent-cmd
 # by `ae launch`). Default: Claude Code in acceptEdits mode; the prompt is its last argument.
 AGENT_CMD="claude --permission-mode acceptEdits"
 [ -s "$AE_ROOT/agent-cmd" ] && AGENT_CMD="$(head -1 "$AE_ROOT/agent-cmd")"
 tmux -L "$TMUX_SOCK" new-window -d -t "$SESSION" -n "$ID" -c "$W" \
-    "$AGENT_CMD \"\$(cat '$PROMPT_FILE')\" 2>&1 | tee -a '$I/agent.log'; echo AGENT_EXITED >> '$I/agent.log'; sleep 86400"
+    "$AGENT_CMD \"\$(cat '$PROMPT_FILE')\" 2>&1 | tee -a '$I/agent.log'; echo AGENT_EXITED >> '$I/agent.log'" || exit 1
 sleep 3
 if tmux -L "$TMUX_SOCK" list-windows -t "$SESSION" -F '#W' 2>/dev/null | grep -qx "$ID"; then
     echo "  agent running: tmux -L $TMUX_SOCK $SESSION:$ID on $(hostname)"

@@ -5,6 +5,8 @@ import re
 import shlex
 import sys
 
+SUBMIT_ENV = r"""for key in $(env | sed -n 's/^\(SBATCH_[A-Za-z0-9_]*\|SLURM_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$key"; done; """
+
 
 def clean_remote(remote):
     # Unset even object-store, namespace and indexed Git config overrides from the login shell.
@@ -44,6 +46,10 @@ def command(argv, env):
     if len(argv) != 2 or argv[0] != "babel":
         raise ValueError("unexpected harness SSH argv")
     remote = argv[1]
+    if remote.startswith(SUBMIT_ENV):
+        remote = remote[len(SUBMIT_ENV):]
+        if not remote.startswith("sbatch "):
+            raise ValueError("submission environment prelude requires an exact submission")
     if remote.startswith("sbatch "):
         words = shlex.split(remote)
         if len(words) not in (3, 4) or words[:2] != ["sbatch", "--parsable"]:
@@ -70,19 +76,20 @@ def main():
     env = os.environ
     argv = command(sys.argv[1:], env)
     ssh = env["AE_IT_REAL_SSH"]
-    socket = env["AE_IT_SOCKET"]
-    if not os.path.isabs(ssh) or not os.path.isabs(socket):
+    socket_dir = env["AE_IT_SOCKET_DIR"]
+    if not os.path.isabs(ssh) or not os.path.isabs(socket_dir):
         raise ValueError("fixture transport requires absolute paths")
     options = [
         "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
         "-o", "UpdateHostKeys=no", "-o", "PermitLocalCommand=no", "-o", "ForwardAgent=no",
-        "-o", "ClearAllForwardings=yes", "-o", "ControlMaster=no", "-o", f"ControlPath={socket}",
+        "-o", "ClearAllForwardings=yes", "-o", "ControlMaster=no", "-o", "ControlPath=./m",
         "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=8", "-o", "ServerAliveCountMax=2",
     ]
     if not argv[-1].startswith(("rsync --server --sender ", "git-upload-pack ", "git-receive-pack ")):
         options.insert(0, "-n")
     if len(argv) == 2:
         argv[1] = clean_remote(argv[1])
+    os.chdir(socket_dir)
     os.execv(ssh, [ssh, *options, *argv])
 
 

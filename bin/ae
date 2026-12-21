@@ -79,7 +79,6 @@ load_config() {
     # Tinker branches are $AE_INV_PREFIX/<id>. Change the prefix when another agent works in the
     # same git remote, so branch names cannot collide. Brief dirs stay artifacts/inv/<id> (local) and inv/<id> (remote).
     case "$AE_INV_PREFIX" in ''|*[!A-Za-z0-9._-]*) die "config.sh: AE_INV_PREFIX must be a plain name (got '$AE_INV_PREFIX')";; esac
-    : "${AE_AGENT_CMD:=claude --permission-mode acceptEdits}"
     local v
     for v in $REQUIRED_CONFIG; do
         [ -n "${!v:-}" ] || die "config.sh: $v is not set (see config.example.sh)"
@@ -1045,20 +1044,28 @@ cmd_doctor() {
 }
 
 # --- standby capacity ------------------------------------------------------
-cmd_pool() {
+cmd_pool() (
     # ae pool [cpu|gpu|gen|all ...]   (default: every configured tier)
     # Numeric shorthand, for CPU/GPU standby ONLY (never the gen tier):
     #   ae pool 3      -> 3 cpu standby
     #   ae pool 3 2    -> 3 cpu, 2 preempt-gpu
     load_config; ensure_link
-    rscp "$AE_DIR/lib/standby.sh" "$AE_HOST:$RROOT/standby.sh"
-    rsh "chmod +x $RROOT/standby.sh"
-    local want_cpu="" want_gpu="" want_gen="" tiers=""
-    if [ $# -eq 0 ]; then tiers="cpu gpu gen"
-    elif [ "$1" -eq "$1" ] 2>/dev/null; then
+    local want_cpu="" want_gpu="" tiers=""
+    local controller=() confirmation=""
+    if [ "${1:-}" = --confirm-absent ]; then
+        [ "$#" = 2 ] && [[ "$2" =~ ^ae-standby-[a-f0-9]{32}$ ]] ||
+            die "usage: ae pool --confirm-absent <ae-standby-comment>"
+        confirmation="$2"
+        shift 2
+    fi
+    if [ -n "$confirmation" ]; then controller+=(--confirm-absent "$confirmation")
+    elif [ $# -eq 0 ]; then tiers="cpu gpu gen"
+    elif [[ "$1" =~ ^[0-9]+$ ]]; then
+        [ "$#" -le 2 ] && [[ "${2:-0}" =~ ^[0-9]+$ ]] || die "usage: ae pool <ncpu> [ngpu]"
         tiers="cpu"; want_cpu="$1"
         if [ -n "${2:-}" ]; then tiers="cpu gpu"; want_gpu="$2"; fi
     else
+        local a
         for a in "$@"; do
             case "$a" in
                 cpu|gpu|gen) tiers="$tiers $a";;
@@ -1067,43 +1074,35 @@ cmd_pool() {
             esac
         done
     fi
-    case " $tiers " in *" cpu "*) _pool_tier "$AE_DBG_CPU_NAME" "${want_cpu:-$AE_DBG_CPU_POOL}" \
-            "$AE_QOS_CPU" "" "$AE_DBG_CPU_CPUS" "$AE_DBG_CPU_TIME" "$AE_PARTITION";; esac
-    case " $tiers " in *" gpu "*) _pool_tier "$AE_DBG_NAME" "${want_gpu:-$AE_DBG_POOL}" \
-            "$AE_QOS_GPU" "--gres=gpu:$AE_DBG_GPUS" "$AE_DBG_CPUS" "$AE_DBG_TIME" "$AE_PARTITION";; esac
+    case " $tiers " in *" cpu "*) controller+=(--tier "$AE_DBG_CPU_NAME" "${want_cpu:-$AE_DBG_CPU_POOL}" \
+            "$AE_PARTITION" "$AE_QOS_CPU" 0 "$AE_DBG_CPU_CPUS" "$AE_DBG_CPU_TIME");; esac
+    case " $tiers " in *" gpu "*) controller+=(--tier "$AE_DBG_NAME" "${want_gpu:-$AE_DBG_POOL}" \
+            "$AE_PARTITION" "$AE_QOS_GPU" "$AE_DBG_GPUS" "$AE_DBG_CPUS" "$AE_DBG_TIME");; esac
     case " $tiers " in *" gen "*)
-        if has_gen; then _pool_tier "$AE_DBG_GEN_NAME" "${want_gen:-$AE_DBG_GEN_POOL}" \
-            "$AE_QOS_GEN" "--gres=gpu:$AE_DBG_GEN_GPUS" "$AE_DBG_GEN_CPUS" "$AE_DBG_GEN_TIME" "$AE_PARTITION_GEN"
+        if has_gen; then controller+=(--tier "$AE_DBG_GEN_NAME" "$AE_DBG_GEN_POOL" \
+            "$AE_PARTITION_GEN" "$AE_QOS_GEN" "$AE_DBG_GEN_GPUS" "$AE_DBG_GEN_CPUS" "$AE_DBG_GEN_TIME")
         else info "standby[gen]: no second pool configured (AE_PARTITION_GEN unset) -- skipped"; fi;; esac
-    cmd_standby_list || true   # an unreadable queue prints UNKNOWN; the pool itself was checked above
-}
-# Slurm holds a job at Priority=0 with reason `launch_failed_requeued_held` when a
-# node fails to launch it. Such a job is PENDING forever and was counted as live
-# capacity, so the pool silently stayed empty. Release it -- only that one reason,
-# never an operator/admin hold.
-_release_held() {
-    local name="$1" held
-    # `squeue -o %r` prints the reason with SPACES while `scontrol show job` prints
-    # underscores. Delimit with | and accept either spelling.
-    held=$(rsh "squeue -h -u \$USER -n $name -t PD -o '%i|%r'" \
-           | awk -F'|' '$2 ~ /launch[ _]failed[ _]requeued[ _]held/ {print $1}' \
-           | tr '\n' ' ')
-    [ -n "${held// /}" ] || return 0
-    info "  releasing launch-failed hold on: $held"
-    rsh "scontrol release $held" || true
-}
-_pool_tier() {
-    local name="$1" want="$2" qos="$3" gres="$4" cpus="$5" tlim="$6" part="${7:-$AE_PARTITION}"
-    _release_held "$name"
-    local ids have; ids=$(sq "-h -u \$USER -n $name -t $LIVE_STATES -o %i") || exit 1   # requeueing ones count too
-    have=$(grep -c . <<<"$ids")
-    info "standby[$name]: $have alive, want $want"
-    local i jid
-    for (( i=have; i<want; i++ )); do
-        jid=$(rsh "sbatch --parsable -p $part -q $qos $gres ${AE_DBG_EXCLUDE:+--exclude=$AE_DBG_EXCLUDE} -c $cpus -t $tlim -J $name --requeue --signal=$AE_SIGNAL --open-mode=append --export=ALL,AE_ROOT=$RROOT -o $RROOT/out/%j_$name.out $RROOT/standby.sh")
-        [ -n "$jid" ] && info "  submitted $jid"
-    done
-}
+    if [ -z "${controller[0]:-}" ]; then cmd_standby_list || true; return; fi
+
+    # Stage each invocation in a fresh directory. The controller alone publishes
+    # the batch script and holds the shared lease across the scheduler call.
+    local stage q args
+    q=$(printf '%q' "$RROOT/.ae-standby.XXXXXXXX")
+    stage=$(rsh "umask 077; mktemp -d $q") || die "could not stage the standby controller"
+    [[ "${stage#"$RROOT"/}" =~ ^\.ae-standby\.[A-Za-z0-9]+$ && "$stage" = "$RROOT"/* ]] ||
+        die "invalid standby staging path"
+    q=$(printf '%q ' "$stage/controller.py" "$stage/standby.sh")
+    local dirq; dirq=$(printf '%q' "$stage")
+    trap 'rsh "rm -f -- $q && rmdir -- $dirq" >/dev/null 2>&1 || true' EXIT
+    rscp "$AE_DIR/lib/standby-pool.py" "$AE_HOST:$stage/controller.py" &&
+        rscp "$AE_DIR/lib/standby.sh" "$AE_HOST:$stage/standby.sh" ||
+        die "could not copy standby controller files to $AE_HOST"
+    args=$(printf '%q ' "$stage/controller.py" --root "$RROOT" --script "$stage/standby.sh" \
+        --states "$LIVE_STATES" --signal "$AE_SIGNAL" --exclude "$AE_DBG_EXCLUDE" \
+        --account "${AE_DBG_ACCOUNT:-}" --node "${AE_DBG_NODE:-}" "${controller[@]}")
+    rsh "python3 -E -s $args" || return 1
+    [ -n "$confirmation" ] || cmd_standby_list || true
+)
 # cmd_standby_list: this workspace's standby jobs, one line each (nothing when there are none).
 # When squeue cannot be read (ssh or squeue fails), it prints one "  UNKNOWN: ..." line and
 # fails: an unreadable queue is never "no standby".
@@ -1121,8 +1120,9 @@ cmd_standby_list() {
 # because PreemptParameters=youngest_first makes it the least likely to be taken next.
 # %S (start time, ISO-8601) sorts correctly as text; %M (elapsed, e.g. 1-02:00:00 vs 9:59) does not.
 oldest_dbg() {   # fails (non-zero) when squeue fails: pass it on with || exit 1
-    local o; o=$(sq "-h -u \$USER -n ${1:-$AE_DBG_CPU_NAME} -t R -o '%S %i'") || return 1
-    sort <<<"$o" | head -1 | awk '{print $2}'
+    local o; o=$(sq "-h -u \$USER -n ${1:-$AE_DBG_CPU_NAME} -t R -o '%S|%i|%a|%B'") || return 1
+    sort <<<"$o" | awk -F'|' -v account="${AE_DBG_ACCOUNT:-}" -v node="${AE_DBG_NODE:-}" \
+        '$2 ~ /^[1-9][0-9]*$/ && (!length(account) || $3 == account) && (!length(node) || $4 == node) { print $2; exit }'
 }
 
 cmd_attach() {
@@ -1136,14 +1136,25 @@ cmd_attach() {
 }
 
 # --- experiments -----------------------------------------------------------
+with_operation_lock() {
+    local action="$1"; shift
+    ws_require; ws_require_git
+    if [ "${AE_OPERATION_LOCK:-}" != "$action" ] ||
+       ! [[ "${AE_OPERATION_LEASE:-}" =~ ^[0-9]+$ ]] || ! : <&"$AE_OPERATION_LEASE"; then
+        exec python3 -E -s -B "$AE_DIR/lib/operation-lock.py" "$REPO" "$AE_DIR/bin/ae" "$AE_HOME" "$action" "$@"
+    fi
+}
+
 cmd_submit() {
+    with_operation_lock submit "$@"
     load_config; ensure_link; require_branch
-    local expid="" allow_dirty=0 deps="" replace=0
+    local expid="" allow_dirty=0 deps="" replace=0 expected_partition=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --after) deps="$2"; shift 2;;
             --allow-dirty) allow_dirty=1; shift;;
             --replace) replace=1; shift;;
+            --expect-partition) valid_name partition "${2:-}"; expected_partition="$2"; shift 2;;
             *) expid="$1"; shift;;
         esac
     done
@@ -1222,6 +1233,11 @@ $(ws_repo_status -uall | head -5 | sed 's/^/    /')"
         else
             partition="$AE_PARTITION"; qos="$AE_QOS_GPU"; gres="--gres=gpu:${gtype:+$gtype:}$gpus"
         fi
+    fi
+
+    if [ -n "$expected_partition" ] && [ "$partition" != "$expected_partition" ]; then
+        echo "ae: recipe selects $partition, expected $expected_partition. No job was submitted." >&2
+        exit 6
     fi
 
     # Quota guards, on the pool this job goes to (after part=auto/general are resolved).
@@ -1327,10 +1343,14 @@ QOSMaxGRESPerUser until one frees. That is expected for a fleet larger than the 
     if [ -n "$live" ]; then
         rsh "scancel $live" || die "scancel $live failed; nothing was submitted"; info "cancelled $live"
     fi
-    local jid
-    jid=$(rsh "sbatch --parsable $depflag $RROOT/jobs/$expid-$key-$esha.sh") \
+    local jid clean_submit
+    clean_submit='for key in $(env | sed -n '\''s/^\(SBATCH_[A-Za-z0-9_]*\|SLURM_[A-Za-z0-9_]*\)=.*/\1/p'\''); do unset "$key"; done; '
+    jid=$(rsh "${clean_submit}sbatch --parsable $depflag $RROOT/jobs/$expid-$key-$esha.sh") \
         || die "submission outcome unknown${live:+ (job $live was cancelled first)}; reconcile Slurm before retrying"
-    ledger_add "$expid" "$jid" "$sha" "$after" "$esha" "$key"
+    [[ "$jid" =~ ^[1-9][0-9]*\;[A-Za-z0-9_.-]+$ ]] && jid="${jid%%;*}"
+    [[ "$jid" =~ ^[1-9][0-9]*$ ]] || die "submission returned no exact job ID; reconcile Slurm before retrying"
+    ledger_add "$expid" "$jid" "$sha" "$after" "$esha" "$key" \
+        || die "job $jid was submitted but the ledger write failed; reconcile before retrying"
     echo "submitted $expid  job=$jid  sha=$short  code=$key  recipe=$esha  part=$partition  qos=$qos  gpus=$gpus  time=$tlim${after:+  after=$after}"
 }
 
@@ -1803,11 +1823,18 @@ cmd_ack() {
 # $AE_INV_PREFIX/<id> must exist on the remote before a tinker starts: the compute-side
 # worktree is created from it. Create it from $AE_BRANCH when it is missing.
 ensure_inv_branch() {
-    local id="$1" b="$AE_INV_PREFIX/$1"
+    local id="$1" b="$AE_INV_PREFIX/$1" available
+    [ "$b" != "$AE_BRANCH" ] || die "the investigation and authoritative refs must differ"
     git_repo show-ref --verify --quiet "refs/heads/$b" \
         || git_repo branch "$b" "$AE_BRANCH" || die "cannot create branch $b from $AE_BRANCH"
-    git_repo ls-remote --exit-code "$AE_REMOTE" "refs/heads/$b" >/dev/null 2>&1 \
-        || git_repo push -q "$AE_REMOTE" "$b:$b" || die "cannot push $b to $AE_REMOTE"
+    git_repo ls-remote --exit-code "$AE_REMOTE" "refs/heads/$b" >/dev/null
+    available=$?
+    case "$available" in
+        0) return 0;;
+        2) git_repo push -q --force-with-lease="refs/heads/$b:" "$AE_REMOTE" "refs/heads/$b:refs/heads/$b" \
+            || die "cannot create $b on $AE_REMOTE";;
+        *) die "cannot determine whether $b exists on $AE_REMOTE";;
+    esac
 }
 cmd_investigate() {
     load_config; require_branch
@@ -1818,9 +1845,7 @@ cmd_investigate() {
             "$AE_DIR/templates/inv.md" > "$brief_dir/brief.md"
     fi
     local b="$AE_INV_PREFIX/$id"
-    git_repo show-ref --verify --quiet "refs/heads/$b" \
-        || git_repo branch "$b" "$AE_BRANCH"
-    git_repo push -q "$AE_REMOTE" "$b:$b" 2>/dev/null || true
+    ensure_inv_branch "$id"
     echo "investigation '$id'"
     echo "  brief:  $brief_dir/brief.md   <-- EDIT THIS, then: ae launch $id"
     echo "  branch: $b (pushed)"
@@ -1835,9 +1860,38 @@ render_permissions() {   # -> path of a rendered copy
     echo "$out"
 }
 
+worker_command() {
+    local action="$1" id="$2"; shift 2
+    python3 -E -s -B "$AE_DIR/lib/worker/workflow.py" "$action" "$id" \
+        --host "$AE_HOST" --root "$RROOT" --repo "$REPO" --remote "$AE_REMOTE" \
+        --branch "$AE_INV_PREFIX/$id" --authoritative "$AE_BRANCH" "$@"
+}
+
+worker_has_attempt() {
+    local id="$1" state
+    git_repo show-ref --verify --quiet "refs/ae/scoped/$AE_INV_PREFIX/$id" && return 0
+    state=$(rsh "if test -f $(printf '%q' "$RROOT/worker-v2/$id/current.json"); then echo yes; else echo no; fi") \
+        || die "cannot determine whether investigation $id has a scoped worker attempt"
+    [ "$state" = yes ]
+}
+
+cmd_worker_action() {
+    local command="$1" id="${2:-}"
+    [ "$#" -eq 4 ] && [ "$3" = --attempt ] && [[ "$4" =~ ^[a-f0-9]{32}$ ]] \
+        || die "usage: ae $command <id> --attempt <attempt ID>"
+    valid_name "tinker id" "$id"
+    load_config; ensure_link
+    local excludes=() root
+    while IFS= read -r root; do
+        [ -z "$root" ] || excludes+=(--exclude "$root")
+    done < <(ws_top_roots)
+    worker_command "$command" "$id" --attempt "$4" ${excludes[@]+"${excludes[@]}"}
+}
+
 cmd_launch() {
     load_config; ensure_link
     local id="" j="" tier="$AE_DBG_CPU_NAME" ptier="cpu" topup=0
+    local provider="${AE_WORKER_PROVIDER:-}" retry=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --jobid) [ $# -ge 2 ] && valid_jobid "$2" || die "--jobid needs a numeric job id"
@@ -1846,16 +1900,36 @@ cmd_launch() {
             --gen)   tier="$AE_DBG_GEN_NAME"; ptier="gen"; shift;;                  # force the second pool
             --preempt) tier="$AE_DBG_NAME"; ptier="gpu"; shift;;
             --topup) topup=1; shift;;
-            *)       id="$1"; shift;;
+            --provider) [ "$#" -ge 2 ] || die "--provider needs codex or claude"
+                        provider="$2"; shift 2;;
+            --retry) retry=1; shift;;
+            --*) die "unknown launch option $1";;
+            *) [ -z "$id" ] || die "ae launch accepts one investigation id"
+               id="$1"; shift;;
         esac
     done
     [ -n "$id" ] || die "usage: ae launch <id> [--gpu|--gen|--preempt] [--jobid J] [--topup]"
     valid_name "tinker id" "$id"
+    case "$provider" in ''|codex|claude) ;; *) die "worker provider must be codex or claude";; esac
+    [ "$retry" = 0 ] || [ -n "$provider" ] || die "--retry requires a scoped worker provider"
     local brief="$INV_DIR/$id/brief.md"
     [ -f "$brief" ] || die "no brief at $brief (run: ae investigate $id)"
     # templates/inv.md placeholder: never start a tinker on an unedited brief.
     grep -qF '<What must be TRUE when this is done' "$brief" \
         && die "brief $brief is still the unedited template; write the brief first"
+    local auth_file=""
+    if [ -n "$provider" ]; then
+        [ -f "$INV_DIR/$id/worker.json" ] || die "scoped worker requires $INV_DIR/$id/worker.json"
+        auth_file="${AE_WORKER_AUTH_FILE:-}"
+        case "$provider" in
+            codex) auth_file="${AE_CODEX_WORKER_AUTH_FILE:-$auth_file}";;
+            claude) auth_file="${AE_CLAUDE_WORKER_AUTH_FILE:-$auth_file}";;
+        esac
+        [ -n "$auth_file" ] || die "set the remote credential file for the $provider worker"
+    else
+        worker_has_attempt "$id" && die "investigation $id uses a scoped worker; specify its provider"
+        [ -n "${AE_AGENT_CMD:-}" ] || die "select a scoped worker with --provider codex or --provider claude (see procedures/tinkers.md)"
+    fi
     # Default: the OLDEST running standby (safest under youngest_first preemption).
     # --jobid reuses an allocation you already hold instead of waiting.
     [ -n "$j" ] || { j=$(oldest_dbg "$tier") || exit 1; }
@@ -1867,7 +1941,7 @@ cmd_launch() {
                          gen) has_gen && psize=$AE_DBG_GEN_POOL;; esac
         [ "${psize:-0}" -gt 0 ] || die "--topup: tier '$ptier' has pool size 0 (set its AE_DBG_*_POOL in config.sh, or run: ae pool $ptier)"
         info "no RUNNING standby in tier '$tier' -- filling tier '$ptier' only (up to its configured pool size)"
-        cmd_pool "$ptier" >/dev/null      # errors stay visible
+        cmd_pool "$ptier" >/dev/null || exit 1
         j=$(oldest_dbg "$tier") || exit 1
         [ -n "$j" ] || die "tier '$ptier' filled to its pool size, but no standby is RUNNING yet. Retry when one starts:
     ae launch $id   (see: ae status)"
@@ -1875,6 +1949,22 @@ cmd_launch() {
     [ -n "$j" ] || die "no RUNNING standby in tier '$tier'.
     Reuse an allocation you hold: ae launch $id --jobid <JOBID>
     or start one: ae pool $ptier   (or: ae launch $id --topup)"
+    if [ -n "$provider" ]; then
+        ensure_inv_branch "$id"
+        local excludes=() root retry_flag=()
+        while IFS= read -r root; do
+            [ -z "$root" ] || excludes+=(--exclude "$root")
+        done < <(ws_top_roots)
+        [ "$retry" = 0 ] || retry_flag=(--retry)
+        worker_command launch "$id" --job "$j" --brief "$brief" --provider "$provider" \
+            --auth-file "$auth_file" --provider-bin "${AE_WORKER_BIN:-}" \
+            --account "${AE_DBG_ACCOUNT:-}" --node "${AE_DBG_NODE:-}" \
+            --route "$AE_DBG_CPU_NAME" "$AE_PARTITION" "$AE_QOS_CPU" \
+            --route "$AE_DBG_NAME" "$AE_PARTITION" "$AE_QOS_GPU" \
+            --route "$AE_DBG_GEN_NAME" "$AE_PARTITION_GEN" "$AE_QOS_GEN" \
+            ${excludes[@]+"${excludes[@]}"} ${retry_flag[@]+"${retry_flag[@]}"}
+        return $?
+    fi
     ensure_inv_branch "$id"
 
     local perms; perms=$(render_permissions) || exit 1
@@ -1888,27 +1978,36 @@ cmd_launch() {
     rm -f "$perms" "$agentf"
     rsh "chmod +x $RROOT/tinker-launch.sh"
 
-    # The sparse patterns come from the tree the worktree resets to. Without it (fetch failed),
-    # the worktree would check out every research workspace: stop instead.
+    # Pin the sparse patterns and initial tree to the same Git object.
+    local pinned branch="$AE_INV_PREFIX/$id"
     git_repo fetch -q "$AE_REMOTE" "$AE_INV_PREFIX/$id:refs/remotes/$AE_REMOTE/$AE_INV_PREFIX/$id" 2>/dev/null \
-        && git_repo rev-parse -q --verify "$AE_REMOTE/$AE_INV_PREFIX/$id^{commit}" >/dev/null \
+        && pinned=$(git_repo rev-parse -q --verify "refs/remotes/$AE_REMOTE/$branch^{commit}") \
         || die "cannot fetch $AE_INV_PREFIX/$id from $AE_REMOTE (needed to keep the research workspaces out of the tinker worktree)"
     local pats="'/*'" r
     while IFS= read -r r; do
         [ -n "$r" ] && pats="$pats $(printf '%q' "!/$(printf '%s' "$r" | sed 's/[][*?\\]/\\&/g')/")"
-    done < <(tree_roots "$AE_REMOTE/$AE_INV_PREFIX/$id")
-    # Dev worktree on the investigation branch. Always hard-reset to the pushed
-    # branch: never trust whatever a previous, possibly preempted, agent left.
-    # (If $AE_REMOTE/$AE_INV_PREFIX/<id> already exists -- e.g. a merged tree you pushed there --
-    # the agent starts from it.)
+    done < <(tree_roots "$pinned")
+    # Preserve local work. A divergent legacy branch needs operator reconciliation.
     rsh "set -e
-         cd $RREPO && git fetch -q $AE_REMOTE
-         W=$RROOT/work/$id
-         if [ ! -d \"\$W\" ]; then git worktree add -q --no-checkout \"\$W\" -B $AE_INV_PREFIX/$id $AE_REMOTE/$AE_INV_PREFIX/$id; fi
-         [ \"\$(git -C \"\$W\" rev-parse --show-toplevel 2>/dev/null)\" = \"\$(cd \"\$W\" && pwd -P)\" ] \\
-             || { echo \"\$W exists but is not a worktree; remove it, then launch again\" >&2; exit 1; }
-         git -C \"\$W\" sparse-checkout set --no-cone $pats   # code only: no research workspace
-         cd \"\$W\" && git fetch -q $AE_REMOTE && git reset -q --hard $AE_REMOTE/$AE_INV_PREFIX/$id
+         cd $(printf '%q' "$RREPO") && git fetch -q $(printf '%q' "$AE_REMOTE") $(printf '%q' "refs/heads/$branch")
+         W=$(printf '%q' "$RROOT/work/$id")
+         if [ ! -e \"\$W\" ]; then
+             git cat-file -e '$pinned^{commit}'
+             if git show-ref --verify --quiet 'refs/heads/$branch'; then
+                 git merge-base --is-ancestor '$pinned' 'refs/heads/$branch'
+                 git worktree add -q --no-checkout \"\$W\" '$branch'
+             else
+                 git worktree add -q --no-checkout -b '$branch' \"\$W\" '$pinned'
+             fi
+             git -C \"\$W\" sparse-checkout set --no-cone $pats
+             git -C \"\$W\" read-tree -mu HEAD
+         fi
+         [ \"\$(git -C \"\$W\" rev-parse --show-toplevel 2>/dev/null)\" = \"\$(cd \"\$W\" && pwd -P)\" ] \
+             || { echo \"\$W exists but is not a worktree\" >&2; exit 1; }
+         cd \"\$W\"
+         [ \"\$(git symbolic-ref -q HEAD)\" = 'refs/heads/$branch' ]
+         git merge-base --is-ancestor '$pinned' HEAD \
+             || { echo 'legacy worktree and fetched head need reconciliation; local work retained' >&2; exit 1; }
          echo \"  worktree \$W @ \$(git rev-parse --short HEAD)\"" || die "could not prepare the tinker worktree $RROOT/work/$id"
 
     # srun --overlap puts the agent inside the standby allocation (its cgroup, its
@@ -1921,6 +2020,10 @@ cmd_launch() {
 cmd_report() {
     load_config; ensure_link; local id="${1:-}"; valid_name "tinker id" "$id"; shift
     bounds_args 120 400 24576 "$@"
+    if worker_has_attempt "$id"; then
+        worker_command report "$id" --lines "$PV_N" --width "$PV_W" --bytes "$PV_B"
+        return $?
+    fi
     echo "== report: $AE_INV_PREFIX/$id$( [ "$PV_FULL" = 1 ] && echo ' (whole file)' || echo " (first $PV_N lines; more: --full)") =="
     rsh "$(preview_cmd head "$RROOT/work/$id/.ae-report.md" "$PV_N" "$PV_W" "$PV_B")" \
         | LC_ALL=C sed 's/^(missing)$/(agent has not written a report yet)/'
@@ -1942,6 +2045,8 @@ cmd_report() {
 }
 
 cmd_accept() {
+    with_operation_lock accept "$@"
+    export GIT_NO_REPLACE_OBJECTS=1
     local id="${1:-}" expected="" reviewed base
     valid_name "tinker id" "$id"
     shift
@@ -1952,6 +2057,12 @@ cmd_accept() {
         expected="$2"
     fi
     load_config; require_branch; ensure_link
+    [ "$AE_INV_PREFIX/$id" != "$AE_BRANCH" ] || die "the investigation and authoritative refs must differ"
+    local scoped=0
+    if [ -f "$INV_DIR/$id/worker.json" ] || worker_has_attempt "$id"; then
+        scoped=1
+        [ -n "$expected" ] || die "scoped worker acceptance requires --expected-head <full SHA>"
+    fi
     base=$(git_repo rev-parse --verify "refs/heads/$AE_BRANCH^{commit}") || die "cannot resolve the authoritative branch"
     # The squash commit takes the whole index. Anything already staged (code, or research state
     # that belongs in its own commit) would be swept into it.
@@ -1961,6 +2072,14 @@ $(git_repo diff --cached --name-only | sed 's/^/    /')"
     reviewed=$(git_repo rev-parse --verify "refs/remotes/$AE_REMOTE/$AE_INV_PREFIX/$id^{commit}") || die "cannot resolve the fetched investigation"
     [ -z "$expected" ] || [ "$reviewed" = "$expected" ] ||
         die "investigation changed since review (expected $expected, fetched $reviewed)"
+    local scoped_trailer
+    scoped_trailer=$(git_repo log --format='%(trailers:key=Worker-attempt,valueonly)' "$base..$reviewed") \
+        || die "cannot inspect the fetched investigation commit"
+    if [ "$scoped" = 1 ] || [ -n "$scoped_trailer" ] || worker_has_attempt "$id"; then
+        scoped=1
+        [ -n "$expected" ] || die "scoped worker acceptance requires --expected-head <full SHA>"
+        worker_command check-accept "$id" --expected "$reviewed" || exit 1
+    fi
     local n; n=$(git_repo rev-list --count "$base..$reviewed") || die "cannot inspect the fetched investigation"
     [ "$n" -gt 0 ] || die "$AE_INV_PREFIX/$id has no commits beyond $AE_BRANCH -- nothing to accept"
     # A tinker changes code only. Research state is the orchestrator's and has its own commits.
@@ -1977,11 +2096,43 @@ $(sed 's/^/    /' <<<"$touched")
     require_branch
     [ "$(git_repo rev-parse HEAD)" = "$base" ] || die "the authoritative branch changed during verification"
     info "squash-merging $n commit(s) from $AE_INV_PREFIX/$id"
-    # A rename on the authoritative branch can otherwise redirect a worker's code edit
-    # into a workspace path that was absent from the investigation diff above.
-    git_repo merge --squash -Xno-renames "$reviewed" || die "merge conflict -- resolve, then: git commit"
-    git_repo commit -q -m "accept $AE_INV_PREFIX/$id" || die "nothing staged"
-    git_repo push -q "$AE_REMOTE" "HEAD:$AE_BRANCH" || die "push failed"
+    # Precompute the merge tree so an unrelated concurrent staging operation
+    # cannot add a path to the commit during the working tree update.
+    local tree staged commit message squash_path
+    if [ "$scoped" = 1 ]; then
+        squash_path=$(git_repo rev-parse --path-format=absolute --git-path SQUASH_MSG) \
+            || die "cannot locate the squash message"
+        [ ! -e "$squash_path" ] || die "a previous squash is unfinished; reconcile it before accepting"
+        tree=$(git_repo -c merge.renames=false -c merge.directoryRenames=false merge-tree --write-tree "$base" "$reviewed") \
+            || die "merge conflict; resolve the investigation against $AE_BRANCH and review the new result"
+        [[ "$tree" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]] || die "cannot resolve the proposed acceptance tree"
+        git_repo diff --cached --quiet || die "the index changed during verification"
+    fi
+    git_repo merge --squash -Xno-renames "$reviewed" || die "merge conflict -- resolve, then review the staged changes"
+    if [ "$scoped" = 1 ]; then
+        message=$(mktemp) || die "cannot create acceptance message"
+        printf '%s\n' "accept $AE_INV_PREFIX/$id" > "$message"
+        if ! git_repo hook run --ignore-missing pre-commit ||
+           ! git_repo hook run --ignore-missing prepare-commit-msg -- "$message" message ||
+           ! git_repo hook run --ignore-missing commit-msg -- "$message"; then
+            rm -f "$message"
+            die "acceptance hook rejected the commit; staged changes retained"
+        fi
+        staged=$(git_repo write-tree) || die "cannot read the acceptance index"
+        [ "$staged" = "$tree" ] || { rm -f "$message"; die "the staged tree changed during acceptance; changes retained for review"; }
+        [ "$tree" != "$(git_repo rev-parse "$base^{tree}")" ] || { rm -f "$message"; die "nothing changed"; }
+        commit=$(git_repo commit-tree "$tree" -p "$base" -F "$message") || { rm -f "$message"; die "cannot create acceptance commit"; }
+        rm -f "$message"
+        git_repo update-ref "refs/heads/$AE_BRANCH" "$commit" "$base" || die "authoritative branch moved; staged changes retained"
+        rm -f "$squash_path" || die "acceptance commit $commit is local; could not remove its temporary squash message"
+    else
+        git_repo commit -q -m "accept $AE_INV_PREFIX/$id" || die "nothing staged"
+    fi
+    if [ "$scoped" = 1 ]; then
+        git_repo push -q "$AE_REMOTE" "$commit:refs/heads/$AE_BRANCH" || die "push failed; acceptance commit $commit is local"
+    else
+        git_repo push -q "$AE_REMOTE" "HEAD:$AE_BRANCH" || die "push failed"
+    fi
     echo "accepted $AE_INV_PREFIX/$id -> $AE_BRANCH @ $(git_repo rev-parse --short HEAD)"
     echo "  branch $AE_INV_PREFIX/$id kept as the archive (WIP history preserved there)"
 }
@@ -2008,7 +2159,9 @@ cmd_tinker() {
     valid_name "tinker id" "$id"
     local lflags=()
     while [ $# -gt 0 ]; do
-        case "$1" in --gpu|--gen|--preempt|--topup) lflags+=("$1"); shift;;
+        case "$1" in --gpu|--gen|--preempt|--topup|--retry) lflags+=("$1"); shift;;
+                     --provider) [ "$#" -ge 2 ] || die "--provider needs codex or claude"
+                                 lflags+=("$1" "$2"); shift 2;;
                      --jobid) [ $# -ge 2 ] && valid_jobid "$2" || die "--jobid needs a numeric job id"
                               lflags+=("$1" "$2"); shift 2;;
                      *) break;; esac
@@ -2095,6 +2248,8 @@ SETUP / HEALTH
 
 STANDBY CAPACITY
   ae pool [cpu|gpu|gen|all]      keep standby warm; default every configured tier
+  ae pool --confirm-absent <comment>
+                                 resolve a guarded standby intent after scheduler reconciliation
                                  cpu = CPU-only QOS (fast to schedule; default tinker tier)
                                  gpu = GPU standby on AE_PARTITION
                                  gen = GPU standby on AE_PARTITION_GEN (if configured)
@@ -2120,13 +2275,17 @@ EXPERIMENTS
   ae prune [--yes]               reclaim pinned worktrees of finished+harvested runs
 
 TINKERING
-  ae tinker <id> [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md
+  ae tinker <id> [--provider codex|claude] [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md
                                  ONE STEP: branch + brief + launch agent
   ae investigate <id> [question] create branch $AE_INV_PREFIX/<id> + a brief to edit
-  ae launch <id> [--gpu|--gen] [--jobid J] [--topup]
+  ae launch <id> [--provider codex|claude] [--gpu|--gen|--preempt] [--jobid J] [--topup] [--retry]
                                  start a compute-side agent on a RUNNING standby;
                                  --topup submits a standby in that tier if none runs
   ae report <id> [--full]        read its report (bounded: 120 lines) + commits
+  ae worker-stop <id> --attempt ID
+                                 stop the specified current scoped attempt
+  ae checkpoint <id> --attempt ID
+                                 publish the independently verified edit to its investigation ref
   ae accept <id> [--expected-head SHA]  squash-merge into the authoritative branch
 
 MONITORING (no agent tokens; procedures/monitoring.md)
@@ -2154,6 +2313,8 @@ case "${1:-help}" in
     launch) shift; cmd_launch "$@";;
     report) shift; cmd_report "$@";;
     accept) shift; cmd_accept "$@";;
+    checkpoint) shift; cmd_worker_action checkpoint "$@";;
+    worker-stop) shift; cmd_worker_action stop "$@";;
     prune) shift; cmd_prune "$@";;
     wait) shift; cmd_wait "$@";;
     slurm) shift; cmd_slurm "$@";;

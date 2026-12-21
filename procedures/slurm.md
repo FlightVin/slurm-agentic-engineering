@@ -15,7 +15,10 @@ source of truth for numbers) and `project/cluster/BABEL.md` (the full reference:
   never covers `general`.
 - Track each standby's expiry and renew it before it lapses: 12 h CPU, 24 h preempt GPU, 2 days
   general GPU. A preempted standby returns by itself under the same job ID. `ae pool` replaces a
-  standby only when it ended for good, and releases a `launch_failed_requeued_held` hold.
+  standby only when it ended for good. An ambiguous submission pauses the pool. Reconcile its
+  exact comment and job accounting before you run `ae pool --confirm-absent <comment>`.
+  A `launch_failed_requeued_held` reason needs an operator check of the exact job
+  before any release.
 - Health-check a fresh GPU standby before you launch an agent on it. `ae attach [tier]` prints
   the command to open a shell in the oldest running standby.
 - Standby names are per workspace (`AE_DBG_*_NAME`). A standby saves only the dev worktrees under
