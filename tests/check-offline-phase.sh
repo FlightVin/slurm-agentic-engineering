@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Offline-phase guard (not part of tests/run-all.sh): prove that the Slurm engine, the files it
-# reads, and the existing Claude Code permission settings are byte- and mode-identical to a base
-# revision, so that no change since then needs cluster revalidation.
+# reads, and the existing Claude Code permission settings are byte-identical to a base revision,
+# with the same executable bit, so that no change since then needs cluster revalidation.
 # Run: bash tests/check-offline-phase.sh [<base revision>]
-# The default base, 58e81aa, is the revision the offline phase started from. Retire this guard
-# once the live checks of docs/DEFERRED-CLUSTER-IMPLEMENTATION.md item D1 pass and an engine
-# change has been validated on the cluster; until then pass a newer base only with the owner's yes.
+# The default base, 58e81aa, is the revision the offline phase started from. When to run it, and
+# when the owner moves its base or retires it: procedures/harness.md, step 3.
 # Exit 0: unchanged. Exit 1: a guarded path changed, gained a file, or hides a change from git.
 # Exit 2: the base revision is unknown. Reads git and files only; writes nothing.
 set -uo pipefail

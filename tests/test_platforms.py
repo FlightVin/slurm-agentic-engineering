@@ -43,8 +43,11 @@ ROUTER_RULES = (
     "sections 4 and 11", "says whether to create or to resume", "Never choose, switch to or create",
     "bootstrap` (read-only, offline)", "STOP", "A skill never replaces a procedure",
     "one `ae-watch` per workspace", "attended mode", "Never poll", "Never try them inside the sandbox",
-    "Start no research session", "`ae-topup`", "still need the Babel self-tests",
+    "Start no research session", "`ae-topup`",
 )
+DOC_FILES = (["README.md", "AGENTS.md", "CLAUDE.md"] + [f"docs/{f}" for f in sorted(os.listdir(os.path.join(H, "docs")))]
+             + [f"procedures/{f}" for f in sorted(os.listdir(os.path.join(H, "procedures")))]
+             + [f".agents/skills/{d}/SKILL.md" for d in sorted(os.listdir(os.path.join(H, ".agents", "skills")))])
 
 
 def read(rel):
@@ -87,7 +90,7 @@ def load_toml(path):
         data = f.read().decode("utf-8")
     if tomllib:
         return tomllib.loads(data)
-    out, rest = {}, data
+    out = {}
     for m in re.finditer(r"^(\w+) = '''\n(.*?)'''\n", data, re.M | re.S):
         out[m.group(1)] = m.group(2)
     rest = re.sub(r"^(\w+) = '''\n.*?'''\n", "", data, flags=re.M | re.S)
@@ -128,9 +131,9 @@ AE_COMMANDS = {n.split("|")[0] for n in re.findall(r"^\s+([a-z][a-z|-]*)\)\s", _
 
 
 def remote_commands():
-    """`ae` commands that open the ssh link or run a remote command, directly or through another
-    cmd_* function (one level of calls is followed transitively). A static heuristic: a call
-    through a helper that is not a cmd_* function is not followed."""
+    """`ae` commands that open the ssh link or run a remote command, directly or through other
+    cmd_* functions (calls are followed to any depth). A static heuristic: a call through a
+    helper that is not a cmd_* function is not followed."""
     funcs = _functions()
     direct = {n for n, body in funcs.items() if re.search(r"\b(ensure_link|rsh|rscp)\b", body)}
     calls = {n: set(re.findall(r"\bcmd_([a-z_]+)\b", body)) & set(funcs) for n, body in funcs.items()}
@@ -190,10 +193,21 @@ class EntryPoints(unittest.TestCase):
         sec = text[text.index("## Harness maintenance"):text.index("## Skills and reviewer agents")]
         for rule in ("only outside a study", "Start no research session", "tests/test-babel-integration.sh",
                      "bash tests/run-all.sh", "bash tests/check-offline-phase.sh", "procedures/harness.md",
-                     "ae-watch", "whether a study uses this harness checkout"):
+                     "ae-watch", "whether a study uses this harness checkout", "A request to review approves no change",
+                     '"offline, read-only"'):
             self.assertIn(rule, " ".join(sec.split()))
         self.assertIn('bin/ae -w "<workspace>" bootstrap', text)
         self.assertIn("follow `procedures/harness.md` in full", " ".join(text.split()))
+
+    def test_routers_agree(self):
+        # the "Research orchestration" steps of both routers are one text with two path prefixes
+        def steps(rel):
+            text = read(rel)
+            sec = text[text.index("## Research orchestration"):]
+            sec = sec[:re.search(r"\n\n(?!\d)", sec[sec.index("\n1. "):]).start() + sec.index("\n1. ")]
+            sec = sec.replace("./slurm-agentic-engineering/", "").replace("slurm-agentic-engineering/", "")
+            return " ".join(sec.split())
+        self.assertEqual(steps("AGENTS.md"), steps("templates/AGENTS.md"))
 
     def test_host_router(self):
         text = read("templates/AGENTS.md")
@@ -241,7 +255,6 @@ class ClaudeCompatibility(unittest.TestCase):
             self.assertIn(kept, text)
         flat = " ".join(text.split())
         self.assertIn('outside a study, start no research session: follow "Harness maintenance" in `AGENTS.md`', flat)
-        self.assertIn("(`procedures/harness.md`, step 6)", flat)
         self.assertIn("\n## Harness maintenance\n", read("AGENTS.md"))
 
     def test_host_claude_template_unchanged(self):
@@ -277,17 +290,25 @@ class Contract(unittest.TestCase):
     def test_contract_scope_and_routing(self):
         text = read("agent.md")
         flat = " ".join(text.split())
-        self.assertIn("Tinkers and harness work outside studies follow `AGENTS.md`.", flat)
+        self.assertIn("Other roles follow `AGENTS.md`.", flat)
         self.assertIn("an `ae:` or sandbox error", flat)
+        # the session-start check of harness.md step 6 is routed by the contract, read on every platform
+        self.assertIn("| `procedures/harness.md` | session start (step 6); before you change any harness file", flat)
         self.assertNotIn("always loaded", text.split("## 1.")[0])
 
     def test_platform_rules_in_procedures(self):
         mon = " ".join(read("procedures/monitoring.md").split())
         for rule in ("Claude Code does this (unchanged)", "attended mode", "exactly **one** `ae-watch` per workspace",
                      "is agent polling", "& disown", "To re-arm your own watcher after it exited, do not ask",
-                     "Set `--max-hours` below the time to the nearest standby renewal"):
+                     "Set `--max-hours` below the time to the nearest standby renewal",
+                     "ps -eo pid,args | grep '[a]e-watch -w'", "Inside a sandbox the list can miss processes",
+                     "arm none and ask the owner"):
             self.assertIn(rule, mon)
-        self.assertIn("Never leave it running detached or unwatched", " ".join(read("procedures/submission.md").split()))
+        self.assertNotIn("pgrep", mon)
+        sub = " ".join(read("procedures/submission.md").split())
+        for rule in ("Never leave it running detached or unwatched", "It runs until it is stopped",
+                     "Run at most one per workspace", "After it stops, run `ae status --brief`"):
+            self.assertIn(rule, sub)
         mem = " ".join(read("procedures/memory.md").split())
         self.assertIn("A switch to another agent platform (Codex, Claude Code, Antigravity) ends the session", mem)
         self.assertIn("chat history or memory is never a source", mem)
@@ -307,8 +328,11 @@ class Contract(unittest.TestCase):
         guarded = set(re.search(r"GUARDED=\((.*?)\)", guard, re.S).group(1).split())
         self.assertTrue(engine)
         self.assertEqual(engine - guarded, set(), "an engine path is not guarded")
-        for rel in ([f".agents/skills/{s}/SKILL.md" for s in SKILLS] + [f".agents/agents/{r}.md" for r in ROLES]):
-            self.assertNotIn("templates/previous", read(rel), f"{rel} copies the engine list; point to step 4")
+        for rel in ([f".agents/skills/{s}/SKILL.md" for s in SKILLS] + [f".agents/agents/{r}.md" for r in ROLES]
+                    + ["docs/REFERENCE.md", "docs/DEFERRED-CLUSTER-IMPLEMENTATION.md"]):
+            text = " ".join(read(rel).split())
+            self.assertNotIn("templates/previous", text, f"{rel} copies the engine list; point to step 4")
+            self.assertNotRegex(text, r"changes? (to )?`bin/` or `lib/`", f"{rel} states the old engine scope")
 
 
 class Skills(unittest.TestCase):
@@ -338,14 +362,24 @@ class Skills(unittest.TestCase):
                 self.assertTrue(os.path.exists(os.path.join(H, p)), f"{name} names a missing path: {p}")
 
     def test_skills_start_no_cluster_mutation(self):
-        bad = re.compile(r"`(?:\./)?(?:[\w-]+/)*(?:bin/)?ae(?:-topup)?\b[^`]*?\b(submit|cancel|pool|tinker|launch|accept|prune|"
-                         r"slurm (?:cancel|hold|update|release|requeue))\b|`(?:[\w./-]+/)?ae-topup\s+-")
+        # an ae invocation with a job-control subcommand, inline or in a fenced block
+        cmd = re.compile(r"(?:^|[`\s])(?:\./)?(?:[\w-]+/)*(?:bin/)?ae\b[^`\n]*?\b(submit|cancel|pool|tinker|launch|accept|"
+                         r"prune|slurm (?:cancel|hold|update|release|requeue))\b|(?:^|[`\s])(?:[\w./-]+/)?ae-topup\s+-")
+        raw = re.compile(r"\b(sbatch|scancel|scontrol)\b")
         for name in SKILLS:
-            for line in read(f".agents/skills/{name}/SKILL.md").splitlines():
-                if bad.search(line):
-                    self.fail(f"{name}: a skill must not run a job-control command: {line}")
-                if re.search(r"\b(sbatch|scancel|scontrol)\b", line) and not re.search(r"\b(no|never|not)\b", line, re.I):
-                    self.fail(f"{name}: raw Slurm command: {line}")
+            body = frontmatter(read(f".agents/skills/{name}/SKILL.md"))[1]
+            in_fence = False
+            for line in body.splitlines():
+                if line.strip().startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                spans = [line] if in_fence else re.findall(r"`([^`]+)`", line)
+                for span in spans:
+                    if cmd.search(" " + span):
+                        self.fail(f"{name}: a skill must not run a job-control command: {line}")
+                for clause in re.split(r"[.;:,]\s", line):         # a negation exempts its own clause only
+                    if raw.search(clause) and not re.search(r"\b(no|never|not)\b", clause, re.I):
+                        self.fail(f"{name}: raw Slurm command: {line}")
 
 
 class ReviewerAgents(unittest.TestCase):
@@ -424,19 +458,37 @@ class PlatformDocs(unittest.TestCase):
         for c in ("ae-watch", "ae-capacity", "ae-topup"):
             self.assertIn(c, cluster)
         self.assertEqual(set(rows["offline, read-only"]), {"ae help", "ae paths", "ae bootstrap"})
+        self.assertEqual(set(rows["offline, writes the host repository"]), {"ae init"})
+        self.assertEqual(set(rows["pushes to the git remote"]), {"ae investigate"})
+        funcs = _functions()
+        for c in AE_COMMANDS - remote:       # a command that pushes but does not reach the cluster
+            if re.search(r"\bgit_repo push\b|\bgit\b[^\n]*\bpush\b", funcs.get(c, "")):
+                self.assertIn(f"ae {c}", rows["pushes to the git remote"], f"ae {c} pushes")
         for c in STATE_CHANGING:      # the routers' state-changing list stays out of the offline classes
             self.assertNotIn(f"ae {c}", rows["offline, read-only"])
 
     def test_links_resolve(self):
-        files = ["AGENTS.md", "docs/PLATFORMS.md", "docs/DEFERRED-CLUSTER-IMPLEMENTATION.md",
-                 "docs/OFFLINE-COMPATIBILITY-VALIDATION.md", "README.md"]
-        for rel in files:
+        for rel in DOC_FILES:
             for link in re.findall(r"\]\(([^)#]+)\)", read(rel)):
                 if link.startswith(("http", "<", "mailto:")):
                     continue
                 self.assertTrue(os.path.exists(os.path.join(H, os.path.dirname(rel), link)), f"{rel}: {link}")
-        self.assertIn('"Switching platforms during a study"', read("docs/OPERATOR.md"))
-        self.assertIn("\n## Switching platforms during a study\n", read("docs/PLATFORMS.md"))
+        # a quoted section of docs/PLATFORMS.md, harness.md or monitoring.md exists there
+        heads = {}
+        for doc in ("docs/PLATFORMS.md", "procedures/monitoring.md", "procedures/harness.md"):
+            heads[doc] = set(re.findall(r"^#+ (.+)$", read(doc), re.M))
+        for rel in DOC_FILES + ["templates/AGENTS.md"]:
+            flat = " ".join(read(rel).split())
+            for doc, title in re.findall(r"`(?:slurm-agentic-engineering/)?(docs/PLATFORMS\.md|procedures/monitoring\.md|"
+                                         r"procedures/harness\.md)`, \"([^\"]+)\"", flat):
+                self.assertIn(title, heads[doc], f"{rel} cites a missing section: {doc}, {title!r}")
+        for title in re.findall(r'\bsee "([^"]+)"', " ".join(read("docs/PLATFORMS.md").split())):
+            self.assertIn(title, heads["docs/PLATFORMS.md"], f"docs/PLATFORMS.md cites a missing section {title!r}")
+        for rel in DOC_FILES:     # backquoted test files that the docs name exist (the deferred plan proposes new ones)
+            if rel == "docs/DEFERRED-CLUSTER-IMPLEMENTATION.md":
+                continue
+            for t in re.findall(r"(?:`|\b(?:bash|python3) )(tests/[\w.-]+\.(?:sh|py))", read(rel)):
+                self.assertTrue(os.path.isfile(os.path.join(H, t)), f"{rel} names a missing test {t}")
 
     def test_deferred_items_complete(self):
         text = read("docs/DEFERRED-CLUSTER-IMPLEMENTATION.md")
@@ -451,8 +503,9 @@ class PlatformDocs(unittest.TestCase):
                 self.assertRegex(body, rf"(?m)^{i}\. \*\*{re.escape(f)}\.\*\*", f"{did}: {f}")
             self.assertIn(f"| {did} |", text, f"{did} is in the order table")
         refs = set()
-        for doc in ("docs/PLATFORMS.md", "docs/OFFLINE-COMPATIBILITY-VALIDATION.md", "AGENTS.md"):
-            refs |= set(re.findall(r"\b(D\d+)\b", read(doc)))
+        for doc in DOC_FILES:
+            if doc != "docs/DEFERRED-CLUSTER-IMPLEMENTATION.md":
+                refs |= set(re.findall(r"\b(D\d+)\b", read(doc)))
         self.assertTrue(refs)
         self.assertEqual(refs - set(ids), set())
 
@@ -478,6 +531,20 @@ class PlatformDocs(unittest.TestCase):
         self.assertEqual(cfg["approvals_reviewer"], "user")
         self.assertIs(cfg["sandbox_workspace_write"]["network_access"], False)
 
+    def test_start_line_flags(self):
+        lines = [c for _, c in start_commands()]
+        codex = [c for c in lines if c.startswith("codex ")]
+        agy = [c for c in lines if c.startswith("agy ")]
+        self.assertEqual(len(codex), 3)       # harness and host root in PLATFORMS, harness in README
+        self.assertEqual(len(agy), 2)
+        for c in codex:
+            for need in ("--sandbox workspace-write", "--ask-for-approval on-request", "-c approvals_reviewer=user"):
+                self.assertIn(need, c)
+        for c in codex + agy:
+            for bad in ("--yolo", "--dangerously", "danger-full-access", "never", "--full-auto", "--mode", "auto_review"):
+                self.assertNotIn(bad, c)
+            self.assertNotRegex(c, r"\$\([^)]*\bcd\b", "fish runs a cd inside $( ) in the calling shell")
+
     def test_no_unsafe_start_flags(self):
         for rel in ("README.md", "docs/PLATFORMS.md", "docs/OPERATOR.md", "AGENTS.md"):
             text = read(rel)
@@ -497,6 +564,7 @@ def start_commands():
                 line = line.strip()
                 if line.startswith(("codex ", "agy ")):
                     out.append(("PLATFORMS.md", line))
+    assert len(out) >= 3, "no start lines found in docs/PLATFORMS.md"
     readme = read("README.md")
     qs = readme[readme.index("## Quick start"):]
     for line in re.search(r"```bash\n(.*?)```", qs, re.S).group(1).splitlines():
@@ -534,23 +602,25 @@ class StartCommands(unittest.TestCase):
         self.assertIn("approvals_reviewer=user", " ".join(c for c in plat if c.startswith("codex")))
 
     def test_start_lines_keep_the_harness_as_working_directory(self):
-        shells = [s for s in ("bash", "zsh", "fish") if shutil.which(s)]
-        self.assertIn("bash", shells)
         cmds = [c for s, c in start_commands() if s == "PLATFORMS.md" and "--add-dir" in c]
-        self.assertTrue(cmds)
+        self.assertEqual(len(cmds), 2)
         env = dict(os.environ, PATH=self.stubs + os.pathsep + os.environ.get("PATH", ""))
         env.pop("BASH_ENV", None)
         argv = {"bash": ["bash", "-c"], "zsh": ["zsh", "-f", "-c"], "fish": ["fish", "--no-config", "-c"]}
-        for sh in shells:
-            for cmd in cmds:
-                r = subprocess.run(argv[sh] + [cmd], cwd=self.harness, env=env, capture_output=True, text=True)
-                self.assertEqual(r.returncode, 0, f"{sh}: {cmd}: {r.stderr}")
-                lines = r.stdout.splitlines()
-                cwd = [x[4:] for x in lines if x.startswith("cwd=")][0]
-                self.assertTrue(os.path.samefile(cwd, self.harness), f"{sh}: {cmd} started in {cwd}")
-                args = [x[4:] for x in lines if x.startswith("arg=")]
-                added = args[args.index("--add-dir") + 1]
-                self.assertTrue(os.path.samefile(added, self.host), f"{sh}: {cmd}: --add-dir {added}")
+        self.assertTrue(shutil.which("bash"))
+        for sh in ("bash", "zsh", "fish"):
+            with self.subTest(shell=sh):
+                if not shutil.which(sh):
+                    self.skipTest(f"{sh} not installed: start lines not run under {sh}")
+                for cmd in cmds:
+                    r = subprocess.run(argv[sh] + [cmd], cwd=self.harness, env=env, capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 0, f"{sh}: {cmd}: {r.stderr}")
+                    lines = r.stdout.splitlines()
+                    cwd = [x[4:] for x in lines if x.startswith("cwd=")][0]
+                    self.assertTrue(os.path.samefile(cwd, self.harness), f"{sh}: {cmd} started in {cwd}")
+                    args = [x[4:] for x in lines if x.startswith("arg=")]
+                    added = args[args.index("--add-dir") + 1]
+                    self.assertTrue(os.path.samefile(added, self.host), f"{sh}: {cmd}: --add-dir {added}")
 
 
 class HostInstall(unittest.TestCase):
@@ -612,8 +682,7 @@ class HostInstall(unittest.TestCase):
         with open(os.path.join(host, "AGENTS.md"), encoding="utf-8") as f:
             text = f.read()
         for p in ("slurm-agentic-engineering/agent.md", "./slurm-agentic-engineering/bin/ae",
-                  "slurm-agentic-engineering/docs/PLATFORMS.md", "slurm-agentic-engineering/procedures/monitoring.md",
-                  "slurm-agentic-engineering/procedures/harness.md"):
+                  "slurm-agentic-engineering/docs/PLATFORMS.md", "slurm-agentic-engineering/procedures/monitoring.md"):
             self.assertIn(p, text)
             self.assertTrue(os.path.isfile(os.path.join(host, p)), p)
         inc = re.search(r"@\[[^\]]*\]\(([^)]+)\)", text).group(1)
@@ -642,6 +711,16 @@ class HostInstall(unittest.TestCase):
                 self.assertEqual(os.readlink(dst), "elsewhere.md")
             self.assertEqual(self.exclude_lines(host), before)
 
+    def test_missing_template_installs_nothing(self):
+        host = self.host(name="host renamed")
+        os.rename(os.path.join(host, "slurm-agentic-engineering"), os.path.join(host, "sae"))
+        r = self.run_snippet(host)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("not installed", r.stderr)
+        self.assertNotIn("installed AGENTS.md", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(host, "AGENTS.md")))
+        self.assertNotIn("/AGENTS.md", self.exclude_lines(host))
+
     def test_symlinked_harness(self):
         host = self.host(name="host link", harness_link=True)
         r = self.run_snippet(host)
@@ -662,6 +741,59 @@ class HostInstall(unittest.TestCase):
         self.assertEqual(self.git(wt, "status", "--porcelain"), "")
         self.assertEqual(self.exclude_lines(host).count("/AGENTS.md"), 1)
         self.assertFalse(os.path.exists(os.path.join(host, "AGENTS.md")))
+
+
+class SelfTestCheck(unittest.TestCase):
+    """The session-start check of procedures/harness.md step 6 finds only real trailer lines."""
+
+    def command(self):
+        flat = " ".join(read("procedures/harness.md").split())
+        m = re.search(r"`git -C <harness> log (-E --grep='[^']+' --format='[^']+') <last>\.\.HEAD`", flat)
+        self.assertIsNotNone(m, "procedures/harness.md step 6 lost its check command")
+        return m.group(1)
+
+    def log(self, repo, args, rng=None):
+        argv = ["git", "-C", repo, "log"] + re.findall(r"-E|--grep='[^']+'|--format='[^']+'", args)
+        argv = [a.replace("'", "") if a.startswith("--") else a for a in argv]
+        if rng:
+            argv.append(rng)
+        return subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+
+    def test_pattern_is_anchored(self):
+        self.assertIn("--grep='^Babel-self-tests: due$'", self.command())
+
+    def test_matches_only_trailer_lines(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            g = ["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t"]
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            def commit(msg):
+                subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", msg], check=True)
+                return subprocess.run(["git", "-C", tmp, "rev-parse", "--short", "HEAD"],
+                                      capture_output=True, text=True, check=True).stdout.strip()
+            real = commit("Change lib/x.sh\n\nbody\n\nBabel-self-tests: due")
+            tested = commit("self-tests passed")
+            commit("Docs: describe the 'Babel-self-tests: due' trailer in prose")
+            later = commit("Change bin/ae\n\nBabel-self-tests: due")
+            out = self.log(tmp, self.command())
+            self.assertIn(real, out)
+            self.assertIn(later, out)
+            self.assertEqual(len(out.splitlines()), 2, out)                     # the prose mention is not matched
+            out = self.log(tmp, self.command(), f"{tested}..HEAD")              # a passing run clears older commits
+            self.assertEqual([line.split()[0] for line in out.splitlines()], [later])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_no_false_alarm_in_this_history(self):
+        if not os.path.isdir(os.path.join(H, ".git")):
+            self.skipTest("not a git checkout")
+        engine = re.compile(r"^(bin/|lib/|config\.example\.sh|templates/(exp\.sh|inv\.md|workspace/|previous/|CLAUDE\.md)|"
+                            r"scripts/reset_project\.py|selftest/)")
+        for line in self.log(H, self.command()).splitlines():
+            sha = line.split()[0]
+            files = subprocess.run(["git", "-C", H, "show", "--name-only", "--format=", sha],
+                                   capture_output=True, text=True, check=True).stdout.split()
+            self.assertTrue(any(engine.match(f) for f in files), f"{sha} is flagged but changed no engine file")
 
 
 class Migration(unittest.TestCase):
