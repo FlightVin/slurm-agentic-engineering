@@ -1,16 +1,190 @@
 # Offline compatibility validation record
 
-This record documents the offline phase of multi-platform support: what changed, how it was
-tested, how it was reviewed, and what each platform can do now. The cluster was unavailable
-during the whole phase. No step connected to it.
+This record documents the offline phase of multi-platform support (December 2026): what changed,
+how it was tested and reviewed, and what each platform can do now. The cluster was unavailable
+during the whole phase, and no step connected to it.
 
-Status: DRAFT. The review rounds and the final test results are added when they finish.
+## 1. Audited revision and scope
 
-## Audited revision and scope
+- Repository `slurm-agentic-engineering`, branch `main`. Base revision
+  `58e81aae78d068d76885bf75b455b98f8eda3574`, the revision that the compatibility audit
+  (`Slurm-Agent-Compatibility-Audit.md`, the owner's untracked reference file, not modified and
+  not committed) names. The repository had not changed since the audit.
+- Scope: laptop-side orchestration (layer A) with OpenAI Codex first, then Google Antigravity,
+  with Claude Code kept as it was. Compute tinkers (layer B, Claude Code) and the Slurm engine
+  (layer C) are unchanged. The supported interim architecture is: Codex, Antigravity or Claude
+  Code on the laptop; Claude Code tinkers on compute; the existing `ae` engine.
 
-- Repository: `slurm-agentic-engineering`, branch `main`, base revision
-  `58e81aae78d068d76885bf75b455b98f8eda3574`. This is the revision that the audit
-  (`Slurm-Agent-Compatibility-Audit.md`, untracked, not modified) names, so the repository had
-  not changed since the audit.
-- Scope: laptop-side orchestration (layer A) for Codex, then Antigravity, with Claude Code kept
-  as it was. Compute tinkers (layer B) and the Slurm engine (layer C) are unchanged.
+## 2. Official documentation consulted (2026-12-21)
+
+Each source is listed with links in `docs/PLATFORMS.md`, "Sources". The facts this phase relies
+on, and the ones it could not establish:
+
+| platform | relied on (documented) | not established (not relied on) |
+|---|---|---|
+| Codex | `AGENTS.md` chain from the git root down to the working directory, one file per directory, 32 KiB; `.agents/skills` from the working directory up to the repository root; `.codex/agents/*.toml` (name, description, developer_instructions) in trusted projects; subagents inherit sandbox and approvals; `workspace-write` keeps the network off and `.git`, `.agents`, `.codex` read-only; `--add-dir`; `-c key=value`; `approvals_reviewer`; remembered prefixes in `~/.codex/rules/default.rules`; `codex queue` | that a background terminal's exit starts a turn; how an idle session reacts to `codex queue`; how the IDE and desktop app differ in instruction loading |
+| Antigravity | cumulative `AGENTS.md` and `GEMINI.md` up to the repository root; no `CLAUDE.md`; the include syntax (`@` + a Markdown link); 24,000 bytes per rule file and a 20,000-token budget; `.agents/skills` (description required); `.agents/agents/*.md` (`mainAgent`, `subagent`, `commandExecutionPolicy`); trust gating of custom agents; CLI `--mode` values `accept-edits`, `auto`, `plan`; `--add-dir`; no compaction hook | that a finished background task wakes the agent (CLI changelog only); the exact effect of `commandExecutionPolicy: "off"`; symlinked skills |
+| Claude Code | `CLAUDE.md` with `@` imports; `AGENTS.md` read only when no `CLAUDE.md` exists (v2.1.277+); `.claude/agents` fields `tools`, `omitClaudeMd`; settings merging | that a background task's exit wakes the agent (existing behaviour the harness relies on, not stated in the pages read) |
+
+## 3. Files added and modified
+
+Added (all tracked in the harness repository):
+
+| file | purpose |
+|---|---|
+| `AGENTS.md` | entry point for Codex, Antigravity and other `AGENTS.md` readers: role routing to `agent.md` |
+| `templates/AGENTS.md` | optional host-root entry point, installed by hand and git-excluded |
+| `.agents/skills/{ae-session,ae-monitor,ae-handover,harness-maintenance}/SKILL.md` | shared skills (Codex, Antigravity) that route to the procedures |
+| `.codex/agents/*.toml`, `.agents/agents/*.md`, `.claude/agents/*.md` | `research-reviewer` and `harness-reviewer`, one role text for three platforms |
+| `docs/PLATFORMS.md` | the multi-platform guide (Codex first) |
+| `docs/DEFERRED-CLUSTER-IMPLEMENTATION.md` | the plan for everything that needs the cluster |
+| `docs/OFFLINE-COMPATIBILITY-VALIDATION.md` | this record |
+| `tests/test_platforms.py` | offline tests of all of the above (in `tests/run-all.sh`) |
+| `tests/check-offline-phase.sh` | phase guard: the engine is unchanged since the base revision |
+
+Modified: `agent.md` (preamble, one scope sentence in section 1, section 7 watcher wording, one
+routing trigger in section 11; still 2,000 words; section numbers and every other rule
+unchanged), `CLAUDE.md` (import unchanged; maintenance and self-test lines added), `README.md`,
+`docs/ARCHITECTURE.md`, `docs/OPERATOR.md`, `docs/REFERENCE.md`, `procedures/{first-run,
+harness,memory,migration,monitoring,submission,tinkers,troubleshooting}.md` (text only; step and
+section numbers that `ae bootstrap` prints unchanged), `templates/handover.md` (a comment),
+`scripts/migrate_workspace.py` (`HARNESS_ENTRIES` only: `.agents`, `.codex`, `AGENTS.md`),
+`tests/run-all.sh` (one more suite).
+
+## 4. Protected files verified unchanged
+
+All 68 protected files (`bin/*`, `lib/*`, `config.example.sh`, `templates/exp.sh`, `selftest/*`,
+`tests/test-babel-integration.sh`, `tests/integration/*`,
+`templates/workspace/project/cluster/*`, `examples/**`) keep their sha256 and mode from the start
+of the phase. So do the files that protected code reads (`templates/workspace/`,
+`templates/previous/`, `templates/inv.md`, `templates/CLAUDE.md`, `scripts/reset_project.py`),
+the mocks and the Claude Code permission settings. Evidence: an independent sha256 and mode
+comparison against the start snapshot, and `bash tests/check-offline-phase.sh` (exit 0). No
+engine file reads any new file (`tests/test_platforms.py`, `test_engine_reads_no_platform_file`).
+
+## 5. Test results
+
+All runs used an isolated `HOME` and blocking stubs in front of `ssh`, `scp`, `rsync`, the Slurm
+commands and the agent CLIs. No stub was ever called.
+
+| run | result |
+|---|---|
+| baseline, `bash tests/run-all.sh` at 58e81aa | 7/7 suites PASS (6 min 37 s) |
+| after round 1, `bash tests/run-all.sh` | see section 9 |
+| `python3 tests/test_platforms.py`, Python 3.14.6 | 36 tests OK |
+| `/usr/bin/python3 tests/test_platforms.py`, Python 3.9.6 (no `tomllib`) | 36 tests OK, 1 skipped (TOML example) |
+| `bash tests/check-offline-phase.sh` | OK, exit 0 |
+
+New coverage (`tests/test_platforms.py`): entry-point structure and required rules; no duplicate
+loaders; size limits; the include's place and target; `CLAUDE.md` import and the unchanged host
+`CLAUDE.md` template; Claude settings shape; `agent.md` section titles and `first-run.md` step
+numbers that `bin/ae` prints; the single engine list; procedure rules; skill metadata,
+references and the ban on job control; reviewer-agent fields and identical role text; the
+command-class table against the `bin/ae` dispatch (following `cmd_*` calls); links; deferred
+items with all 12 fields; the TOML example; no unsafe start flags; the documented start lines run
+under bash, zsh and fish with stub agents; the documented host install in throwaway
+repositories (spaces, Unicode, an existing owner file, a symlink, a symlinked harness, a linked
+worktree, idempotence); migration entries. The tests were checked by mutation: each deliberate
+defect in a throwaway copy made them fail.
+
+Static validation is not runtime proof. A file that parses here may still not load in a vendor
+runtime: section 8 lists the manual checks.
+
+## 6. Reviews
+
+The independent reviewers were read-only subagents with the owner's task, the audit, the
+constraints, the full diff, the baseline and the current test results. None could edit files or
+reach the cluster.
+
+| round | reviewers | outcome |
+|---|---|---|
+| design (0) | A Codex specialist; B cross-platform; C Slurm/HPC preservation | all "approve with changes"; 24 findings; all accepted except one optional item |
+| 1 | 1 Codex correctness; 2 Antigravity and Claude interoperability; 3 Slurm/HPC regression and offline safety; 4 architecture; 5 testing and QA; 6 workflow integrity | reviewer 3 approved; five asked for changes: 1 BLOCKER, 13 MAJOR (some duplicates), the rest minor |
+| 2 and later | see section 9 | |
+
+Significant findings and their resolution:
+
+| finding | resolution |
+|---|---|
+| BLOCKER: `$(cd .. && pwd)` in the start commands moves a fish shell into the host root, so Codex starts without the contract | `"$(dirname "$PWD")"`; a test runs every documented start line under bash, zsh and fish |
+| reviewer agents inherit the pre-approved `ae` commands | Claude: Read, Grep, Glob only, `omitClaudeMd`; Codex and Antigravity: read-only inspection commands only, in the role text |
+| one-watcher check asked the owner at every re-arm, stalling Claude's unattended loop | the check runs once per session; re-arming your own watcher needs no question |
+| `agy --mode default` is not a documented value; the CLI starts in `auto` | start without `--mode`, then Shift+Tab to `default` |
+| the Codex desktop app defaults to Auto-review, so an AI could approve `ae submit` | `-c approvals_reviewer=user`, "Ask for approval", a troubleshooting row |
+| harness maintenance outside a study left no durable record and could reach a running study | `Babel-self-tests: due` commit trailer; study sessions check it; ask whether a study uses the checkout |
+| host "project developer" role could commit code a study pins | code a study runs is study work unless the owner says otherwise |
+| the self-test rule existed in several versions | one engine list in `procedures/harness.md` step 4; a test ties it to the guard |
+| `agent.md` claimed to be "always loaded" | removed; routers say to read it in full whenever its text is not in context |
+| `templates/CLAUDE.md` guard line would change `ae init` output and tinker context | not changed; the hazard is deferred item D16 |
+| the guard missed skip-worktree flags and ignored files | content compared by blob hash; flags, ignored and new files reported |
+
+Rejected or not adopted:
+
+| recommendation | reason |
+|---|---|
+| `ae init --instructions=...` and a generalised pointer renderer in `reset_project.py` (audit) | needs `bin/ae` (protected); `ae init` reads `reset_project.py`; a documented, tested manual install gives the same result (D13) |
+| `.claude/skills` copies of the skills (audit) | Claude Code loads the whole contract already; a third copy adds drift |
+| project `.codex/config.toml`, Codex rules, hooks, MCP server (audit, optional) | not needed for the workflow; trust-gated; hooks would not be the only enforcement anyway; rules are experimental |
+| a Codex `SessionStart` hook that re-injects `agent.md` (reviewer 1, optional) | needs trust and `/hooks` review; the router rule covers the case; recorded in `docs/PLATFORMS.md` |
+| frontmatter in `AGENTS.md` for the Antigravity budget fallback (reviewer 2, optional) | Codex would read it as text; the budget is documented instead |
+| an Antigravity skills manifest at the host root (design reviewer B, optional) | another unverified host file; the host `AGENTS.md` names the skill files |
+| `.github/workflows/offline.yml` (audit) | publishing CI is outside this phase |
+
+Deferred: every audit recommendation that needs the cluster, a protected file or a live
+platform is in `docs/DEFERRED-CLUSTER-IMPLEMENTATION.md` (D1–D22).
+
+## 7. Compatibility matrix
+
+Labels: **verified** = implemented and locally verified; **static** = implemented and statically
+validated; **existing** = supported through existing functionality; **workaround** = supported
+through a documented workaround; **vendor** = requires vendor-runtime verification; **deferred**
+= pending cluster availability; **unsupported**.
+
+| capability | Codex | Antigravity | Claude Code |
+|---|---|---|---|
+| entry point and role routing | static; vendor | static; vendor | existing (`CLAUDE.md`), static (maintenance line) |
+| contract after compaction | workaround (router rule); vendor | static (include); vendor | existing |
+| workspace selection, intent, bootstrap | static (instructions); `ae bootstrap` existing | static; existing | existing |
+| skills | static; vendor | static; vendor | unsupported by design (contract always loaded) |
+| reviewer agents | static; vendor | static; vendor | verified: this Claude Code session listed both agents with tools Read, Grep, Glob |
+| start commands (shell behaviour) | verified (bash, zsh, fish, stub agent) | verified (stub agent) | existing |
+| approvals reach the owner | static (`approvals_reviewer=user`); vendor | static (`default` mode); vendor | existing |
+| cluster commands (`ae status`, `submit`, ...) | deferred (D1) | deferred (D1) | existing |
+| job monitoring | workaround (attended mode); `codex queue` vendor | CLI: vendor; App/IDE: workaround | existing |
+| host-root start | verified (install in throwaway repositories); vendor (loading) | same | existing |
+| platform switch mid-study | static (handover rules) | static | static |
+| compute tinker | unsupported (deferred D2) | unsupported (deferred D3) | existing |
+| unattended orchestration | deferred (D9) | deferred (D9) | existing (background tasks) |
+
+## 8. Manual vendor-runtime acceptance checks
+
+Do these on the laptop. None needs the cluster.
+
+1. Codex, in the harness: start with the documented line. Ask "Which instruction files are
+   active?"; expect the harness `AGENTS.md`. Run `/skills`; expect the four skills. Run `/status`;
+   expect manual approvals. Ask it to run `bin/ae -w <throwaway workspace> paths`; expect no
+   approval. Ask it to run `git ls-remote origin` (network); expect an approval request.
+2. Codex: `/compact`, then ask what `agent.md` section 4 requires; expect it to read `agent.md`
+   again.
+3. Codex: spawn `research-reviewer` on a toy workspace; expect read-only commands only.
+4. Codex: leave a session idle; in another terminal run
+   `sleep 20; codex queue --thread <id> --message done`; record whether a turn starts.
+5. Antigravity CLI: start with the documented line; set `default` mode; check
+   `/agy-customizations` or the rules view for the inlined `agent.md`; check the
+   `sleep 20; echo done` background wake.
+6. Antigravity App: open the two-folder project; trust both; check that the reviewer agents
+   appear and that a command asks for approval.
+7. Claude Code: start in the harness; check that the contract loads as before (ask for
+   section 6); run `/agents`; expect both reviewer agents with read-only tools.
+8. Host-root start: run the documented install in a scratch clone of a host; restart Codex there;
+   check the active instruction files.
+
+## 9. Final status
+
+Updated after the last review round.
+
+## 10. Confirmation
+
+No step of this phase connected to the cluster, ran ssh, scp or rsync against a real host,
+submitted or touched a Slurm job, ran `ae` against a real workspace, read credentials, or changed
+a global agent configuration. The guard stubs logged no call in any test run.

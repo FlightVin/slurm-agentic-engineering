@@ -18,8 +18,9 @@ code is pinned, and how tinkers and standby work.
 ```
 
 The laptop agent is Codex, Claude Code or Antigravity (`docs/PLATFORMS.md`); the tinkers on the
-cluster are Claude Code. Only **git** carries code (and the tracked research workspaces, which pinned worktrees leave out)
-between the places. Only **small distillates** come home. Job status is never copied anywhere: the harness asks Slurm for it each time.
+cluster are Claude Code. Only **git** carries code (and the tracked research workspaces, which
+pinned worktrees leave out) between the places. Only **small distillates** come home. Job status
+is never copied anywhere: the harness asks Slurm for it each time.
 
 ## Harness and research workspaces
 
@@ -88,14 +89,15 @@ The agent's context is a budget. Three rules keep it small without losing a requ
   integrity, session start, the loop, the memory model, completion, the short writing standard,
   and a routing table. Each procedure (`procedures/*.md`) holds the steps of one activity and is
   read when the routing table says so. Nothing imports a procedure.
-- **One contract, thin entry points.** Each platform reads its own entry file, and each entry
-  file leads to `agent.md`. `CLAUDE.md` (Claude Code) imports only `agent.md`. `AGENTS.md`
+- **One contract, thin entry points.** Each platform reads its own entry point, and each entry
+  point leads to `agent.md`. `CLAUDE.md` (Claude Code) imports only `agent.md`. `AGENTS.md`
   (Codex, Antigravity) routes by role: research orchestrator, harness maintainer, delegated
   reviewer, compute tinker. It tells the agent to read `agent.md` in full whenever its full text
   is not in context; Antigravity also inlines it with an include. Claude Code ignores
   `AGENTS.md` while a `CLAUDE.md` exists, so no platform loads the routing twice. The skills in
-  `.agents/skills/` and the reviewer agents (`.codex/agents/`, `.agents/agents/`,
-  `.claude/agents/`) only route to the contract and the procedures; no engine code reads them.
+  `.agents/skills/` only route to the contract and the procedures, and the reviewer agents
+  (`.codex/agents/`, `.agents/agents/`, `.claude/agents/`) only read and report; no engine code
+  reads either.
   The host `AGENTS.md` (`templates/AGENTS.md`) is optional, installed by hand and kept out of
   git, so it never changes the clean-tree check, the code id or a tinker's worktree.
 - **One home per fact.** Each workspace document has one responsibility (`agent.md` section 8).

@@ -74,7 +74,12 @@ read (`templates/workspace/`, `templates/previous/`, `templates/inv.md`, `templa
    attended watcher (Codex) or background watcher (Antigravity CLI); `ae harvest`; workspace
    commit; `/compact`, then ask what the contract requires; write a handover; resume on another
    platform. Record the approvals that each step needed, and whether a ControlMaster survives
-   the agent's process cleanup.
+   the agent's process cleanup. Also check, per platform: that an approval request reaches the
+   owner (Codex with `approvals_reviewer = "user"`, not Auto-review; Antigravity in `default`
+   mode); whether an ssh ControlMaster opened by an approved command can be used from inside the
+   sandbox without approval; the Antigravity CLI background wake (`docs/PLATFORMS.md`,
+   "Monitoring"); and the optional `codex queue` relay. Some of these checks need no cluster:
+   run them first.
 6. **Dependencies.** Cluster, Codex CLI, Antigravity CLI, accounts.
 7. **Risks.** A remembered approval persists in user-level rules (Codex
    `~/.codex/rules/default.rules`); a sandbox failure misread as a cluster failure.
@@ -279,9 +284,11 @@ read (`templates/workspace/`, `templates/previous/`, `templates/inv.md`, `templa
    `bin/ae-events`, `lib/events.py`.
 5. **Proposed implementation.** Under a workspace lock, persist a pending batch before the
    watermark; reconcile pending batches at start; deduplicate by event key; acknowledge after the
-   agent read it. Event client options: Codex App Server (`turn/start` on the mapped thread), or a
-   fresh `codex exec` per batch with bootstrap; Antigravity CLI background task. Keep the human
-   CLI output unchanged.
+   agent read it. Event client options, simplest first: `codex queue --thread <session>
+   --message <line>` from the owner's terminal (documented, offered as an unqualified option in
+   `docs/PLATFORMS.md`); Codex App Server (`turn/start` on the mapped thread); a fresh
+   `codex exec` per batch with bootstrap; the Antigravity CLI background task. Keep the human CLI
+   output unchanged.
 6. **Dependencies.** D1.
 7. **Risks.** Duplicate actions after a crash; a resumed session with the wrong workspace.
 8. **Required local tests.** Audit T6 (26 completions, torn ledger, crash before and after the

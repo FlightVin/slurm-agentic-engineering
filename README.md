@@ -32,14 +32,15 @@ repository such as `research/01-Dec-18-2026/`. The harness holds only reusable c
 cd ~/path/to/your-project          # a git repo with a GitHub remote
 git clone git@github.com:FlightVin/slurm-agentic-engineering.git && cd slurm-agentic-engineering
 # then start ONE agent here:
-codex --sandbox workspace-write --ask-for-approval on-request --add-dir "$(cd .. && pwd)"   # OpenAI Codex
-claude                                                                                   # Claude Code
-agy --mode default --add-dir "$(cd .. && pwd)"                                           # Antigravity CLI
+codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user --add-dir "$(dirname "$PWD")"
+claude
+agy --add-dir "$(dirname "$PWD")"
 ```
+The three lines start OpenAI Codex, Claude Code and the Antigravity CLI. In Antigravity, press
+Shift+Tab until the status bar shows no mode name (`default` mode), so it asks before commands.
 
 Codex asks you to approve every command that reaches Babel, and every commit of the workspace:
-its sandbox blocks ssh and the host's `.git`. Antigravity in its `default` mode asks before it
-runs a command. Watching jobs differs per
+its sandbox blocks ssh and makes `.git` read-only. Watching jobs differs per
 platform (Codex uses attended mode). Read [`docs/PLATFORMS.md`](docs/PLATFORMS.md) before the
 first Codex or Antigravity session. Their support has passed offline checks only; it is not yet
 qualified on the cluster.

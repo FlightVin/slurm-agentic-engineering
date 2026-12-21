@@ -44,26 +44,21 @@ for you (`procedures/first-run.md`).
    `ae submit ae-smoke-gen` for the general pool.
 
 ## 3. What command starts the orchestrator?
-Start one agent in the harness directory (`docs/PLATFORMS.md` has the details, the approvals and
-the limits of each platform):
-```
-cd <repo>/slurm-agentic-engineering
-codex --sandbox workspace-write --ask-for-approval on-request --add-dir "$(cd .. && pwd)"   # Codex
-claude                                                                                   # Claude Code
-agy --mode default --add-dir "$(cd .. && pwd)"                                           # Antigravity CLI
-```
-Then say *"Resume the research workspace `research/<name>/`."* (or *"Create the research workspace
-`research/<name>/` from my specification `<file>`."* for a new one). There is no server. The
-harness's `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex, Antigravity) leads to `agent.md`, the
-short operating contract; the agent reads the
-procedures in `procedures/` only when an action needs them. (Codex or Antigravity in the project root need the host `AGENTS.md`: `docs/PLATFORMS.md`,
-"Host-root start". If you start Claude in the
-project root instead, either say "Read and follow `slurm-agentic-engineering/agent.md`" first, or
-give the project a `CLAUDE.md` that imports `agent.md`: `ae init` without `--no-claude-md` writes one. Commit it in the host repository: an untracked `CLAUDE.md` makes
-the tree dirty, and `ae submit` refuses a dirty tree.) The session runs `ae -w <workspace> bootstrap` (read-only),
+Start one agent in `<repo>/slurm-agentic-engineering`: `claude` for Claude Code, or Codex or
+Antigravity with the command lines in `docs/PLATFORMS.md` ("Start"), which also explains their
+approvals and limits. Then say *"Resume the research workspace `research/<name>/`."* (or
+*"Create the research workspace `research/<name>/` from my specification `<file>`."* for a new
+one). There is no server. The harness's `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex,
+Antigravity) leads to `agent.md`, the short operating contract; the agent reads the procedures in
+`procedures/` only when an action needs them. Codex or Antigravity started in the project root
+needs the host `AGENTS.md` (`docs/PLATFORMS.md`, "Host-root start"). If you start Claude in the
+project root instead, either say "Read and follow `slurm-agentic-engineering/agent.md`" first,
+or give the project a `CLAUDE.md` that imports `agent.md`: `ae init` without `--no-claude-md`
+writes one. Commit it in the host repository: an untracked `CLAUDE.md` makes the tree dirty, and
+`ae submit` refuses a dirty tree. The session runs `ae -w <workspace> bootstrap` (read-only),
 reads what it lists (`logs/STATE.md`, `logs/CHECKLIST.md`, the newest handover, and the contract
-part of `project/PROJECT.md`), runs `ae status --brief`, and is ready to work. Add `slurm-agentic-engineering/bin` to `PATH`, or call
-`./slurm-agentic-engineering/bin/ae`.
+part of `project/PROJECT.md`), runs `ae status --brief`, and is ready to work. Add
+`slurm-agentic-engineering/bin` to `PATH`, or call `./slurm-agentic-engineering/bin/ae`.
 
 ## 4. How do I specify a hypothesis/experiment?
 Tell Claude in plain words. It writes `artifacts/exp/<expid>.sh`:
@@ -162,10 +157,12 @@ You and Claude read `artifacts/results/` and `logs/FINDINGS.md`, update `logs/ST
 `reports/report.md`, and write the next `artifacts/exp/*.sh`. Submit pre-declared chains up front
 with `--after`, so they need no supervision. Record judgement calls in `logs/DECISIONS.md`.
 
-**Automatic harvest:** run `bin/ae-watch -w <workspace>` as a background task (Claude Code). It wakes the agent only when a job
-ends, and the agent then runs `ae harvest`. Under Codex, the agent asks you to run the watcher in a terminal and
-to paste its line back when it exits (attended mode, `docs/PLATFORMS.md`, "Monitoring"). Do not build an agent polling loop (`procedures/monitoring.md`). A
-scheduled check-in (for example Claude Code's `/loop`) is fine when the owner asks for one.
+**Automatic harvest:** run `bin/ae-watch -w <workspace>` as a background task (Claude Code). It
+wakes the agent only when a job ends, and the agent then runs `ae harvest`. Under Codex, the
+agent asks you to run the watcher in a terminal and to paste its line back when it exits
+(attended mode, `docs/PLATFORMS.md`, "Monitoring"). Do not build an agent polling loop
+(`procedures/monitoring.md`). A scheduled check-in (for example Claude Code's `/loop`) is fine
+when the owner asks for one.
 
 **Failures stay visible.** A harvested failure stays under "failures needing attention" in
 `ae status --brief` until the agent resubmits it or records its review with
@@ -201,7 +198,7 @@ as follows:
 - **Laptop restarted** → start the agent in `<repo>/slurm-agentic-engineering` (any platform), and
   name the workspace to resume. The session held no state; the newest handover says where it
   stopped. To change platform mid-study, ask for a handover first (`docs/PLATFORMS.md`,
-  "Switching platforms").
+  "Switching platforms during a study").
 - **A job genuinely FAILED** → read `ae logs <expid>` for a bounded slice, and `logs/LEDGER.jsonl`
   for the exact sha. The harness never retries it automatically; this is by design.
 

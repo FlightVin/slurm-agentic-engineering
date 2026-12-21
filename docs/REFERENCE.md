@@ -250,11 +250,12 @@ python3 tests/test_migrate_workspace.py  # legacy migration: mapping, verificati
 bash tests/test-workspace.sh             # selection, cwd independence, isolation, git cleanliness
 bash tests/test-e2e-local.sh             # the real `ae` on the Babel defaults against mock ssh/Slurm
 bash tests/test-context.sh               # bootstrap, --spec, status --brief at scale, ack, bounded output, ae-watch, doc routing
-python3 tests/test_platforms.py          # entry points, skills, reviewer agents, platform docs, host AGENTS.md install
+python3 tests/test_platforms.py          # entry points, skills, reviewer agents, platform docs, start lines, host AGENTS.md install
 ```
-`bash tests/check-offline-phase.sh [<base revision>]` is not part of the suite: it checks that the
-engine files are unchanged since a base revision (default `58e81aa`), for changes that must not
-need cluster revalidation.
+`bash tests/check-offline-phase.sh [<base revision>]` is not part of the suite. It checks that the
+engine files (`procedures/harness.md`, step 4) are unchanged since a base revision (default
+`58e81aa`, the start of the offline phase). Run it while the cluster checks of
+`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md` item D1 are open.
 On Babel, the self-tests (`ae-smoke`, `ae-smoke-dep`, `ae-smoke-gen`) are the end-to-end tests.
 Run them after any change to `bin/` or `lib/`. `bash tests/test-babel-integration.sh` runs a
 complete end-to-end check (two throwaway workspaces, a small GPU job and a dependent job on the

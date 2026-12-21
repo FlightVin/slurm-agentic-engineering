@@ -7,8 +7,9 @@ recovery, switching platforms, and what each platform cannot do yet.
 Validation status (2026-12-21): every statement about Codex and Antigravity comes from their
 official documentation and from offline static tests. No Codex or Antigravity session has run a
 study yet, and no part of this phase was tested on the cluster. Treat both as **unqualified**
-until the live checks in `docs/DEFERRED-CLUSTER-IMPLEMENTATION.md` (item D1) pass. The full
-record is in [`OFFLINE-COMPATIBILITY-VALIDATION.md`](OFFLINE-COMPATIBILITY-VALIDATION.md).
+until the live checks in `docs/DEFERRED-CLUSTER-IMPLEMENTATION.md` (item D1) pass. The record of
+this phase, with the manual checks per platform, is in
+[`OFFLINE-COMPATIBILITY-VALIDATION.md`](OFFLINE-COMPATIBILITY-VALIDATION.md).
 
 ## What runs where
 
@@ -18,10 +19,10 @@ record is in [`OFFLINE-COMPATIBILITY-VALIDATION.md`](OFFLINE-COMPATIBILITY-VALID
 | compute tinker | edits code on its own branch on a standby node (`ae tinker`) | Claude Code only, unchanged |
 | Slurm engine | `bin/`, `lib/`, job scripts, ledger, harvest | no agent platform; unchanged |
 
-All platforms follow one contract, [`agent.md`](../agent.md), and its procedures. Only the entry
-file differs:
+All platforms follow one contract, [`agent.md`](../agent.md), and its procedures. Only the
+entry point, the file that a platform reads at start, differs:
 
-| platform | reads at start | contract reaches the agent by |
+| platform | entry point | contract reaches the agent by |
 |---|---|---|
 | Codex | [`AGENTS.md`](../AGENTS.md), from the git root down to the working directory | `AGENTS.md` tells it to read `agent.md` in full |
 | Antigravity | `AGENTS.md` and `GEMINI.md`, from the working folder up to the git root | `AGENTS.md` includes `agent.md` with Antigravity's include syntax; otherwise it reads it |
@@ -41,22 +42,28 @@ The harness is its own git repository inside the host repository, and the host's
 `.git/info/exclude` hides it. Codex and Antigravity therefore treat the harness directory as a
 separate project. Two working directories are supported:
 
-| start in | instructions | skills and reviewers | host files needed | use it for |
+| start in | entry point | skills and reviewer agents | host files needed | use it for |
 |---|---|---|---|---|
 | the harness, `<host>/slurm-agentic-engineering` (recommended) | harness `AGENTS.md` | discovered | none | studies and harness maintenance |
-| the host root, `<host>` | host `AGENTS.md` from `templates/AGENTS.md` | not discovered; the host `AGENTS.md` names their files | `AGENTS.md`, kept out of git | studies only |
+| the host root, `<host>` | host `AGENTS.md` from `templates/AGENTS.md` | not discovered; the host `AGENTS.md` names the skill files | `AGENTS.md`, kept out of git | studies only |
 
 Never start the orchestrator in a copy of the host repository: not in a Codex worktree, not in a
 Codex cloud task, not in an Antigravity `branch` worktree. Those copies hold neither the harness
 nor the excluded files, and `ae` finds the host repository from the harness's location.
 
+The start commands below use `"$(dirname "$PWD")"` for the host directory. It works unchanged
+in bash, zsh and fish. Do not write `"$(cd .. && pwd)"`: fish runs that `cd` in your own shell,
+and the agent then starts in the host root (`tests/test_platforms.py` checks this).
+
 ## Command classes
 
-The Codex `workspace-write` sandbox blocks the network and makes the host's `.git` read-only.
-The Antigravity sandbox, when it is on, blocks the network and `~/.ssh`; the Antigravity CLI
-turns it on in `auto` mode. Get the owner's approval for each command of the last three classes,
-and run it outside the sandbox. Never try such a command inside the sandbox first: a failure
-there says nothing about the cluster (`procedures/troubleshooting.md`). `tests/test_platforms.py` checks this table against `bin/ae`.
+Get the owner's approval for each command of the last three classes, and run it outside the
+sandbox. The approval, not the sandbox, is what keeps every cluster command under the owner's
+control: the Codex `workspace-write` sandbox blocks the network and makes `.git` read-only; the
+Antigravity sandbox, when it is on, blocks the network and `~/.ssh`. Never try such a command
+inside the sandbox first. A failure there usually means that the command did not reach the
+cluster, but not always (`procedures/troubleshooting.md`). `tests/test_platforms.py` checks this
+table against `bin/ae`.
 
 <!-- command-classes: keep one command per backquoted name; tests/test_platforms.py reads it -->
 | class | commands |
@@ -65,36 +72,54 @@ there says nothing about the cluster (`procedures/troubleshooting.md`). `tests/t
 | offline, writes the host repository | `ae init` |
 | pushes to the git remote | `ae investigate` |
 | reaches the cluster over ssh | `ae setup`, `ae doctor`, `ae pool`, `ae attach`, `ae submit`, `ae slurm`, `ae cancel`, `ae status`, `ae logs`, `ae harvest`, `ae ack`, `ae launch`, `ae report`, `ae accept`, `ae wait`, `ae tinker`, `ae prune`, `ae-watch`, `ae-capacity`, `ae-topup` |
-| writes the host's `.git` | `git -C <host> add` and `commit` of the workspace, edits to `.git/info/exclude`; `git push` also needs the network |
+| writes a `.git` | `git -C <host> add` and `commit` of the workspace, edits to `.git/info/exclude`, commits in the harness; `git push` also needs the network |
 
-`ae submit` and `ae accept` also push to the git remote. `ae` here means
+Some cluster commands also use the git remote: `ae submit`, `ae launch`, `ae tinker` and
+`ae accept` push, and `ae launch`, `ae report` and `ae accept` fetch. `ae` here means
 `bin/ae -w <workspace>` (from the host root: `./slurm-agentic-engineering/bin/ae -w <workspace>`).
 
 ## Codex (primary)
 
-Install the Codex CLI as its documentation says (<https://learn.chatgpt.com/docs/codex/cli>).
-Nothing in this harness installs or changes Codex configuration, and nothing trusts a project for
-you.
+Install Codex as its documentation says (<https://learn.chatgpt.com/docs/codex/cli>). Nothing
+in this harness installs or changes Codex configuration, and nothing trusts a project for you.
 
 ### Start
 
+CLI, in the harness directory (recommended):
+
 ```bash
 cd "/path/to/host/slurm-agentic-engineering"
-codex --sandbox workspace-write --ask-for-approval on-request --add-dir "$(cd .. && pwd)"
+codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user --add-dir "$(dirname "$PWD")"
+```
+
+CLI, at the host root (only with the host `AGENTS.md` installed, see "Host-root start"):
+
+```bash
+cd "/path/to/host"
+codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user
 ```
 
 - `--add-dir` gives write access to the host repository, where the research workspace lives.
-  For a resume you may grant only the workspace: `--add-dir "$(cd .. && pwd)/research/<name>"`.
-  A first run needs the host root (`ae init`, the host's `.gitignore` checks).
-- `workspace-write` keeps the network off and makes every `.git`, `.agents` and `.codex`
-  directory under a writable root read-only. Every command of the last three classes above
-  therefore asks for approval. This is expected.
+  For a resume you may grant only the workspace:
+  `--add-dir "$(dirname "$PWD")/research/<name>"`. A first run needs the host root (`ae init`,
+  the host's `.gitignore` checks).
+- `workspace-write` keeps the network off and makes the `.git`, `.agents` and `.codex`
+  directories directly in each writable root read-only. Every command of the last three command
+  classes therefore asks for approval. This is expected.
+- `-c approvals_reviewer=user` sends every approval request to you. The Codex desktop app
+  otherwise defaults to Auto-review ("Approve for me"), in which an AI reviewer approves
+  eligible requests, such as `ae submit`, without asking you.
 - On the first start Codex asks whether to trust the directory. Trust the harness only if you
   trust its code. Without trust, Codex ignores `.codex/agents/` (the reviewer agents), and it may
   start read-only. In the Codex source (not its documentation), a project marked untrusted also
   loses `AGENTS.md`.
 - Then say, for example: *"Resume the research workspace `research/<name>/`."* or *"Create the
   research workspace `research/<name>/` from my specification `<file>`."*
+
+IDE extension or desktop app: open the harness folder in Local mode, not in a worktree or in the
+cloud. Choose "Ask for approval" (manual review), not "Approve for me", and check the setting
+with `/status`. These surfaces take no `--add-dir`: approve each write to the workspace, or add
+the absolute host path to `sandbox_workspace_write.writable_roots` in your own configuration.
 
 Then check, once per new Codex version: ask *"Which instruction files are active?"*. The answer
 must name this harness's `AGENTS.md`. Run `/skills`: it must list `ae-session`, `ae-monitor`,
@@ -103,10 +128,12 @@ Codex builds its instructions once per session.
 
 ### Approvals
 
-- Approve commands that reach the cluster one at a time. Codex can remember an approved command
+- Approve commands that reach the cluster one at a time. Codex can propose to remember a command
   prefix. It writes the prefix to `~/.codex/rules/default.rules`, which applies to every project.
   Never let it remember a job-control command (`ae submit`, `ae cancel`, `ae slurm`, `ae pool`,
-  `ae accept`, `ae tinker`, `ae launch`, `ae-topup`).
+  `ae accept`, `ae tinker`, `ae launch`, `ae-topup`). Never accept a prefix that ends at
+  `bin/ae` or at `-w <workspace>`: it would also allow every later subcommand. For `ae status`
+  and `ae logs`, prefer an approval for this session only.
 - Do not use `--dangerously-bypass-approvals-and-sandbox` or `danger-full-access` for a study.
   The harness's guards do not depend on them, and the owner's approvals do.
 - The harness ships no `.codex/config.toml`, rules or hooks. A project file would only load in a
@@ -115,6 +142,7 @@ Codex builds its instructions once per session.
   ```toml
   sandbox_mode = "workspace-write"
   approval_policy = "on-request"
+  approvals_reviewer = "user"
   [sandbox_workspace_write]
   network_access = false
   ```
@@ -127,7 +155,11 @@ put back `agent.md`, which it read with a tool. `AGENTS.md` therefore says: if t
 before any command that changes state. After `codex resume`, a compaction or a restart, the agent
 runs `ae bootstrap` again (`agent.md` section 6).
 
-### Skills and reviewers
+A Codex `SessionStart` hook with the `compact` source could put `agent.md` back after each
+compaction. The harness does not ship one: hooks need a trusted project and a `/hooks` review,
+and the rule in `AGENTS.md` covers the same case without them.
+
+### Skills and reviewer agents
 
 - Invoke a skill by name: `$ae-session`, `$ae-monitor`, `$ae-handover`, `$harness-maintenance`,
   or pick it from `/skills`. Recent Codex versions list skills without their descriptions, so do
@@ -136,14 +168,15 @@ runs `ae bootstrap` again (`agent.md` section 6).
 - The reviewer agents `research-reviewer` and `harness-reviewer` (`.codex/agents/`) run only when
   the owner asks, for example *"Spawn research-reviewer on the claims in STATE.md."* A Codex
   subagent inherits the parent's sandbox and approval settings; its file cannot make it
-  read-only. Its instructions forbid writes and commands, and every write or escalation still
-  needs the owner's approval.
+  read-only. Codex reads files with shell commands, so the reviewer may run read-only inspection
+  commands (`rg`, `sed -n`, `ls`, `git diff`, `git log`, `git show`) and nothing else. Every
+  write or escalation still needs the owner's approval.
 
 ### Surfaces
 
-The Codex CLI and the IDE extension read the same configuration. The ChatGPT desktop app reads
-skills too. Use any of them in local mode on the real checkout. Use a worktree or cloud mode only
-for harness maintenance.
+The Codex CLI and the IDE extension read the same configuration. The desktop app reads skills
+too. Use any of them in Local mode on the real checkout, as "Start" says. Use a worktree or cloud
+mode only for harness maintenance.
 
 ## Antigravity (secondary)
 
@@ -157,31 +190,43 @@ says (<https://antigravity.google/docs/>).
 - CLI:
   ```bash
   cd "/path/to/host/slurm-agentic-engineering"
-  agy --mode default --add-dir "$(cd .. && pwd)"
+  agy --add-dir "$(dirname "$PWD")"
   ```
-  The CLI starts in `auto` mode where that mode is available. `auto` runs commands that it
-  judges safe without asking, and turns the terminal sandbox on. Choose `default` (or `plan`)
-  for a study, so that the agent asks you before it runs a command. Check the flag names with
-  `agy --help` on your version.
+  The CLI starts in `auto` mode where that mode is available. `auto` runs commands that it judges
+  safe without asking, and `accept-edits` approves file edits without asking. Use `default` mode
+  for a study: press Shift+Tab until the status bar shows no mode name (it shows `accept-edits`,
+  `auto` or `plan` for the others). `--mode` accepts only `accept-edits`, `auto` and `plan`. To
+  start in `default` mode every time, set `agentMode` to `""` in your own CLI settings
+  (`/config`).
 - App or IDE: open a project with two folders, the harness folder and the host folder. Keep the
-  default review preset (Request Review), not Turbo.
-- In this layout do not install the host `AGENTS.md`. Antigravity combines the rules of every
-  folder, so a second router would only repeat the first.
-- Trust: rules and skills load without trust. Workspace custom agents (the reviewers) load only
-  after you trust every folder of the project.
+  default review preset (Request Review), not Turbo. Commands that need the network leave the
+  sandbox and ask you, unless an allow rule matches.
+- In both layouts Antigravity combines the rule files of every folder. Do not install the host
+  `AGENTS.md` for these layouts, and remove it (the file and its exclude line) if you installed it
+  for a Codex host-root start: it says "run no `ae` command" for project work and would add a
+  second copy of the contract. The host's own `AGENTS.md`, `GEMINI.md` or `.agents/` files, if the
+  project has them, load too; Codex started in the harness does not load them.
+- Trust: rules and skills load without trust. Workspace custom agents (the reviewer agents) load
+  only after you trust every folder of the project.
 
-### Context, skills and reviewers
+### Context, skills and reviewer agents
 
 - Antigravity rereads rules and skills before each turn and compacts long conversations on its
-  own. The `AGENTS.md` include keeps `agent.md` in the rules after a compaction. The include
-  expands to about 17 KB, under the 24,000-byte limit per rule file.
+  own. The include at the end of `AGENTS.md` keeps `agent.md` in the rules after a compaction. It
+  expands to about 17 KB, under the 24,000-byte limit per rule file. All always-on rules share a
+  20,000-token budget; when they exceed it, Antigravity replaces the largest file with a pointer.
+  Keep global rules small, so the contract stays inline.
 - Invoke a skill as `/ae-session`, `/ae-monitor`, `/ae-handover` or `/harness-maintenance`, or
   name it. Workflows are deprecated in Antigravity; the harness ships none.
 - The reviewer agents in `.agents/agents/` set `mainAgent: false`, `subagent: true` and
-  `commandExecutionPolicy: "off"`. They list no `tools`: a misspelled tool name can hang a
-  subagent. A subagent inherits the parent's command prefixes, folder scopes and sandbox, so the
-  read-only rule is written in its instructions, not enforced by Antigravity.
-- The harness ships no Antigravity hooks, MCP servers or permission files.
+  `commandExecutionPolicy: "off"`. The documentation defines that field only as the
+  auto-execution policy for shell commands; `"off"` should mean that no command runs without
+  approval (not verified). They list no `tools`, so they keep the default tool set: a misspelled
+  tool name can hang a subagent. A subagent inherits the parent's allowed command prefixes,
+  folder scopes and sandbox, so the read-only rule is written in its instructions, not enforced
+  by Antigravity.
+- The harness ships no Antigravity hooks, MCP servers or permission files. Antigravity hooks
+  have no compaction event and ignore their own failures.
 
 ## Claude Code (unchanged)
 
@@ -191,10 +236,11 @@ Claude Code works as before: `cd <host>/slurm-agentic-engineering && claude`, th
 compute tinkers are Claude Code, as before (`procedures/tinkers.md`).
 
 New, and additive: the reviewer agents `research-reviewer` and `harness-reviewer` in
-`.claude/agents/`. They may use only Read, Grep and Glob, and they set `omitClaudeMd: true` so
-that they do not load the orchestrator contract. A Claude Code version that does not know
-`omitClaudeMd` ignores it; the tools stay read-only. Claude Code does not read `.agents/skills/`;
-the always-loaded contract already routes every activity.
+`.claude/agents/`. They may use only Read, Grep and Glob, and they set `omitClaudeMd: true`, so
+they do not load the orchestrator contract at start. A `CLAUDE.md` in a subdirectory still loads
+when they read files there, and a Claude Code version that does not know `omitClaudeMd` ignores
+it; the tools stay read-only either way. Claude Code does not read `.agents/skills/`; the
+always-loaded contract already routes every activity.
 
 ## Monitoring
 
@@ -204,7 +250,7 @@ needed (`procedures/monitoring.md`). What wakes the agent differs per platform:
 | platform | how to run `ae-watch` and `ae-topup` | status |
 |---|---|---|
 | Claude Code | background task; its exit wakes the agent | existing behaviour |
-| Codex | attended mode: the owner runs the command in a terminal and relays its line | Codex background terminals exist, but no documentation says their exit wakes the agent |
+| Codex | attended mode: the owner runs the command in a terminal and relays its line | Codex background terminals exist, but no documentation says that their exit starts a turn |
 | Antigravity CLI | background task, after the check below | the CLI changelog (v1.5.10) says a finished background task wakes the agent; not verified here |
 | Antigravity App, IDE | attended mode | wake on exit not documented |
 
@@ -214,10 +260,21 @@ prompt from you, background mode works on your version.
 
 Attended mode, step by step:
 1. The agent prints the exact command, for example
-   `bin/ae-watch -w "<workspace>" --suppress-done ae-smoke`.
+   `bin/ae-watch -w "<workspace>" --suppress-done ae-smoke --max-hours 8`. It sets `--max-hours`
+   below the time to the nearest standby renewal, and tells you that time.
 2. The owner runs it in a terminal on the laptop.
-3. When it exits, the owner pastes its line into the agent session.
+3. When it exits, the owner pastes its line into the agent session. An `expired` line is also a
+   prompt to check standby renewals.
 4. The agent runs `ae status --brief` and handles the event (`procedures/monitoring.md`).
+
+Optional, Codex, not qualified: `codex queue` adds a message to an existing Codex session, so the
+owner's terminal can relay the line without the owner. Check it once, offline, before you rely on
+it: leave a session idle and run `sleep 20; codex queue --thread <session id or name> --message
+done` in another terminal; it works if the session starts a turn by itself. Then, in bash:
+
+```bash
+bash -c 'line=$(bin/ae-watch -w "$1" --suppress-done "$2"); rc=$?; codex queue --thread "$3" --message "ae-watch exit $rc: $line"' _ "<workspace>" "<regex>" "<session>"
+```
 
 Run one watcher per workspace on any platform: all watchers of a workspace share one watermark.
 Never let the agent poll instead (a loop of `ae status` or `ae-watch --once` calls).
@@ -237,9 +294,10 @@ the next session starts from `agent.md`, `ae bootstrap`, the workspace documents
 
 ## Host-root start
 
-Only for Codex or Antigravity started at the host root. Run this once from the host root. It
-creates `AGENTS.md` only when none exists, never changes an existing one, and keeps the new file
-out of git:
+Only for Codex started at the host root, or Antigravity opened on the host folder alone. Run this
+once from the host root. It creates
+`AGENTS.md` only when none exists, never changes an existing one, and keeps the new file out of
+git:
 
 <!-- host-agents-install: tests/test_platforms.py runs this block -->
 ```bash
@@ -255,22 +313,22 @@ fi
 git status --porcelain -- AGENTS.md
 ```
 
-The last line must print nothing. Keep the file out of git: a committed host `AGENTS.md` would
-make the tree dirty until committed, change the code id of later runs (new pinned worktrees,
-finished phases not reused), and reach the compute worktrees, where a Claude tinker without a
-`CLAUDE.md` would load it. If your harness directory has another name, replace
-`slurm-agentic-engineering/` in the copied file. Restart the agent after the install. To remove
-it, delete `AGENTS.md` and its line in the exclude file.
+Run it with bash (`bash -c '...'` from fish). The last line must print nothing. Keep the file
+out of git: a committed host `AGENTS.md` would make the tree dirty until committed, change the
+code id of later runs (new pinned worktrees, finished phases not reused), and reach the compute
+worktrees, where a Claude tinker without a `CLAUDE.md` would load it. If your harness directory
+has another name, replace `slurm-agentic-engineering/` in the copied file. Restart the agent
+after the install. To remove it, delete `AGENTS.md` and its line in the exclude file.
 
-At the host root, Codex and Antigravity do not discover the harness skills or reviewer agents.
-The host `AGENTS.md` names the skill files, so the agent can read one when the owner names it.
+At the host root, Codex and Antigravity do not discover the harness skills or reviewer agents. The host
+`AGENTS.md` names the skill files, so the agent can read one when the owner names it.
 
 ## Not supported yet
 
 - Codex or Antigravity as the compute tinker. `ae tinker` starts Claude Code
   (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, items D2 and D3).
-- Waking a Codex session, or an Antigravity App or IDE session, when a watcher exits. Attended
-  mode replaces it (item D9).
+- A qualified automatic wake-up of a Codex session, or of an Antigravity App or IDE session, when
+  a watcher exits. Attended mode replaces it (item D9).
 - An `ae init` option that writes `AGENTS.md`: `ae init` writes only the Claude `CLAUDE.md`
   (without `--no-claude-md`). Install the host `AGENTS.md` by hand as above (item D13).
 - Hooks, MCP servers, Codex rules and project configuration files: none is needed, and none is
@@ -281,7 +339,9 @@ The host `AGENTS.md` names the skill files, so the agent can read one when the o
 | symptom | cause | fix |
 |---|---|---|
 | Codex does not mention the contract | wrong working directory, the project is untrusted, or Codex was not restarted | start in the harness; check the trust prompt; restart |
+| Codex started in the host root although you typed the harness command | `$(cd .. && pwd)` in fish | use `"$(dirname "$PWD")"` |
 | `/skills` lacks the `ae-*` skills | started at the host root | start in the harness, or read the skill file the host `AGENTS.md` names |
+| a command ran without asking you | Codex Auto-review, or Antigravity `auto` or `accept-edits` mode | `-c approvals_reviewer=user` or "Ask for approval"; Antigravity `default` mode |
 | `ssh: ... Operation not permitted`, `Could not resolve hostname` | the sandbox blocked the network | approve the command outside the sandbox (`procedures/troubleshooting.md`) |
 | `git commit` fails on `.git/index.lock` | `.git` is read-only in the sandbox | approve the commit outside the sandbox |
 | no wake-up after a job ended | the platform does not wake on exit | attended mode |
@@ -310,6 +370,8 @@ Official documentation read on 2026-12-21. Recheck after each platform upgrade.
   [subagents](https://antigravity.google/docs/subagents/),
   [permissions](https://antigravity.google/docs/permissions/),
   [hooks](https://antigravity.google/docs/hooks/),
+  [CLI reference](https://antigravity.google/docs/cli/reference/),
+  [CLI modes](https://antigravity.google/docs/cli/modes/),
   [CLI headless mode](https://antigravity.google/docs/cli/headless/),
   [workflows to skills](https://antigravity.google/docs/migration/workflows-to-skills/),
   [migration from Claude Code](https://antigravity.google/docs/migration/claude-code/).
