@@ -10,7 +10,7 @@ are relative to the harness directory.
 
 1. Start no research session. Run no command that reaches the cluster (`docs/PLATFORMS.md`,
    "Command classes"). For separate live qualification, follow `procedures/harness.md`,
-   "Live qualification".
+   "Live qualification", within the approved scope.
 2. Read `procedures/harness.md` in full. The owner's request is its step-0 approval for the
    change it asks for; a review request approves no change. Read the code you change first, and
    `docs/ARCHITECTURE.md` for the design.

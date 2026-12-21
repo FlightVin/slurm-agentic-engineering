@@ -286,7 +286,7 @@ It prints the line in the terminal too: `codex queue` exits 0 even when it canno
 session. It relays one line only. The woken agent still asks for approvals, and the owner runs
 the command again to re-arm the watcher.
 
-Run one watcher per workspace on any platform: all watchers of a workspace share one watermark.
+Run one watcher per workspace. The lease and JSON enrollment rules are in `procedures/monitoring.md`.
 Never let the agent poll instead (a loop of `ae status` or `ae-watch --once` calls).
 
 ## Switching platforms during a study

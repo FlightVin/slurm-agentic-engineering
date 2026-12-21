@@ -27,6 +27,8 @@ for t in "bash tests/test-preamble.sh" "bash tests/test-cli.sh" "python3 tests/t
          "python3 tests/test_topup_recovery.py" "python3 tests/test_babel_guard.py"; do
     if out=$(env -i PATH="$sandbox/bin:$PATH" HOME="$sandbox/home" TMPDIR="$sandbox/tmp" \
              USER=ae-test LOGNAME=ae-test LANG="${LANG:-C}" PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1 \
+             GIT_AUTHOR_NAME="AE Test" GIT_AUTHOR_EMAIL=ae-test@example.invalid \
+             GIT_COMMITTER_NAME="AE Test" GIT_COMMITTER_EMAIL=ae-test@example.invalid \
              GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file AE_TEST_OFFLINE_ATTEMPTS="$sandbox/attempts" $t 2>&1); then
         echo "PASS  $t"
         printf '%s\n' "$out" | grep -Ei '^test_.* \.\.\. skipped|^OK \(skipped=' || true

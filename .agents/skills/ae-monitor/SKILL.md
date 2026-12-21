@@ -9,8 +9,8 @@ This skill is a shortcut. `procedures/monitoring.md` stays mandatory: read it in
 arm a watcher or handle an event. Paths are relative to the harness directory.
 
 1. At the first arm of a session, check that no other `ae-watch` runs for this workspace, as
-   `procedures/monitoring.md` says (the newest handover and a `ps` listing). Two watchers share
-   one watermark, and one consumes the other's events. To re-arm your own watcher after it
+   `procedures/monitoring.md` says (the newest handover and a `ps` listing). Follow its lease
+   and delivery mode rules. To re-arm your own watcher after it
    exited, do not ask.
 2. Choose the mode for your platform (`docs/PLATFORMS.md`, "Monitoring"). Background task: only
    where a background command's exit wakes you. Attended mode otherwise: give the owner the exact

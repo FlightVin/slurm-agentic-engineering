@@ -66,12 +66,12 @@ Babel has two GPU pools: `preempt` (preemptible, longer wall) and `general` (not
   `<expid>|<main|gen>|<after-expids or ->` per line (a relative path is relative to the
   workspace). It respects each pool's submit cap, moves a job when its pool differs from the
   line, fills an idle `general` GPU from the pending `preempt` work, waits while the code tree is
-  dirty, and can revisit an entry if submission returned no job ID. It prints one line per action.
+  dirty, and pauses for reconciliation if a submission returns no job ID. It prints one line per action.
   Done entries go to `<queue-file>.done` (bookkeeping only). Use an attended terminal and monitor
   its output. Run at most one per workspace. List candidates with
   `ps -eo pid,args | grep '[a]e-topup'` and confirm the workspace as for `ae-watch`
   (`procedures/monitoring.md`).
-- On `TOPUP-SUBMIT-FAILED`, stop that process promptly. Reconcile any in-flight or ambiguous
+- On `TOPUP-SUBMIT-FAILED`, the process exits. Reconcile any in-flight or ambiguous
   submission before restarting or submitting by hand. Compare the ledger to the scheduler's
   own queue and accounting records for the user, using the job name and submission time to
   identify candidates. Inspect any matching job to verify workspace ownership. Brief status
@@ -79,6 +79,11 @@ Babel has two GPU pools: `preempt` (preemptible, longer wall) and `general` (not
   and record the unresolved attempt in the handover.
 
 ### Experimental durable top-up
+
+Both modes use the workspace lease and record intent before submitting. If an SSH reply is
+lost, inspect the journal with `--durable-status` and reconcile it before restarting either mode.
+A workspace with an enrolled durable queue uses durable mode. The watchdog stops the submitter
+on supervisor loss. The submitter checks its watchdog before dispatch and during idle waits.
 
 Use `bin/ae-topup -w <workspace> --durable <queue-file>` only on a separately approved disposable
 fixture. Use only this mode on that workspace. `--durable-status` reports the local lease, queue

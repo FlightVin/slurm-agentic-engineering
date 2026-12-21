@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -130,6 +131,9 @@ def git_in(repo, *args):
 
 
 def verify_fixture(repo, manifest):
+    fixture_mode = (repo / "fixture.txt").lstat().st_mode
+    if not stat.S_ISREG(fixture_mode) or fixture_mode & 0o111:
+        raise ValueError("the provider changed the tracked fixture mode")
     if (git_in(repo, "rev-parse", "HEAD") != manifest["base_sha"]
             or git_in(repo, "symbolic-ref", "--quiet", "--short", "HEAD") != manifest["branch"]):
         raise ValueError("the provider changed the fixture revision")
@@ -193,9 +197,25 @@ def stop_group(proc):
     proc.wait(timeout=TERMINATE_GRACE)
 
 
-def completion(attempt_dir, mode):
+def reads_fixture(item, fixture):
+    if item["type"] != "command_execution":
+        return False
+    command = item.get("command")
+    if not isinstance(command, str) or not command:
+        return False
+    try:
+        argv = shlex.split(command)
+        if len(argv) == 3 and Path(argv[0]).name in ("bash", "sh", "zsh") and argv[1] in ("-c", "-lc"):
+            argv = shlex.split(argv[2])
+    except ValueError:
+        return False
+    return argv == ["cat", str(fixture)]
+
+
+def completion(attempt_dir, fixture):
     started = completed = False
     final_message = None
+    inspection = None
     with (attempt_dir / "events.jsonl").open("rb") as events:
         for line in events:
             record = json.loads(line)
@@ -207,17 +227,22 @@ def completion(attempt_dir, mode):
                     raise ValueError("provider started multiple turns")
                 started = True
             if kind == "turn.completed":
+                if not started:
+                    raise ValueError("provider completed a turn before it started")
                 completed = True
             if kind == "item.completed":
+                if not started:
+                    raise ValueError("provider emitted a completed item before turn start")
                 item = record["item"]
                 if item["type"] == "agent_message":
                     final_message = item["text"].rstrip("\n")
-                elif mode == "fixture-edit" and item["type"] == "command_execution" and item.get("exit_code") != 0:
-                    raise ValueError("the provider reported a failed tool command")
+                elif reads_fixture(item, fixture):
+                    inspection = item.get("aggregated_output") if item.get("exit_code") == 0 else None
     if not started or not completed or not final_message:
         raise ValueError("provider did not produce evidence of a complete turn")
     if read_input(attempt_dir / "final.txt", 256_000).decode("utf-8").rstrip("\n") != final_message:
         raise ValueError("provider final message did not match its event stream")
+    return inspection
 
 
 def supervise(attempt_dir, repo, manifest, brief, signals, lock):
@@ -256,9 +281,15 @@ def supervise(attempt_dir, repo, manifest, brief, signals, lock):
                 details["reason"] = "provider exceeded the output limit"
             elif state != "timed_out" and "reason" not in details:
                 if proc.returncode == 0:
-                    completion(attempt_dir, manifest["mode"])
+                    observation = completion(attempt_dir, repo / "fixture.txt")
+                    details.update(provider_turn="complete", verification="failed")
                     verify_fixture(repo, manifest)
-                    state = "complete"
+                    expected = read_input(repo / "fixture.txt", 1024).decode("utf-8").rstrip("\n")
+                    if not isinstance(observation, str) or observation.rstrip("\n") != expected:
+                        details["reason"] = "missing successful fixture read in provider events"
+                    else:
+                        details["verification"] = "passed"
+                        state = "complete"
                 else:
                     details["reason"] = "provider exited nonzero"
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:

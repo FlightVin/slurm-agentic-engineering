@@ -278,13 +278,29 @@ printf '# PROJECT\n\n## Objective\nold\n\n## Owner instruction (2026-10-12) — 
 expect "old PROJECT.md without an index: read every amendment" 'grep -q "no .Indexed through amendment:. line: read every amendment (lines 6-" <<<"$(boot research/ws2)"'
 
 echo "== ae bootstrap: handovers, interruptions, size"
+# Exercise exit status too: a partial text header must not pass a recovery check.
+check_handover_both() (
+    set -o pipefail
+    local workspace="$1" expected="$2" text
+    text=$(boot "$workspace") || exit 1
+    grep -Fq "$expected" <<<"$text" || exit 1
+    "$AE" -w "$workspace" bootstrap --json | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+assert data["condition"] == "RESUME", data
+assert any(sys.argv[1] in str(check) for check in data["checks"]), data
+assert any("/handover/" in str(item) for item in data["reads"]), data
+' "$expected"
+)
+
 $G -C "$P" add research >/dev/null 2>&1; $G -C "$P" commit -qm "research: ws" >/dev/null 2>&1
 printf '# H\n' > "$W/handover/2026-12-04T1000Z-a.md"; printf '# H\n' > "$W/handover/2026-12-04T1000Z-b.md"
 printf '# H\n' > "$W/handover/2026-12-03T0900Z-old.md"
 $G -C "$P" add research >/dev/null 2>&1; $G -C "$P" commit -qm "research: handovers" >/dev/null 2>&1
+expect "no ledger submissions after handover: text and JSON exit successfully" 'check_handover_both research/ws "2 files share the newest minute"'
 expect "same-minute handovers: WARN, both in the read list, the older one not" 'o=$(boot research/ws); grep -q "2 files share the newest minute" <<<"$o" && grep -q "handover/2026-12-04T1000Z-a.md" <<<"$o" && grep -q "handover/2026-12-04T1000Z-b.md" <<<"$o" && ! grep -q "T0900Z-old" <<<"$o"'
 echo '{"expid":"x1","jobid":"77","sha":"aaaaaaa","expsha":"bbbbbbbbbbbb","code":"ccccccc","submitted":"2026-12-04T11:30:00Z","deps":""}' >> "$W/logs/LEDGER.jsonl"
-expect "a submission after the newest handover: the last session ended without one" 'grep -q "older than 1 ledger submission(s)" <<<"$(boot research/ws)"'
+expect "a submission after the newest handover: text and JSON report interrupted session" 'check_handover_both research/ws "older than 1 ledger submission(s)"'
 expect "uncommitted workspace files: WARN" 'grep -q "uncommitted path(s) in the workspace" <<<"$(boot research/ws)"'
 $G -C "$P" add research >/dev/null 2>&1; $G -C "$P" commit -qm "research: ledger" >/dev/null 2>&1
 sleep 1; echo "- new fact" >> "$W/logs/STATE.md"; $G -C "$P" commit -qam "research: state" >/dev/null 2>&1
@@ -412,7 +428,7 @@ expect "claude_pointer rewrites the harness name in the import and the bootstrap
 echo '{"expid":"y1","jobid":"88","sha":"aaaaaaa","expsha":"bbbbbbbbbbbb","code":"ccccccc","submitted":"2026-12-05T10:00:30Z","deps":""}' >> "$W3/logs/LEDGER.jsonl"
 expect "no handover but a non-empty ledger: WARN" 'grep -q "handover: none, but the ledger has submissions" <<<"$(boot research/p3)"'
 printf '# H\n' > "$W3/handover/2026-12-05T1000Z-x.md"
-expect "a submission in the newest handover's own minute: WARN" 'grep -q "1 ledger submission(s) in its own minute" <<<"$(boot research/p3)"'
+expect "a submission in the newest handover own minute: both modes warn" 'check_handover_both research/p3 "1 ledger submission(s) in its own minute"'
 printf '# H\n' > "$W3/handover/2026-12-06-notes.md"
 expect "a handover with an odd name: WARN, never used as the newest" 'o=$(boot research/p3); grep -q "handover names not in the form .*2026-12-06-notes.md" <<<"$o" && ! grep -q "^  [0-9]*\. .*2026-12-06-notes.md" <<<"$o"'
 # a migrated workspace whose report is still the template after init: MIGRATED stays
@@ -824,8 +840,19 @@ o=$("$WT" -w research/s1000 --once --when-complete 'e0[0-9]+:980:flood' 2>&1)
 expect "a flood: every failure and the group event, completions cut at 25 with their count" '[ "$(grep -o "FAIL ae-" <<<"$o" | wc -l | tr -d " ")" -eq 30 ] && [ "$(grep -o "DONE ae-" <<<"$o" | wc -l | tr -d " ")" -eq 25 ] && grep -q "DONE \.\.\. and 955 more completions" <<<"$o" && grep -q "ALL-COMPLETE flood (980/980)" <<<"$o"'
 expect "... while the watermark records every event" '[ "$(grep -c "" "$P/research/s1000/logs/.ae-watch-wm")" -gt 1000 ]'
 printf '999_[1-3]|other|PENDING\n' > "$MOCK_SLURM/live"; : > "$log"
-o=$(MOCK_SSH_LOG="$log" AE_WATCH_FULL_EVERY=100 AE_WATCH_MAX_SECONDS=4 "$WT" -w research/s10 --interval 1 2>&1)
-expect "another project's pending array job never reaches sacct" '! grep -q "WATCH-ERROR" <<<"$o" && [ "$(grep -c sacct "$log")" -ge 2 ]'
+mkdir "$T/array-sacct"
+cat > "$T/array-sacct/sacct" <<'EOF'
+#!/usr/bin/env bash
+for arg in "$@"; do
+    case "$arg" in *'999_['*) : > "$MOCK_ARRAY_SEEN"; exit 97;; esac
+done
+exec "$MOCK_ARRAY_SACCT" "$@"
+EOF
+chmod u+x "$T/array-sacct/sacct"
+o=$(PATH="$T/array-sacct:$PATH" MOCK_ARRAY_SEEN="$T/array-seen" MOCK_ARRAY_SACCT="$H/tests/mock/sacct" \
+    MOCK_SSH_LOG="$log" AE_WATCH_FULL_EVERY=100 AE_WATCH_MAX_SECONDS=10 "$WT" -w research/s10 --interval 1 2>&1)
+expect "another project's pending array job never reaches sacct" '
+    grep -q "expired after" <<<"$o" && grep -q squeue "$log" && [ ! -e "$T/array-seen" ]'
 : > "$MOCK_SLURM/live"
 
 # ---------------------------------------------------------------------------------------------
@@ -910,6 +937,12 @@ expect "strict capacity queries return unknown for failed and malformed accounti
         passes=$((passes + 1))
     done
     [ "$passes" = 3 ]'
+expect "strict capacity rejects windows that cannot cover its reported horizons" '
+    for hours in 0 24 71; do
+        o=$(TEST_CAPACITY=empty PATH="$fixture:$PATH" "$capacity" -w "$W" --strict "$hours" 2>&1); r=$?
+        [ "$r" = 2 ] && grep -q "at least 72 hours" <<<"$o" || return 1
+    done
+'
 expect "strict capacity can report a successful, empty window" '
     o=$(TEST_CAPACITY=empty PATH="$fixture:$PATH" "$capacity" -w "$W" --strict 2>&1); r=$?
     [ "$r" = 0 ] && grep -q "0.0 GPU-h received" <<<"$o"'

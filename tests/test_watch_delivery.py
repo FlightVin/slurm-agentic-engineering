@@ -75,6 +75,74 @@ cat "$TEST_WATCH_DATA"
         self.assertFalse(self.marker.exists())
         self.assertEqual(self.watch(*options)[1]["type"], "idle")
 
+    def test_text_to_json_import_and_persistent_text_rejection(self):
+        self.jobs([(2, "first", "COMPLETED")])
+        text = subprocess.run(self.command(("--once",)), env=self.env, capture_output=True,
+                              text=True, timeout=8)
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertIn("DONE ae-first(2)", text.stdout)
+        self.assertEqual(self.watch("--event-json", "--once")[1]["type"], "idle")
+        self.jobs([(2, "first", "COMPLETED"), (3, "later", "FAILED")])
+        rc, event = self.watch("--event-json", "--once")
+        self.assertEqual(rc, 0)
+        self.assertEqual([e["job_id"] for e in event["events"]], ["3"])
+        self.assertEqual(self.watch("--receipt", event["id"])[0], 0)
+        self.marker.unlink()
+        text = subprocess.run(self.command(("--once",)), env=self.env, capture_output=True,
+                              text=True, timeout=8)
+        self.assertEqual(text.returncode, 2)
+        self.assertIn("enrolled", text.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_invalid_json_options_do_not_enroll_the_workspace(self):
+        self.jobs([(8, "completed", "COMPLETED")])
+        rc, event = self.watch("--event-json", "--interval", "invalid")
+        self.assertEqual((rc, event["type"]), (2, "error"))
+        self.assertFalse(self.marker.exists())
+        text = subprocess.run(self.command(("--once",)), env=self.env, capture_output=True,
+                              text=True, timeout=8)
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertIn("DONE ae-completed(8)", text.stdout)
+
+    def test_killed_consumer_releases_both_modes_without_advancing(self):
+        for options in ((), ("--event-json",)):
+            with self.subTest(options=options):
+                workspace = self.add_workspace("json-crash") if options else self.workspace
+                self.jobs([(14, "late", "RUNNING")], workspace)
+                self.marker.unlink(missing_ok=True)
+                with subprocess.Popen(self.command((*options, "--interval", "180"), workspace),
+                                      env=self.env, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL) as watcher:
+                    deadline = time.monotonic() + 4
+                    while not self.marker.exists() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(self.marker.exists())
+                    watcher.kill()
+                    watcher.wait(timeout=2)
+                self.jobs([(14, "late", "COMPLETED")], workspace)
+                deadline = time.monotonic() + 5
+                while True:
+                    run = subprocess.run(self.command((*options, "--once"), workspace), env=self.env,
+                                         capture_output=True, text=True, timeout=8)
+                    if run.returncode != 2 or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.1)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn("late", run.stdout)
+
+    def test_active_text_prevents_json_enrollment(self):
+        self.jobs([(7, "waiting", "RUNNING")])
+        with subprocess.Popen(self.command(("--once",)), env=dict(self.env, TEST_QUERY_WAIT="3"),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as slow:
+            deadline = time.monotonic() + 2
+            while not self.marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(self.marker.exists())
+            self.assertEqual(self.watch("--event-json", "--once")[1]["type"], "busy")
+            slow.communicate(timeout=8)
+            self.assertEqual(slow.returncode, 3)
+        self.assertEqual(self.watch("--event-json", "--once")[1]["type"], "idle")
+
     def test_duplicate_canonical_workspace_and_other_workspace(self):
         self.jobs([(1, "slow", "RUNNING")])
         alias_parent = self.scratch / "alias"

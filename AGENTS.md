@@ -47,7 +47,7 @@ This section applies only outside a study.
    class of `docs/PLATFORMS.md`, no
    `ae-watch`, `ae-capacity` or `ae-topup`, no ssh, scp or rsync. Never run
    `tests/test-babel-integration.sh` in ordinary maintenance. For separate live qualification,
-   follow `procedures/harness.md`, "Live qualification".
+   follow `procedures/harness.md`, "Live qualification", within the approved scope.
 3. Test as `procedures/harness.md` step 3 says: `bash tests/run-all.sh` (offline, with the
    mocks in `tests/mock/`) and `bash tests/check-offline-phase.sh`.
 4. The owner's request is the approval that `procedures/harness.md` step 0 asks for, for the

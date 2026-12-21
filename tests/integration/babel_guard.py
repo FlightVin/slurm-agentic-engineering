@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Enforce a separately approved general/normal test fixture at the scheduler boundary."""
+import datetime
 import fcntl
 import json
 import os
@@ -12,6 +13,8 @@ import sys
 import time
 from pathlib import Path
 
+from babel_placement import fixture_tres, placement
+
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 JOB = re.compile(r"[1-9][0-9]*")
@@ -23,6 +26,13 @@ BASE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL")
 
 def forbidden(token):
     return "maxlab" in re.sub(r"[^a-z0-9]", "", token.lower())
+
+
+def unique_object(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("duplicate policy key")
+    return result
 
 
 def clean_env():
@@ -41,10 +51,10 @@ def call(program, *args, timeout=15):
 
 
 def values(line):
-    return dict(re.findall(r"(?:^|\s)([A-Za-z][A-Za-z0-9:]*)=(\S+)", line))
+    return unique_object(re.findall(r"(?:^|\s)([A-Za-z][A-Za-z0-9:]*)=(\S+)", line))
 
 
-def read_policy(path):
+def read_policy(path, *, fresh=True):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as f:
         st = os.fstat(f.fileno())
@@ -53,11 +63,11 @@ def read_policy(path):
         content = f.read(4097)
         if len(content) > 4096:
             raise ValueError("integration policy is too large")
-    policy = json.loads(content)
-    if not isinstance(policy, dict) or policy.keys() != {"user", "account", "node", "site_placement_verified"}:
+    policy = json.loads(content, object_pairs_hook=unique_object)
+    if not isinstance(policy, dict) or policy.keys() != {"user", "account", "node", "expires"}:
         raise ValueError("unexpected integration policy fields")
-    if policy["site_placement_verified"] is not True:
-        raise ValueError("site placement requires independent confirmation")
+    if type(policy["expires"]) is not int or (fresh and not 0 < policy["expires"] - time.time() <= 900):
+        raise ValueError("fixture policy expired or outside the allowed lifetime")
     for key in ("user", "account", "node"):
         name = policy[key]
         if not isinstance(name, str) or not NAME.fullmatch(name) or forbidden(name):
@@ -65,8 +75,8 @@ def read_policy(path):
     return policy
 
 
-def policy_for(root):
-    policy = read_policy(root / "policy.json")
+def policy_for(root, *, fresh=True):
+    policy = read_policy(root / "policy.json", fresh=fresh)
     if call("id", "-un") != policy["user"]:
         raise ValueError("unexpected effective Unix user")
     if (root / "run-owner").read_text().strip() != root.name:
@@ -75,39 +85,9 @@ def policy_for(root):
 
 
 def preflight(policy):
-    user, account, node = (policy[key] for key in ("user", "account", "node"))
-    default = call("sacctmgr", "-nP", "show", "user", "where", f"name={user}", "format=User,DefaultAccount")
-    if [row.rstrip("|") for row in default.splitlines()] != [f"{user}|{account}"]:
-        raise ValueError("approved account is not the scheduler default")
-    associations = call("sacctmgr", "-nP", "show", "assoc", "where", f"user={user}", f"account={account}",
-                        "format=User,Account,Partition,QOS")
-    rows = [row.split("|")[:4] for row in associations.splitlines()]
-    eligible = [row for row in rows
-                if len(row) == 4 and row[:2] == [user, account] and row[2] in ("", "general")
-                and "normal" in row[3].split(",")]
-    if len(eligible) != 1:
-        raise ValueError("approved general/normal association is ambiguous")
-    partition = values(call("scontrol", "-o", "show", "partition", "general"))
-    if partition.get("PartitionName") != "general" or partition.get("State") != "UP":
-        raise ValueError("general is unavailable")
-    if "normal" not in partition.get("AllowQos", "").split(","):
-        raise ValueError("general/normal is not visible")
-    all_parts = call("scontrol", "-o", "show", "partition")
-    for part in map(values, all_parts.splitlines()):
-        if any(forbidden(part.get(key, "")) for key in ("PartitionName", "QoS", "AllowQos")):
-            expression = part.get("Nodes")
-            if not expression:
-                raise ValueError("excluded partition membership is unavailable")
-            if node in call("scontrol", "show", "hostnames", expression).splitlines():
-                raise ValueError("approved node belongs to an excluded partition")
-    node_lines = call("scontrol", "-o", "show", "node", node).splitlines()
-    if len(node_lines) != 1 or forbidden(node_lines[0]):
-        raise ValueError("ambiguous or excluded node metadata")
-    data = values(node_lines[0])
-    if (data.get("NodeName") != node or "general" not in data.get("Partitions", "").split(",")
-            or not data.get("Gres", "").startswith("gpu:")
-            or re.search(r"DOWN|DRAIN|FAIL|MAINT|RESERVED|INVALID|NO_RESPOND", data.get("State", "INVALID"))):
-        raise ValueError("approved general GPU node cannot accept this test")
+    if policy["expires"] <= time.time():
+        raise ValueError("fixture policy expired")
+    placement(call, values, forbidden, policy, "general", "normal", 1)
 
 
 def sync_directory(path):
@@ -126,11 +106,29 @@ def remaining(root):
     return seconds
 
 
+def controller_deadline(root, policy):
+    cutoff = min(int((root / "deadline").read_text()), policy["expires"])
+    return datetime.datetime.fromtimestamp(cutoff).isoformat()
+
+
 def live_job(job):
     out = call("squeue", "-h", "-j", job, "-t", "PD,R,S,CG,CF,PR,RQ,RH,RF,RD,SE,ST,RS,SI,SO", "-o", "%i")
     if any(line != job for line in out.splitlines()):
         raise ValueError("unexpected live-job query result")
     return bool(out)
+
+
+def terminal_accounting(job, user):
+    details = call("sacct", "-X", "-nP", "-j", job, "-o", "JobIDRaw,User,State")
+    rows = [row.rstrip("|").split("|") for row in details.splitlines()]
+    if len(rows) != 1 or len(rows[0]) != 3 or rows[0][:2] != [job, user]:
+        return False
+    state = rows[0][2].split()
+    if not state or state[0] not in TERMINAL:
+        return False
+    active = call("squeue", "-h", "-u", user, "-t",
+                  "PD,R,S,CG,CF,PR,RQ,RH,RF,RD,SE,ST,RS,SI,SO", "-o", "%i")
+    return job not in active.splitlines()
 
 
 def save_new(path, payload):
@@ -200,7 +198,10 @@ def verify(root, policy, number, job_id):
                 and job.get("Restarts") == "0" and job.get("NodeList") == policy["node"]
                 and job.get("BatchHost") == policy["node"] and job.get("NumNodes") == "1"
                 and job.get("Reservation", "(null)") in ("(null)", "None")
-                and "gres/gpu=1" in job.get("AllocTRES", "").split(",")
+                and job.get("Requeue") == "0" and job.get("TimeLimit") == "00:05:00"
+                and job.get("Deadline") == controller_deadline(root, policy)
+                and fixture_tres(job.get("ReqTRES", ""), 1)
+                and fixture_tres(job.get("AllocTRES", ""), 1)
                 and os.environ.get("SLURMD_NODENAME") == policy["node"])
     if not verified:
         # The comment and owner prove this ID belongs to this run even if its routing was wrong.
@@ -242,8 +243,10 @@ def submit(root, policy, source, dependency=None):
         comment = f"{root.name}-{index}"
         remaining(root)
         save_new(root / f"intent-{index}.json", json.dumps({"comment": comment, "time": int(time.time())}))
-        argv = ["--parsable", f"--account={policy['account']}", "--partition=general", "--qos=normal",
-                "--nodes=1", "--ntasks=1", "--gres=gpu:1", "--time=00:05:00", f"--nodelist={policy['node']}",
+        deadline = controller_deadline(root, policy)
+        argv = ["--parsable", "--hold", f"--account={policy['account']}", "--partition=general", "--qos=normal",
+                "--nodes=1", "--ntasks=1", "--cpus-per-task=1", "--mem=1G", "--gres=gpu:1", "--time=00:05:00",
+                f"--deadline={deadline}", f"--nodelist={policy['node']}",
                 "--no-requeue", "--export=NIL", f"--comment={comment}"]
         if dependency:
             argv += [f"--dependency={dependency}", "--kill-on-invalid-dep=yes"]
@@ -251,6 +254,35 @@ def submit(root, policy, source, dependency=None):
         if not JOB.fullmatch(job):
             raise ValueError("scheduler did not return a single unqualified job ID")
         save_new(root / f"job-{index}.id", job + "\n")
+        record = query_job(job)
+        if not belongs(record, policy, job, comment):
+            raise ValueError("cannot prove held fixture job ownership")
+        save_new(root / f"owned-{index}.id", job + "\n")
+        expected = {"Account": policy["account"], "Partition": "general", "QOS": "normal",
+                    "Priority": "0", "JobState": "PENDING", "ReqNodeList": policy["node"],
+                    "NumCPUs": "1", "Restarts": "0", "TimeLimit": "00:05:00", "Requeue": "0", "Deadline": deadline}
+        mismatched = [key for key, value in expected.items() if record.get(key) != value]
+        found_dep = record.get("Dependency", "(null)")
+        no_dep = found_dep in ("(null)", "None")
+        if dependency:
+            valid_dep = found_dep in (dependency, dependency + "(unfulfilled)", dependency + "(fulfilled)")
+            if not valid_dep and no_dep:
+                parent_comment = load_intent(root / "intent-0.json")["comment"]
+                parent = query_job(prior[0])
+                valid_dep = (belongs(parent, policy, prior[0], parent_comment)
+                             and parent.get("JobState") in TERMINAL and not live_job(prior[0]))
+        else:
+            valid_dep = no_dep
+        if not valid_dep:
+            mismatched.append("Dependency")
+        if (mismatched or record.get("NumNodes") not in ("1", "1-1")
+                or record.get("Reservation", "(null)") not in ("(null)", "None")
+                or not fixture_tres(record.get("ReqTRES", ""), 1)):
+            call("scancel", job)
+            raise ValueError("held fixture request mismatch: " + ", ".join(mismatched))
+        preflight(policy)
+        remaining(root)
+        call("scontrol", "release", job)
         print(job)
 
 
@@ -280,7 +312,13 @@ def cleanup_closed(root, policy):
                     raise ValueError("submission outcome is unresolved")
                 job = matches[0]
             print(f"fixture job {number}: {job}", flush=True)
-            metadata = query_job(job)
+            try:
+                metadata = query_job(job)
+            except (ValueError, subprocess.SubprocessError):
+                owned = root / f"owned-{number}.id"
+                if owned.is_file() and owned.read_text().strip() == job and terminal_accounting(job, policy["user"]):
+                    continue
+                raise
             if not belongs(metadata, policy, job, comment):
                 raise ValueError("cannot establish exact job ownership")
             if metadata.get("JobState") not in TERMINAL or live_job(job):
@@ -314,8 +352,14 @@ def run_bounded(script, seconds, token):
     signal.signal(signal.SIGTERM, stop_requested)
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("AE_", "GIT_")) and key not in ("BASH_ENV", "ENV")}
-    env["AE_IT_DEADLINE"] = str(deadline)
-    proc = subprocess.Popen(["bash", script, "--live-child"], start_new_session=True, env=env)
+    read_fd, write_fd = os.pipe()
+    try:
+        with os.fdopen(write_fd, "w") as handoff:
+            handoff.write(f"{deadline}\n")
+        proc = subprocess.Popen(["bash", script, "--live-child", str(read_fd)],
+                                start_new_session=True, env=env, pass_fds=(read_fd,))
+    finally:
+        os.close(read_fd)
     try:
         sys.exit(proc.wait(timeout=limit))
     except (KeyboardInterrupt, subprocess.TimeoutExpired):
@@ -340,9 +384,9 @@ def main(operation, *args):
         save_new(Path(args[1]), json.dumps(policy, sort_keys=True) + "\n")
         print(policy["user"])
         return
-    if not re.fullmatch(r"ae-it\.[A-Za-z0-9]+", root.name) or root.stat().st_mode & 0o077:
+    if not re.fullmatch(r"ae-it\.[A-Za-z0-9]+", root.name) or root.stat().st_mode & 0o077 or root.stat().st_uid != os.getuid():
         raise ValueError("guard requires a private per-run directory")
-    policy = policy_for(root)
+    policy = policy_for(root, fresh=operation != "cleanup")
     if operation == "preflight" and not args:
         preflight(policy)
     elif operation == "submit" and len(args) in (1, 2):

@@ -4,7 +4,8 @@
 # No standby, autoscheduling, requeue, reservations, or preempt tests.
 # Usage: IT_POLICY_FILE=/private/verified.json bash tests/test-babel-integration.sh --live
 set -uo pipefail
-if [ "$#" -ne 1 ] || { [ "$1" != --live ] && { [ "$1" != --live-child ] || [ -z "${AE_IT_DEADLINE:-}" ]; }; }; then
+if ! { [ "$#" = 1 ] && [ "$1" = --live ]; } &&
+   ! { [ "$#" = 2 ] && [ "$1" = --live-child ] && [[ "$2" =~ ^[3-9][0-9]*$|^[1-9][0-9]+$ ]]; }; then
     echo "Babel integration requires --live and separate owner approval (procedures/harness.md)" >&2
     exit 2
 fi
@@ -19,8 +20,8 @@ WAIT="${IT_WAIT_SECONDS:-600}"
 if [ "$1" = --live ]; then
     exec python3 "$H/tests/integration/babel_guard.py" bound-run "${BASH_SOURCE[0]}" "$WAIT" --live
 fi
-[[ "$AE_IT_DEADLINE" =~ ^[0-9]+$ ]] || exit 2
-DEADLINE="$AE_IT_DEADLINE"
+IFS= read -r DEADLINE <&"$2" || { echo "missing bounded fixture handoff" >&2; exit 2; }
+[[ "$DEADLINE" =~ ^[0-9]{10}$ ]] && [ "$DEADLINE" -gt "$(date +%s)" ] || exit 2
 for key in $(compgen -e); do case "$key" in GIT_*|AE_*) unset "$key";; esac; done
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file:ssh
 har_status=$(git -C "$H" status --porcelain --untracked-files=no) || exit 2
@@ -28,7 +29,7 @@ har_status=$(git -C "$H" status --porcelain --untracked-files=no) || exit 2
     { echo "fixture requires clean tracked harness inputs" >&2; exit 2; }
 HARNESS_SHA=$(git -C "$H" rev-parse HEAD) || exit 2
 umask 077
-T=$(mktemp -d /tmp/ae-it.XXXXXXXX) || exit 2
+T=$(mktemp -d "${IT_LOCAL_TMPDIR:-/tmp}/ae-it.XXXXXXXX") || exit 2
 T=$(cd "$T" && pwd -P) || exit 2
 printf "private fixture manifest directory: %s\n" "$T"
 policy_user=$(python3 "$H/tests/integration/babel_guard.py" snapshot-policy "$IT_POLICY_FILE" "$T/policy.json") || exit 2
@@ -39,6 +40,9 @@ AE_IT_REAL_SCP=$(command -v scp) || exit 2
 PYTHON=$(command -v python3) || exit 2
 export AE_IT_REAL_SSH AE_IT_REAL_SCP
 export AE_IT_SOCKET="$T/m"
+# OpenSSH adds a temporary suffix when opening a multiplexed connection.
+"$PYTHON" -c 'import os,sys; sys.exit(len(os.fsencode(sys.argv[1])) > 80)' "$AE_IT_SOCKET" ||
+    { echo "fixture needs a short local temporary directory" >&2; exit 2; }
 OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ForwardAgent=no
       -o ClearAllForwardings=yes -o PermitLocalCommand=no -o ConnectTimeout=8
       -o ServerAliveInterval=8 -o ServerAliveCountMax=2 -o ControlMaster=no -o "ControlPath=$AE_IT_SOCKET")
@@ -58,7 +62,7 @@ HOSTA=babel; PART=general; QOS=normal
 P="$T/project"; export AE_REPO="$P"
 HC="$P/slurm-agentic-engineering"; AE="$HC/bin/ae"
 WA="$P/research/ws-a"; WB="$P/research/ws-b"
-AE_IT_ROOT=""; GUARD_READY=0; export AE_IT_ROOT
+AE_IT_ROOT=""; ROOT_ACQUIRED=0; GUARD_READY=0; export AE_IT_ROOT
 cleanup() {
     local result=$?
     trap - EXIT INT TERM HUP
@@ -68,12 +72,15 @@ cleanup() {
                 log "cleanup unresolved; see $T/cleanup.log and remote fixture $AE_IT_ROOT"
                 result=2
             fi
-        else
-            owner="${AE_IT_ROOT##*/}"
+        elif [ "$ROOT_ACQUIRED" = 1 ]; then
+            local owner="${AE_IT_ROOT##*/}"
             rsh "test \"\$(cat '$AE_IT_ROOT/run-owner')\" = '$owner' &&
-                 rm -f '$AE_IT_ROOT/guard.py' '$AE_IT_ROOT/policy.json' '$AE_IT_ROOT/deadline' '$AE_IT_ROOT/run-owner' &&
+                 rm -f '$AE_IT_ROOT/guard.py' '$AE_IT_ROOT/babel_placement.py' '$AE_IT_ROOT/policy.json' '$AE_IT_ROOT/deadline' '$AE_IT_ROOT/run-owner' &&
                  rmdir '$AE_IT_ROOT'" > "$T/cleanup.log" 2>&1 ||
                 { log "fixture setup residue: $AE_IT_ROOT"; result=2; }
+        else
+            log "fixture creation was unconfirmed. Preserve $AE_IT_ROOT for ownership reconciliation."
+            result=2
         fi
     fi
     "$AE_IT_REAL_SSH" "${OPTS[@]}" -O exit babel >/dev/null 2>&1 || true
@@ -97,11 +104,13 @@ printf 'harness=%s\nremote=%s\ndeadline=%s\n' "$HARNESS_SHA" "$AE_IT_ROOT" "$DEA
 rsh "umask 077; mkdir '$AE_IT_ROOT' &&
      printf '%s\n' '${T##*/}' > '$AE_IT_ROOT/run-owner' &&
      printf '%s\n' '$DEADLINE' > '$AE_IT_ROOT/deadline'" || exit 2
+ROOT_ACQUIRED=1
 # Stage only the committed public harness inputs that the fixture exercises.
 mkdir -p "$HC" "$T/bin" || exit 2
 git -C "$H" archive "$HARNESS_SHA" -- bin lib scripts templates selftest config.example.sh tests/integration |
     tar xf - -C "$HC" || exit 2
 "$AE_IT_REAL_SCP" "${OPTS[@]}" "$HC/tests/integration/babel_guard.py" "babel:$AE_IT_ROOT/guard.py" &&
+    "$AE_IT_REAL_SCP" "${OPTS[@]}" "$HC/tests/integration/babel_placement.py" "babel:$AE_IT_ROOT/babel_placement.py" &&
     "$AE_IT_REAL_SCP" "${OPTS[@]}" "$T/policy.json" "babel:$AE_IT_ROOT/policy.json" || exit 2
 GUARD_READY=1
 rsh "python3 '$AE_IT_ROOT/guard.py' preflight" || exit 2

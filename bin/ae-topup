@@ -14,7 +14,7 @@
 # Prints one line per action (stdout = event stream for the orchestrator). Skips a cycle
 # when the code tree is dirty (ae submit would refuse anyway; workspaces are ignored).
 # Only this workspace's jobs (ledger job ids) are counted as submitted or moved. A failed reply
-# stops the legacy pass. The opt-in durable mode keeps ambiguous attempts paused across starts.
+# stops the legacy process. The opt-in durable mode keeps ambiguous attempts paused across starts.
 # Done entries are recorded in <queue-file>.done (bookkeeping only; Slurm is the truth).
 #
 # Usage: ae-topup -w <workspace> [--durable] <queue-file> [interval-seconds]
@@ -37,12 +37,11 @@ case "${1:-}" in
     --workspace=?*) WS_FLAG="${1#*=}"; shift;;
 esac
 for _a in "$@"; do case "$_a" in -w|--workspace|--workspace=*) echo "ae-topup: put -w/--workspace first" >&2; exit 2;; esac; done
-case "${1:-}" in --durable|--durable-status|--durable-stop|--durable-resolve|--lease-worker)
-    ws_clear_git_overrides;;
-esac
+ws_clear_git_overrides
 ( ws_select "$WS_FLAG"; ws_require ) || exit 2
 ws_select "$WS_FLAG"
 DURABLE=0
+RECEIPTS=done
 journal() { python3 "$AE_DIR/lib/topup-recovery.py" "$REPO" "$AE_HOME" "$LEDGER" "$@"; }
 case "${1:-}" in
     --durable)
@@ -56,13 +55,26 @@ case "${1:-}" in
         [ "$#" = 2 ] || exit 2
         journal resolve "$2"
         exit $?;;
-    --lease-worker)
+    --lease-worker|--legacy-worker)
         lease="${AE_TOPUP_LEASE:-}"
         if ! [[ "$lease" =~ ^[0-9]+$ ]] || ! : <&"$lease" || [ -z "${AE_TOPUP_DIR:-}" ]; then
-            echo "ae-topup: missing durable lease" >&2
+            echo "ae-topup: missing top-up lease" >&2
             exit 2
         fi
-        DURABLE=1; shift;;
+        watchdog="${AE_TOPUP_WATCHDOG:-}"
+        [[ "$watchdog" =~ ^[0-9]+$ ]] && : <&"$watchdog" || exit 2
+        if [ "$1" = --lease-worker ]; then DURABLE=1; shift
+        else
+            RECEIPTS="${2:-}"; [[ "$RECEIPTS" =~ ^done-[a-f0-9]{64}$ ]] || exit 2
+            shift 2
+        fi;;
+    *)
+        [ "$#" -ge 1 ] && [ "$#" -le 2 ] ||
+            { echo "usage: ae-topup -w <workspace> <queue-file> [interval-seconds]" >&2; exit 2; }
+        case "${2:-300}" in
+            *[!0-9]*) echo "ae-topup: interval must be positive whole seconds" >&2; exit 2;;
+        esac
+        exec python3 "$AE_DIR/lib/topup-recovery.py" "$REPO" "$AE_HOME" "$LEDGER" legacy "$_s" "$@";;
 esac
 [ ! -f "$AE_CONFIG" ] || { _e=$(ws_config_syntax "$AE_CONFIG") || { echo "ae-topup: $AE_CONFIG is not valid bash ($_e)" >&2; exit 2; }; }
 # shellcheck disable=SC1090
@@ -79,7 +91,10 @@ MAIN_CAP="${AE_MAX_SUBMIT:-100}"; GEN_CAP="${AE_GEN_MAX_SUBMIT:-0}"; GEN_GPUS="$
 DONE="$Q.done"
 if [ "$DURABLE" = 1 ]; then DONE="$AE_TOPUP_DIR/done"; fi
 touch "$DONE"
-rsh() { ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$AE_HOST" "$@"; }
+export AE_TOPUP_RECEIPTS="$RECEIPTS"
+watchdog_alive() { python3 "$AE_DIR/lib/topup-recovery.py" alive "$watchdog" "$1"; }
+run_child() { python3 "$AE_DIR/lib/topup-recovery.py" child "$watchdog" "$@"; }
+rsh() { run_child ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$AE_HOST" "$@"; }
 # own_ids: this workspace's job ids, '|'-delimited for matching against the snapshot.
 own_ids() { sed -n 's/.*"jobid":"\([0-9_]*\)".*/|\1|/p' "$LEDGER" 2>/dev/null; }
 # own_live <expid>: is this workspace's latest job for <expid> in the snapshot?
@@ -88,41 +103,40 @@ own_live() {
     [ -n "$j" ] && awk -F'|' -v id="$j" '$1==id {f=1} END {exit !f}' <<<"$snap"
 }
 move() {   # move <jobid> <main|gen>
+    watchdog_alive 0 || return 4
     if [ "$2" = gen ]; then rsh "scontrol update JobId=$1 Partition=$GEN QOS=$AE_QOS_GEN"
     else rsh "scontrol update JobId=$1 Partition=$MAIN QOS=$AE_QOS_GPU"; fi
 }
-while true; do
+while watchdog_alive 0; do
     dirty=$(ws_repo_status | head -1)                 # same rule as ae submit
     if [ -n "$dirty" ]; then
         [ "${was_dirty:-}" = "$dirty" ] || echo "TOPUP-WAITING dirty tree: $dirty"   # once per change
-        was_dirty="$dirty"; sleep "$IV"; continue
+        was_dirty="$dirty"; watchdog_alive "$IV" || exit 0; continue
     fi
     was_dirty=""
-    snap=$(rsh 'squeue -u $USER -h -o "%i|%P|%T|%r|%j|%b"' 2>/dev/null) || { sleep "$IV"; continue; }
+    snap=$(rsh 'squeue -u $USER -h -o "%i|%P|%T|%r|%j|%b"' 2>/dev/null) || { watchdog_alive "$IV" || exit 0; continue; }
     nmain=$(awk -F'|' -v p="$MAIN" '$2==p' <<<"$snap" | wc -l | tr -d ' ')
     ngen=0; [ -n "$GEN" ] && ngen=$(awk -F'|' -v p="$GEN" '$2==p' <<<"$snap" | wc -l | tr -d ' ')
     while IFS='|' read -r exp dest after; do
         [ -z "$exp" ] && continue
         grep -qxF "$exp" "$DONE" && continue
+        grep -qsxF "$exp" "$AE_TOPUP_DIR/$RECEIPTS" && continue
         own_live "$exp" && { echo "$exp" >> "$DONE"; continue; }
         [ "$dest" = gen ] && [ -z "$GEN" ] && dest=main
         [ "$dest" = main ] && [ "$nmain" -ge "$MAIN_CAP" ] && continue
         [ "$dest" = gen ] && [ "$GEN_CAP" -gt 0 ] && [ "$ngen" -ge "$GEN_CAP" ] && continue
         dep=""; [ -n "$after" ] && [ "$after" != "-" ] && dep="--after $after"
-        if [ "$DURABLE" = 1 ]; then journal begin "$exp" || exit 4; fi
-        out=$("$AE" -w "$AE_HOME" submit "$exp" $dep 2>&1 < /dev/null)
+        watchdog_alive 0 || exit 0
+        journal begin "$exp" || exit 4
+        out=$(run_child "$AE" -w "$AE_HOME" submit "$exp" $dep 2>&1 < /dev/null)
         submit_rc=$?
         jid=$(grep -oE '^submitted .* job=[0-9]+' <<<"$out" | grep -oE '[0-9]+$')
         part=$(grep -oE 'part=[^ ]+' <<<"$out" | head -1 | cut -d= -f2)
-        if [ "$DURABLE" = 1 ]; then
-            if [ "$submit_rc" != 0 ] || ! [[ "$jid" =~ ^[0-9]+$ ]] || ! journal after "$jid"; then
-                echo "TOPUP-SUBMIT-FAILED $exp: reconcile the durable submission before restart"
-                exit 4
-            fi
-        elif [ -z "$jid" ]; then
-            echo "TOPUP-SUBMIT-FAILED $exp: $(grep -E '^ae:|rror' <<<"$out" | head -1)"
-            break
+        if [ "$submit_rc" != 0 ] || ! [[ "$jid" =~ ^[0-9]+$ ]] || ! journal after "$jid"; then
+            echo "TOPUP-SUBMIT-FAILED $exp: submission outcome unknown. Reconcile before restart."
+            exit 4
         fi
+        watchdog_alive 0 || exit 0
         want="$MAIN"; [ "$dest" = gen ] && want="$GEN"
         if [ "$part" != "$want" ]; then
             if msg=$(move "$jid" "$dest" 2>&1); then echo "TOPUP $exp job=$jid -> $want (moved)"
@@ -133,7 +147,7 @@ while true; do
     done < "$Q"
     # no idle second-pool GPU while a runnable job waits on the main pool
     if [ -n "$GEN" ] && [ "$GEN_GPUS" -gt 0 ]; then
-        snap=$(rsh 'squeue -u $USER -h -o "%i|%P|%T|%r|%j|%b"' 2>/dev/null) || { sleep "$IV"; continue; }
+        snap=$(rsh 'squeue -u $USER -h -o "%i|%P|%T|%r|%j|%b"' 2>/dev/null) || { watchdog_alive "$IV" || exit 0; continue; }
         grun=$(awk -F'|' -v p="$GEN" '$2==p && $3=="RUNNING" && $6 ~ /gpu/' <<<"$snap" | wc -l | tr -d ' ')
         grunnable=$(awk -F'|' -v p="$GEN" '$2==p && $3=="PENDING" && $4!="Dependency" && $4!="JobHeldUser" && $4!="BeginTime"' <<<"$snap" | wc -l | tr -d ' ')
         if [ "$grun" -lt "$GEN_GPUS" ] && [ "$grunnable" -eq 0 ]; then
@@ -147,5 +161,5 @@ while true; do
             done < "$Q"
         fi
     fi
-    sleep "$IV"
+    watchdog_alive "$IV" || exit 0
 done

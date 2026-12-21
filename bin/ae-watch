@@ -54,7 +54,7 @@ while [ $# -gt 0 ]; do
             [ -z "$WS_FLAG" ] || { echo "ae-watch: the workspace is given twice" >&2; exit 2; }
             case "$1" in --workspace=*) WS_FLAG="${1#*=}"; shift;;
                          *) [ -n "${2:-}" ] || { echo "ae-watch: $1 needs a workspace path" >&2; exit 2; }; WS_FLAG="$2"; shift 2;; esac;;
-        --event-json|--receipt|--delivery-worker)
+        --event-json|--receipt|--delivery-worker|--text-worker)
             [ -z "$DELIVERY" ] || { echo "ae-watch: choose one delivery option" >&2; exit 2; }
             DELIVERY="$1"
             delivery_index=$((${#original_args[@]} - $#))
@@ -76,10 +76,13 @@ while [ $# -gt 0 ]; do
         *) echo "ae-watch: unknown argument $1" >&2; exit 2;;
     esac
 done
-[ -z "$DELIVERY" ] || ws_clear_git_overrides
+ws_clear_git_overrides
 # Exit 2 (not 1) on a setup error: 1 must never look like an event or a transient failure.
 ( ws_select "$WS_FLAG"; ws_require ) || exit 2
 ws_select "$WS_FLAG"
+if [ -z "$DELIVERY" ]; then
+    exec python3 "$AE_DIR/lib/watch-delivery.py" "$REPO" "$AE_HOME" "$WATERMARK" text "$_s" "${original_args[@]}"
+fi
 if [ "$DELIVERY" = --receipt ]; then
     [ "$POLL_ARGS" = 0 ] || { echo "ae-watch: --receipt does not poll" >&2; exit 2; }
     exec python3 "$AE_DIR/lib/watch-delivery.py" "$REPO" "$AE_HOME" "$WATERMARK" receipt "$RECEIPT"
@@ -87,13 +90,20 @@ fi
 if [ "$DELIVERY" = --event-json ]; then
     exec python3 "$AE_DIR/lib/watch-delivery.py" "$REPO" "$AE_HOME" "$WATERMARK" watch "$delivery_index" "$_s" "${original_args[@]}"
 fi
-if [ "$DELIVERY" = --delivery-worker ]; then
+if [ "$DELIVERY" = --delivery-worker ] || [ "$DELIVERY" = --text-worker ]; then
     lease="${AE_WATCH_DELIVERY_LEASE:-}"
-    if ! [[ "$lease" =~ ^[0-9]+$ ]] || ! : <&"$lease" || [ ! -d "${AE_WATCH_DELIVERY_DIR:-}" ] ||
-        [ "$AE_HOME" != "${AE_WATCH_DELIVERY_WORKSPACE:-}" ]; then
+    if ! [[ "$lease" =~ ^[0-9]+$ ]] || ! : <&"$lease" ||
+        [ "$AE_HOME" != "${AE_WATCH_DELIVERY_WORKSPACE:-}" ] ||
+        { [ "$DELIVERY" = --delivery-worker ] && [ ! -d "${AE_WATCH_DELIVERY_DIR:-}" ]; }; then
         echo "ae-watch: missing delivery lease" >&2
         exit 2
     fi
+fi
+owner=""
+if [ "$DELIVERY" = --delivery-worker ]; then
+    owner="${AE_WATCH_DELIVERY_OWNER:-}"
+    [[ "$owner" =~ ^[0-9]+$ ]] && : <&"$owner" ||
+        { echo "ae-watch: missing delivery owner" >&2; exit 2; }
 fi
 [ -f "$AE_CONFIG" ] || { echo "ae-watch: no $AE_CONFIG (run ae -w <workspace> init)" >&2; exit 2; }
 _e=$(ws_config_syntax "$AE_CONFIG") || { echo "ae-watch: $AE_CONFIG is not valid bash ($_e)" >&2; exit 2; }
@@ -124,13 +134,19 @@ TAB="$TMPD/table"; : > "$TAB"      # id|name|state of every ledger job, as last 
 FINAL_RE='^(COMPLETED|FAILED|CANCELLED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL|BOOT_FAIL|DEADLINE|REVOKED)'
 LIVE_STATES="PD,R,S,CG,CF,PR,RQ,RH,RF,RD,SE,ST,RS,SI,SO"
 
+# Keep the lease in the watcher. A killed SSH subprocess or timer must not keep it.
+without_lease() (
+    eval "exec $lease>&-"
+    exec "$@"
+)
+
 # bounded <secs> <command...>: run it, but stop it after <secs> (macOS has no timeout(1)).
 bounded() {
     local t="$1"; shift
-    "$@" > "$TMPD/out" 2> "$TMPD/err" < /dev/null & local pid=$!
+    without_lease "$@" > "$TMPD/out" 2> "$TMPD/err" < /dev/null & local pid=$!
     # The watchdog holds no pipe of ours (a stray sleep would keep a reader of our output waiting),
     # and takes its sleep with it when it is stopped.
-    ( sleep "$t" & sp=$!; trap 'kill $sp 2>/dev/null; exit 0' TERM; wait $sp; kill -TERM "$pid" 2>/dev/null ) \
+    ( eval "exec $lease>&-"; sleep "$t" & sp=$!; trap 'kill $sp 2>/dev/null; exit 0' TERM; wait $sp; kill -TERM "$pid" 2>/dev/null ) \
         > /dev/null 2>&1 < /dev/null & local wd=$!
     wait "$pid" 2>/dev/null; local rc=$?
     kill -TERM "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
@@ -222,8 +238,14 @@ check() {
     printf '%s' "$ev" > "$TMPD/ev"
 }
 
+owner_alive() {
+    python3 -c 'import select, sys
+sys.exit(bool(select.select([int(sys.argv[1])], [], [], float(sys.argv[2]))[0]))' "$owner" "$1"
+}
+
 errs=0; since=""
 while :; do
+    [ -z "$owner" ] || owner_alive 0 || exit 2
     if check; then
         errs=0; since=""; ev=$(cat "$TMPD/ev")
         if [ -n "$ev" ]; then echo "JOB EVENT:$ev"; exit 0; fi
@@ -248,5 +270,10 @@ while :; do
         echo "ae-watch: expired after ${AE_WATCH_MAX_SECONDS:+${AE_WATCH_MAX_SECONDS}s}${AE_WATCH_MAX_SECONDS:-${MAXH}h} with no event${since:+ (Slurm unreadable since $since)}"; exit 0
     fi
     left=$((deadline - now))
-    if [ "$left" -lt "$IV" ]; then sleep "$left"; else sleep "$IV"; fi
+    delay="$IV"; [ "$left" -ge "$IV" ] || delay="$left"
+    if [ -n "$owner" ]; then
+        owner_alive "$delay" || exit 2
+    else
+        without_lease sleep "$delay"
+    fi
 done

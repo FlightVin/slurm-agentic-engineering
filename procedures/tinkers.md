@@ -66,7 +66,9 @@ settings. Codex and Antigravity tinkers are not supported yet
 5. Read the code you accept as you would your own change: the smallest correct change, tested,
    with the diff examined.
 
-Then `ae accept <id>`: it squash-merges into `AE_BRANCH` and pushes, and keeps the branch as the
-archive. It refuses while anything is staged (commit or unstage first) and refuses a branch that
+Then run `ae accept <id> --expected-head <full SHA>` with the commit you verified. It checks the
+fetched head against that SHA, squash-merges that commit into `AE_BRANCH`, pushes and keeps the
+investigation branch. The legacy invocation uses the head it fetches. Treat the report text as
+a claim and verify the diff and evidence for the fetched head yourself. It refuses while anything is staged (commit or unstage first) and refuses a branch that
 changes research workspace files: a tinker changes code only. A failed investigation is simply
 never accepted; nothing is deleted. Record accepted code in CHECKLIST.

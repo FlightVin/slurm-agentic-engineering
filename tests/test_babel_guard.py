@@ -20,6 +20,7 @@ spec = importlib.util.spec_from_file_location("babel_ssh", HERE / "integration/b
 transport = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(transport)
 SCHEDULER = r"""
+import datetime
 import fcntl
 import json
 import os
@@ -31,17 +32,21 @@ root = Path(sys.argv[0]).parent.parent
 args = sys.argv[1:]
 policy = json.loads((root / "mock.json").read_text())
 if program == "id":
-    print("fixture-user")
+    print("testgroup" if args == ["-Gn"] else "fixture-user")
+elif program == "sinfo":
+    print("safe-node|general")
 elif program == "sacctmgr":
     if args[2] == "user":
         print("fixture-user|" + policy.get("default", "fixture-account") + "|")
     else:
-        print("fixture-user|fixture-account||normal,other|")
+        print("babel|fixture-user|" + policy.get("default", "fixture-account") + "||normal,other")
 elif program == "scontrol":
-    if args[-2:] == ["partition", "general"]:
-        print("PartitionName=general State=UP AllowQos=normal")
+    if args[-1] == "config":
+        print("ClusterName = babel")
+    elif args[-1] == "reservation":
+        print("No reservations in the system")
     elif args[-1] == "partition":
-        print("PartitionName=general State=UP AllowQos=normal Nodes=safe-node")
+        print("PartitionName=general State=UP AllowQos=normal Nodes=safe-node AllowGroups=testgroup AllowAccounts=ALL ReqResv=NO")
         print("PartitionName=MaX-LaB QoS=maxlab_qos Nodes=excluded-set")
         if policy.get("opaque_partition"):
             print("PartitionName=special AllowQos=mAx-LaB_QoS Nodes=opaque-set")
@@ -52,13 +57,23 @@ elif program == "scontrol":
     elif args[:1] == ["requeue"]:
         with (root / "requeue").open("a") as f:
             f.write("called\n")
+    elif args[:1] == ["release"]:
+        (root / ("released-" + args[-1])).touch()
     elif args[-2] == "job":
         index = int(args[-1]) - 80
         intent = json.loads((root / f"intent-{index}.json").read_text())
+        state = "RUNNING" if (root / ("released-" + args[-1])).exists() else "PENDING"
+        deadline = next(arg.partition("=")[2] for arg in
+                        json.loads((root / "invocations").read_text().splitlines()[index])
+                        if arg.startswith("--deadline="))
+        dep = policy.get("dependency", "afterany:80(unfulfilled)") if index == 1 else "(null)"
         print("JobId=" + args[-1] + " UserId=fixture-user(101) Comment=" + intent["comment"],
               "Account=fixture-account Partition=" + policy.get("partition", "general"),
-              "QOS=normal JobState=" + policy.get("state", "RUNNING"),
-              "Restarts=0 NodeList=safe-node BatchHost=safe-node NumNodes=1 AllocTRES=gres/gpu=1")
+              "QOS=normal JobState=" + policy.get("state", state),
+              "Restarts=0 NodeList=safe-node BatchHost=safe-node NumNodes=1 NumCPUs=1",
+              "ReqNodeList=safe-node Priority=0 Requeue=0 TimeLimit=00:05:00",
+              f"Deadline={deadline} Dependency={dep}",
+              "ReqTRES=cpu=1,mem=1G,node=1,gres/gpu=1 AllocTRES=cpu=1,mem=1G,node=1,gres/gpu=1")
 elif program == "sbatch":
     assert not any(k.startswith(("SLURM_", "SBATCH_")) for k in os.environ)
     with (root / "invocations").open("a") as f:
@@ -89,14 +104,15 @@ class FixtureSafety(unittest.TestCase):
         self.root.mkdir(mode=0o700)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name in ("id", "sbatch", "sacctmgr", "scontrol", "squeue", "scancel"):
+        for name in ("id", "sbatch", "sacctmgr", "scontrol", "squeue", "scancel", "sinfo"):
             p = self.bin / name
             p.write_text(f"#!{sys.executable}\n{SCHEDULER}")
             p.chmod(0o700)
         self.guard = self.root / "guard.py"
         self.guard.write_bytes((HERE / "integration/babel_guard.py").read_bytes())
+        shutil.copyfile(HERE / "integration/babel_placement.py", self.root / "babel_placement.py")
         self.store("policy.json", dict(user="fixture-user", account="fixture-account",
-                                       node="safe-node", site_placement_verified=True))
+                                       node="safe-node", expires=int(time.time()) + 90))
         (self.root / "run-owner").write_text(self.root.name)
         (self.root / "deadline").write_text(str(int(time.time()) + 30))
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", SBATCH_ACCOUNT="MaxLab",
@@ -176,6 +192,14 @@ class FixtureSafety(unittest.TestCase):
         self.assertIn("deadline", self.run_guard("submit", self.script()).stderr)
         self.assertFalse((self.root / "invocations").exists())
 
+    def test_wrong_actual_dependency_is_cancelled_before_release(self):
+        self.assertEqual(self.run_guard("submit", self.script()).returncode, 0)
+        self.store("mock.json", {"dependency": "afterany:800(unfulfilled)"})
+        outcome = self.run_guard("submit", self.script("a", "it-dep"), "afterany:80")
+        self.assertIn("Dependency", outcome.stderr)
+        self.assertFalse((self.root / "released-81").exists())
+        self.assertEqual((self.root / "cancellations").read_text(), "81\n")
+
     def test_signal_in_real_preamble_cannot_requeue_fixture(self):
         script = self.script()
         body = ('AE_EXPID=it-gpu\nAE_SHA=synthetic\nAE_ROOT="$PWD"\n'
@@ -221,7 +245,7 @@ class FixtureSafety(unittest.TestCase):
     def test_bound_shell_clears_inherited_workspace_and_git(self):
         path = self.root / "local-fixture.sh"
         path.write_text("""#!/bin/bash
-[ "$1" = --live-child ] && [ -n "$AE_IT_DEADLINE" ] &&
+[ "$1" = --live-child ] && IFS= read -r until <&"$2" && [ -n "$until" ] &&
     [ -z "${AE_REPO:-}" ] && [ -z "${AE_HOME:-}" ] && [ -z "${GIT_TEMPLATE_DIR:-}" ]
 """.replace(r"$", "$"))
         env = dict(self.env, AE_REPO="/unrelated-checkout", AE_HOME="/unrelated-study",
@@ -256,7 +280,7 @@ class FixtureSafety(unittest.TestCase):
 
     def test_wrong_remote_user_cannot_create_fixture_files(self):
         local = self.root / "local-harness"
-        for file in ("test-babel-integration.sh", "lib.sh", "integration/babel_guard.py", "integration/babel_ssh.py"):
+        for file in ("test-babel-integration.sh", "lib.sh", "integration/babel_guard.py", "integration/babel_ssh.py", "integration/babel_placement.py"):
             target = local / "tests" / file
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(HERE / file, target)
@@ -282,14 +306,14 @@ esac
         env = dict(self.env, TRANSPORT_LOG=str(log), IT_POLICY_FILE=str(self.root / "policy.json"))
         for key in ("IT_HOST", "IT_PARTITION", "IT_QOS", "IT_WAIT_SECONDS"):
             env.pop(key, None)
-        result = subprocess.run(["bash", local / "tests/test-babel-integration.sh", "--live"],
-                                cwd=local, env=env, capture_output=True, text=True, timeout=8)
-        prefix = "private fixture manifest directory: "
-        for line in result.stdout.splitlines():
-            if line.startswith(prefix):
-                temporary = Path(line[len(prefix):]).resolve()
-                if temporary.parent == Path("/tmp").resolve() and temporary.name.startswith("ae-it."):
-                    shutil.rmtree(temporary)
+        with tempfile.TemporaryDirectory(prefix="ae-it-test.", dir="/tmp") as sandbox:
+            env["IT_LOCAL_TMPDIR"] = sandbox
+            result = subprocess.run(["bash", local / "tests/test-babel-integration.sh", "--live"],
+                                    cwd=local, env=env, capture_output=True, text=True, timeout=8)
+            roots = list(Path(sandbox).glob("ae-it.*"))
+            self.assertEqual(len(roots), 1, result.stderr)
+            self.assertEqual(roots[0].stat().st_uid, os.getuid())
+            self.assertEqual(roots[0].stat().st_mode & 0o077, 0)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("effective user differs", result.stderr)
         calls = log.read_text()
@@ -308,6 +332,183 @@ esac
         self.store("mock.json", {"unknown_reply_job": True, "state": "COMPLETED"})
         self.assertEqual(self.run_guard("cleanup").returncode, 0)
         self.assertFalse(self.root.exists())
+
+
+PROBE_SCHEDULER = r"""
+import datetime
+import json
+import sys
+from pathlib import Path
+program = Path(sys.argv[0]).name
+root = Path(sys.argv[0]).parent.parent
+args = sys.argv[1:]
+settings = json.loads((root / "mock.json").read_text())
+policy = json.loads((root / "policy.json").read_text())
+partition, qos, gpu, minutes = {
+    "general-gpu": ("general", "normal", 1, 5),
+    "preempt-gpu": ("preempt", "preempt_qos", 1, 5),
+    "preempt-cpu": ("preempt", "preempt_cpu_qos", 0, 3),
+}[policy["route"]]
+if program == "id":
+    print("testgroup" if args == ["-Gn"] else ("wrong-user" if settings.get("wrong_identity") else "fixture-user"))
+elif program == "sacctmgr":
+    row = "babel|fixture-user|fixture-account||normal,preempt_qos,preempt_cpu_qos"
+    print(row)
+    if settings.get("ambiguous"):
+        print(row)
+elif program == "sinfo":
+    print("safe-node|general\nsafe-node|preempt*")
+    if settings.get("mixed_memberships"):
+        print("safe-node|hidden")
+elif program == "scontrol":
+    action = args[-1] if args[-1] in ("config", "partition", "reservation") else args[-2]
+    if action == "config":
+        print("ClusterName = babel")
+    elif action == "partition":
+        group = "different" if settings.get("deny") else "testgroup"
+        print(f"PartitionName=general Nodes=safe-node State=UP AllowQos=normal AllowGroups={group} AllowAccounts=ALL ReqResv=NO")
+        duplicate = " State=DOWN" if settings.get("duplicate_field") else ""
+        print(f"PartitionName=preempt Nodes=safe-node State=UP AllowQos=preempt_qos,preempt_cpu_qos AllowGroups={group} AllowAccounts=ALL ReqResv=NO{duplicate}")
+        print("PartitionName=MaX-LaB Nodes=other-node QoS=maxlab_qos")
+    elif action == "reservation":
+        print("ReservationName=reserved Nodes=safe-node" if settings.get("reserved") else "No reservations in the system")
+    elif action == "hostnames":
+        print("safe-node" if settings.get("excluded") or settings.get("reserved") else "other-node")
+    elif action == "node":
+        print("NodeName=safe-node Partitions=general,preempt State=IDLE Gres=gpu:L40:8")
+    elif action == "job":
+        if settings.get("evicted"):
+            sys.exit(6)
+        deadline = next(arg.partition("=")[2] for arg in
+                        json.loads((root / "invocations").read_text().splitlines()[-1])
+                        if arg.startswith("--deadline="))
+        route = "maxlab" if settings.get("rewrite") else partition
+        tres = "cpu=1,mem=1G,node=1,gres/gpu=1" if gpu else "cpu=1,mem=1G,node=1"
+        print(f"JobId=80 UserId=fixture-user(101) Comment={root.name} Account=fixture-account QOS={qos}",
+              f"Partition={route} JobState=PENDING Priority=0 ReqNodeList=safe-node NumNodes=1-1 NumCPUs=1",
+              f"Requeue=0 Restarts=0 TimeLimit=00:{minutes:02d}:00 Deadline={deadline} ReqTRES={tres}")
+    elif action == "release":
+        (root / "release").write_text(args[-1])
+    else:
+        sys.exit(91)
+elif program == "sbatch":
+    import os
+    assert not any(k.startswith(("SBATCH_", "SLURM_")) for k in os.environ)
+    with (root / "invocations").open("a") as out:
+        out.write(json.dumps(args) + "\n")
+    if settings.get("reply_lost"):
+        sys.exit(1)
+    print("80")
+elif program == "scancel":
+    (root / "cancellations").write_text(args[-1] + "\n")
+elif program == "squeue":
+    if settings.get("unknown_reply_job"):
+        print("800|another-run")
+        print(f"80|{root.name}")
+    if settings.get("still_live"):
+        print("80")
+elif program == "sacct":
+    print("80|fixture-user|COMPLETED")
+else:
+    sys.exit(92)
+"""
+
+
+class ShortProbeSafety(unittest.TestCase):
+    store = FixtureSafety.store
+    run_guard = FixtureSafety.run_guard
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / "ae-probe.Fixture"
+        self.root.mkdir(mode=0o700)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for name in ("babel_guard.py", "babel_probe.py", "babel_placement.py"):
+            shutil.copyfile(HERE / "integration" / name, self.root / name)
+        self.guard = self.root / "babel_probe.py"
+        self.store("policy.json", dict(user="fixture-user", account="fixture-account", node="safe-node",
+                                       route="preempt-gpu", expires=int(time.time()) + 60))
+        self.store("mock.json", {})
+        (self.root / "deadline").write_text(str(int(time.time()) + 60))
+        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", SBATCH_ACCOUNT="MaxLab",
+                        SBATCH_PARTITION="MaXlAb", SLURM_CONF="/another/cluster")
+        for tool in ("id", "sacctmgr", "scontrol", "sinfo", "sbatch", "scancel", "squeue", "sacct"):
+            p = self.bin / tool
+            p.write_text(f"#!{sys.executable}\n{PROBE_SCHEDULER}")
+            p.chmod(0o700)
+
+    def test_short_probe_routes_and_exact_metadata(self):
+        for route, partition, qos, gpu in (("general-gpu", "general", "normal", True),
+                                             ("preempt-gpu", "preempt", "preempt_qos", True),
+                                             ("preempt-cpu", "preempt", "preempt_cpu_qos", False)):
+            with self.subTest(route=route):
+                self.set_route(route)
+                result = self.run_guard("submit", "--live")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                requests = [json.loads(line) for line in (self.root / "invocations").read_text().splitlines()]
+                request = requests[-1]
+                for flag in ("--hold", "--account=fixture-account", f"--partition={partition}", f"--qos={qos}",
+                             "--nodes=1", "--nodelist=safe-node", "--no-requeue", "--export=NIL"):
+                    self.assertIn(flag, request)
+                self.assertEqual("--gres=gpu:1" in request, gpu)
+                self.assertIn("released 80", result.stdout)
+                for name in ("job.id", "intent.json", "probe.sh", "owned.id"):
+                    (self.root / name).unlink()
+
+    def set_route(self, route, **changes):
+        policy = json.loads((self.root / "policy.json").read_text())
+        policy.update(route=route, **changes)
+        self.store("policy.json", policy)
+
+    def test_controller_deadline_cannot_outlast_the_policy(self):
+        import datetime
+
+        earlier = int(time.time()) + 19
+        self.set_route("preempt-gpu", expires=earlier)
+        result = self.run_guard("submit", "--live")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        deadline = datetime.datetime.fromtimestamp(earlier).isoformat()
+        self.assertIn(f"--deadline={deadline}", json.loads((self.root / "invocations").read_text()))
+
+    def test_short_probe_fails_closed(self):
+        for field in ("wrong_identity", "ambiguous", "mixed_memberships", "excluded", "deny", "reserved", "duplicate_field"):
+            with self.subTest(field=field):
+                self.store("mock.json", {field: True})
+                self.assertNotEqual(self.run_guard("submit", "--live").returncode, 0)
+                self.assertFalse((self.root / "invocations").exists())
+        self.store("mock.json", {})
+        self.set_route("preempt-gpu", expires=0)
+        self.assertIn("expired", self.run_guard("submit", "--live").stderr)
+        self.set_route("preempt-gpu", expires=int(time.time()) + 30)
+        self.assertNotEqual(self.run_guard("submit").returncode, 0)
+        self.assertFalse((self.root / "invocations").exists())
+
+    def test_wrong_held_route_never_releases(self):
+        self.store("mock.json", {"rewrite": True})
+        self.assertNotEqual(self.run_guard("submit", "--live").returncode, 0)
+        self.assertFalse((self.root / "release").exists())
+        self.assertEqual((self.root / "cancellations").read_text(), "80\n")
+
+    def test_evicted_job_requires_previously_verified_ownership_and_queue_absence(self):
+        self.assertEqual(self.run_guard("submit", "--live").returncode, 0)
+        self.store("mock.json", {"evicted": True, "still_live": True})
+        self.assertNotEqual(self.run_guard("reconcile").returncode, 0)
+        self.store("mock.json", {"evicted": True})
+        self.assertIn("verified by accounting", self.run_guard("reconcile").stdout)
+        (self.root / "owned.id").unlink()
+        self.assertNotEqual(self.run_guard("reconcile").returncode, 0)
+
+    def test_short_probe_lost_reply_is_reconciled_by_exact_comment(self):
+        self.store("mock.json", {"reply_lost": True, "unknown_reply_job": True})
+        self.assertNotEqual(self.run_guard("submit", "--live").returncode, 0)
+        self.assertNotEqual(self.run_guard("submit", "--live").returncode, 0)
+        self.assertEqual(len((self.root / "invocations").read_text().splitlines()), 1)
+        result = self.run_guard("reconcile")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "job.id").read_text(), "80\n")
+        self.assertEqual((self.root / "cancellations").read_text(), "80\n")
 
 
 if __name__ == "__main__":

@@ -44,7 +44,15 @@ class Topup(unittest.TestCase):
         fakebin = Path(self.tmp.name).resolve() / "fake"
         fakebin.mkdir()
         self.env["PATH"] = f"{fakebin}:{os.environ['PATH']}"
-        (fakebin / "ssh").write_text("#!/bin/sh\nexit 0\n")
+        self.query_marker = self.workspace / "logs/fake-query"
+        self.env["FAKE_QUERY_MARKER"] = str(self.query_marker)
+        (fakebin / "ssh").write_text("""#!/bin/sh
+if [ "${FAKE_QUERY_HANG:-0}" = 1 ]; then
+    : > "$FAKE_QUERY_MARKER"
+    sleep 30
+fi
+exit 0
+""")
         (fakebin / "ssh").chmod(0o700)
         (self.harness / "bin/ae").write_text("""#!/usr/bin/env bash
 echo "$4" >> "$FAKE_COUNTER"
@@ -101,6 +109,79 @@ esac
         self.assertNotEqual(self.command("--durable-resolve", "confirmed-absent").returncode, 0)
         self.assertEqual(self.command("--durable-resolve", "99").returncode, 0)
         self.assertIsNone(self.status()["pending"])
+
+    def test_supervisor_kill_cleans_submitter_and_preserves_intent(self):
+        sender = self.active("interrupted")
+        sender.kill()
+        self.assertEqual(sender.wait(timeout=5), -signal.SIGKILL)
+        deadline = time.monotonic() + 6
+        while self.status()["active"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        state = self.status()
+        self.assertFalse(state["active"], state)
+        self.assertEqual(state["pending"]["expid"], "one")
+        legacy = self.command(self.queue, "1")
+        self.assertNotEqual(legacy.returncode, 0)
+        self.assertIn("enrolled in durable", legacy.stderr)
+        self.assertEqual(self.counter.read_text().splitlines(), ["one"])
+
+    def test_legacy_lost_reply_exits_before_a_retry_or_move(self):
+        result = self.command(self.queue, "1")
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn("submission outcome unknown", result.stdout)
+        self.assertEqual(self.counter.read_text().splitlines(), ["one"])
+
+    def kill_watchdog(self, supervisor):
+        processes = subprocess.check_output(["ps", "-axo", "pid=,ppid=,args="], text=True)
+        children = [line.split(None, 2) for line in processes.splitlines()]
+        watchdogs = [row[0] for row in children if len(row) == 3 and int(row[1]) == supervisor.pid
+                     and "topup-recovery.py watchdog" in row[2]]
+        self.assertEqual(len(watchdogs), 1)
+        os.kill(int(watchdogs[0]), signal.SIGKILL)
+
+    def test_watchdog_loss_interrupts_the_queue_query(self):
+        with subprocess.Popen([*self.base, "--durable", self.queue, "1"],
+                              env=dict(self.env, FAKE_QUERY_HANG="1", FAKE_OUTCOME="lost"),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as supervisor:
+            try:
+                deadline = time.monotonic() + 5
+                while not self.query_marker.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(self.query_marker.exists())
+                self.kill_watchdog(supervisor)
+                self.assertNotEqual(supervisor.wait(timeout=5), 0)
+                deadline = time.monotonic() + 6
+                while self.status()["active"] and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse(self.status()["active"])
+                self.assertIsNone(self.status()["pending"])
+                self.assertFalse(self.counter.exists())
+            finally:
+                if supervisor.poll() is None:
+                    supervisor.terminate()
+                    supervisor.wait(timeout=10)
+
+    def test_watchdog_only_kill_stops_dispatch_and_preserves_intent(self):
+        supervisor = self.active("interrupted")
+        self.kill_watchdog(supervisor)
+        self.assertNotEqual(supervisor.wait(timeout=7), 0)
+        deadline = time.monotonic() + 6
+        while self.status()["active"] and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(self.status()["active"])
+        self.assertEqual(self.status()["pending"]["expid"], "one")
+        self.assertEqual(self.counter.read_text().splitlines(), ["one"])
+
+    def test_interrupted_legacy_submit_requires_reconciliation_on_restart(self):
+        result = self.command(self.queue, "1")
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertEqual(self.status()["pending"]["expid"], "one")
+        self.assertNotEqual(self.command(self.queue, "1").returncode, 0)
+        self.ledger.write_text('{"expid":"one","jobid":"99"}\n')
+        self.assertEqual(self.command("--durable-resolve", "99").returncode, 0)
+        state = self.status()
+        self.assertIsNone(state["pending"])
+        self.assertEqual(self.counter.read_text().splitlines(), ["one"])
 
     def test_missing_submit_reply_never_retries(self):
         reply = self.command("--durable", self.queue, "1")

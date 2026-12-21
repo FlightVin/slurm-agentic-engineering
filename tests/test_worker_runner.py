@@ -34,16 +34,26 @@ if prompt == "fail":
     sys.exit(17)
 if prompt == "wait":
     time.sleep(30)
-if prompt in ("edit", "failed edit", "no edit"):
-    assert args[args.index("--sandbox") + 1] == "workspace-write"
-    if prompt != "no edit":
-        Path("fixture.txt").write_text("42\n")
-    if prompt == "failed edit":
-        print(json.dumps({"type": "item.completed", "item": {"type": "command_execution", "exit_code": 1}}))
-else:
-    assert args[args.index("--sandbox") + 1] == "read-only"
+edit = prompt in ("edit", "failed edit", "no edit", "recovered edit", "wrong edit evidence", "mode edit")
+assert args[args.index("--sandbox") + 1] == ("workspace-write" if edit else "read-only")
+if edit and prompt != "no edit":
+    Path("fixture.txt").write_text("42\n")
+if prompt == "mode edit":
+    Path("fixture.txt").chmod(0o755)
+fixture_command = f'cat "{Path.cwd() / "fixture.txt"}"'
 print(json.dumps({"type": "thread.started"}))
 print(json.dumps({"type": "turn.started"}))
+def command(text, code, output):
+    print(json.dumps({"type": "item.completed", "item": {"type": "command_execution",
+          "command": text, "exit_code": code, "aggregated_output": output}}))
+if prompt.startswith(("failed", "recovered")):
+    command(fixture_command, 1, "")
+if prompt == "null command":
+    command(None, 0, "41\n")
+elif prompt.startswith("wrong ") and prompt.endswith("evidence"):
+    command("printf 42", 0, "42\n")
+elif prompt not in ("missing inspect", "failed inspect", "failed edit"):
+    command(fixture_command, 0, Path("fixture.txt").read_text())
 print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "fixture done"}}))
 if prompt != "incomplete":
     print(json.dumps({"type": "turn.completed"}))
@@ -146,12 +156,47 @@ class WorkerFixture(unittest.TestCase):
         self.assertFalse((attempt / "events.jsonl").exists())
 
     def test_fixture_edit_requires_verified_change_and_successful_tools(self):
-        for prompt in ("no edit", "failed edit"):
+        for prompt in ("no edit", "failed edit", "mode edit"):
             with self.subTest(prompt=prompt):
+                self.git("restore", "--", "fixture.txt")
                 attempt = self.stage(prompt, mode="fixture-edit")
                 self.assertNotEqual(self.run_attempt(attempt).returncode, 0)
                 self.assertEqual(self.status(attempt)["returncode"], 0)
                 self.assertEqual(self.status(attempt)["state"], "failed")
+
+    def test_inspection_distinguishes_a_completed_turn_from_verified_work(self):
+        for brief in ("failed inspect", "missing inspect", "wrong inspect evidence"):
+            with self.subTest(brief=brief):
+                attempt = self.stage(brief)
+                self.assertNotEqual(self.run_attempt(attempt).returncode, 0)
+                status = self.status(attempt)
+                self.assertEqual((status["returncode"], status["provider_turn"], status["verification"]),
+                                 (0, "complete", "failed"))
+        attempt = self.stage("recovered inspect")
+        self.assertEqual(self.run_attempt(attempt).returncode, 0)
+        self.assertEqual(self.status(attempt)["verification"], "passed")
+
+    def test_malformed_command_finishes_with_open_supervisor_input(self):
+        attempt = self.stage("null command")
+        with subprocess.Popen(self.command(attempt), stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+                              stdout=subprocess.PIPE, env=self.env) as process:
+            try:
+                self.assertNotEqual(process.wait(timeout=5), 0)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=2)
+        self.assertEqual(self.status(attempt)["verification"], "failed")
+
+    def test_recovered_edit_requires_read_evidence_and_exact_diff(self):
+        attempt = self.stage("wrong edit evidence", mode="fixture-edit")
+        self.assertNotEqual(self.run_attempt(attempt).returncode, 0)
+        self.assertEqual(self.status(attempt)["verification"], "failed")
+        self.git("restore", "--", "fixture.txt")
+        attempt = self.stage("recovered edit", mode="fixture-edit")
+        self.assertEqual(self.run_attempt(attempt).returncode, 0)
+        self.assertEqual(self.status(attempt)["verification"], "passed")
+        self.assertIn("-41\n+42", self.git("diff"))
 
     def test_rapid_nonzero_exit_and_missing_executable(self):
         attempt = self.stage("fail")

@@ -78,11 +78,17 @@ outside all study workspaces. Follow the approved partition, account, node and Q
 and confirm effective scheduler requests before submission. Match actual allocation metadata
 before running a workload or starting a step. Stop if any of these checks is inconclusive.
 
-The operator opts in to `tests/test-babel-integration.sh` with `--live`. Use it only after the
-site and owner independently confirm the account and exact non-reserved test node. Set `IT_POLICY_FILE` to a
-private JSON file with the Unix `user`, personal default Slurm `account`, approved `node` and
-`site_placement_verified: true`. The guard checks these inputs against live scheduler metadata.
-An inconclusive check blocks submission. The fixture uses Bash and Python 3.8 or later.
-`IT_WAIT_SECONDS` sets a shared deadline for queue and execution checks. The run prints its
-private manifest path. Limit cleanup to resources created by this run. Verify the outcome. Production study
-approvals still follow `docs/PLATFORMS.md`.
+For a short probe, derive a private, expiring policy from live Babel scheduler records and the
+owner's approved limits. Use the effective Unix user, eligible Slurm account, fixed route and one
+verified node. Check all node memberships with `sinfo -a` and `scontrol`, including hidden
+partitions and reservations. This fixture accepts nodes whose memberships are limited to
+`general` and `preempt`. It rejects excluded resources and ambiguous or stale evidence.
+The probe submits a held request, verifies its routing and then releases its exact ID. Before
+the batch payload or a step, verify the allocation again. Use `reconcile` for an uncertain reply
+and verify terminal accounting and disposal before you close the run.
+
+The operator opts in separately to the four-job general fixture with
+`bash tests/test-babel-integration.sh --live`. It has its own policy and deadline. Use this test
+only for an approved account and exact non-reserved test node. Its fixture settings and historical
+record are in `docs/LIVE-COMPATIBILITY-VALIDATION.md`. Limit cleanup to resources created by this
+run. Verify the outcome. Production study approvals still follow `docs/PLATFORMS.md`.

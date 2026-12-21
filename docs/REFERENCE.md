@@ -227,7 +227,7 @@ ae harvest [expid] | harvest <expid> --never-ran | ack <expid>... -m "<reason>"
 ae wait <expid> [s] | cancel <expid> | prune [--yes]
 ae slurm <squeue|sacct|sinfo|sprio|sstat|show> [args] | slurm <cancel|hold|release|requeue|requeuehold|update> <jobid> ...
 ae tinker <id> [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md
-ae investigate <id> [question] | launch <id> [--gpu|--gen] [--jobid J] [--topup] | report <id> [--full] | accept <id>
+ae investigate <id> [question] | launch <id> [--gpu|--gen] [--jobid J] [--topup] | report <id> [--full] | accept <id> [--expected-head SHA]
 ae-watch -w <ws> [--once] [--suppress-done RE] [--when-complete RE:N:LABEL] [--max-errors N]
 ae-capacity -w <ws> [hours] | ae-topup -w <ws> <queue-file> [interval]
 ```

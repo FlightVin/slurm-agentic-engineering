@@ -220,8 +220,8 @@ class EntryPoints(unittest.TestCase):
                 f.write('#!/bin/sh\nprintf called > "$AE_TEST_SSH_MARKER"\nexit 91\n')
             os.chmod(ssh, 0o700)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
-                       AE_TEST_SSH_MARKER=marker, IT_LIVE="1")
-            for args in ([], ["--help"], ["--live", "--extra"]):
+                       AE_TEST_SSH_MARKER=marker, IT_LIVE="1", AE_IT_DEADLINE="9999999999")
+            for args in ([], ["--help"], ["--live", "--extra"], ["--live-child"]):
                 with self.subTest(args=args):
                     result = subprocess.run(["bash", os.path.join(H, "tests/test-babel-integration.sh"),
                                              *args], env=env, capture_output=True, text=True, timeout=5)
@@ -346,9 +346,11 @@ class Contract(unittest.TestCase):
             self.assertIn(rule, mon)
         self.assertNotIn("pgrep", mon)
         sub = " ".join(read("procedures/submission.md").split())
-        for rule in ("Use an attended terminal and monitor its output", "can revisit an entry if submission returned no job ID",
-                     "Run at most one per workspace", "Brief status omits jobs missing from the ledger"):
+        for rule in ("Use an attended terminal and monitor its output", "pauses for reconciliation if a submission returns no job ID",
+                     "Run at most one per workspace", "Both modes use the workspace lease and record intent",
+                     "Brief status omits jobs missing from the ledger"):
             self.assertIn(rule, sub)
+        self.assertNotIn("can revisit an entry if submission returned no job ID", sub)
         mem = " ".join(read("procedures/memory.md").split())
         self.assertIn("A switch to another agent platform (Codex, Claude Code, Antigravity) ends the session", mem)
         self.assertIn("chat history or memory is never a source", mem)

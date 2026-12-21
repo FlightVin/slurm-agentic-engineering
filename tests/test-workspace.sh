@@ -284,13 +284,26 @@ echo "note" >> "$W1/logs/DECISIONS.md"; git -C "$P" add "$W1/logs/DECISIONS.md";
 out=$("$AE" -w research/01-Dec-18-2026 accept acc1 2>&1); rc=$?
 expect "accept with staged research state is refused, nothing committed" '[ $rc -ne 0 ] && grep -q "staged changes" <<<"$out" && [ "$(git -C "$P" rev-parse HEAD)" = "$head" ]'
 git -C "$P" reset -q -- "$W1/logs/DECISIONS.md"
-out=$("$AE" -w research/01-Dec-18-2026 accept acc1 2>&1); rc=$?
+reviewed=$(git -C "$P" rev-parse "refs/heads/$PFX/acc1")
+# Git's short ref spelling resolves a tag before a same-named remote tracking ref.
+git -C "$P" tag "origin/$PFX/acc1" "$head"
+out=$("$AE" -w research/01-Dec-18-2026 accept acc1 --expected-head "$head" 2>&1); rc=$?
+expect "a reviewed commit mismatch leaves the branch and index alone" '
+    [ "$rc" -ne 0 ] && grep -q "investigation changed since review" <<<"$out" &&
+    [ "$(git -C "$P" rev-parse HEAD)" = "$head" ] && git -C "$P" diff --cached --quiet'
+out=$("$AE" -w research/01-Dec-18-2026 accept acc1 --expected-head "$reviewed" 2>&1); rc=$?
 expect "accept with a clean index squash-merges the code only" '[ $rc -eq 0 ] && [ "$(git -C "$P" show --name-only --format= HEAD)" = "acc.py" ]'
 git -C "$P" checkout -q -b "$PFX/acc2"; echo "tinker" >> "$W1/logs/STATE.md"; echo "b=1" > "$P/acc2.py"
-git -C "$P" add -A -- acc2.py "$W1/logs/STATE.md"; $G -C "$P" commit -q -m acc2; git -C "$P" push -q origin "$PFX/acc2"; git -C "$P" checkout -q work
+git -C "$P" add -A -- acc2.py "$W1/logs/STATE.md"; $G -C "$P" commit -q -m "prohibited workspace edit"
+workspace_edit=$(git -C "$P" rev-parse HEAD)
+printf '# one more line\n' >> "$P/acc2.py"
+git -C "$P" add -- acc2.py; $G -C "$P" commit -q -m "code-only tip above workspace edit"
+git -C "$P" push -q origin "refs/heads/$PFX/acc2"; git -C "$P" checkout -q work
+git -C "$P" tag work "$workspace_edit"
 head=$(git -C "$P" rev-parse HEAD)
 out=$("$AE" -w research/01-Dec-18-2026 accept acc2 2>&1); rc=$?
 expect "accept refuses a tinker branch that changes research workspace files" '[ $rc -ne 0 ] && grep -q "changes research workspace files" <<<"$out" && grep -q "research/01-Dec-18-2026/logs/STATE.md" <<<"$out" && [ "$(git -C "$P" rev-parse HEAD)" = "$head" ]'
+git -C "$P" tag -d work >/dev/null
 git -C "$P" checkout -q -b "$PFX/acc3"; git -C "$P" rm -q -r research/02-Jan-05-2027; $G -C "$P" commit -q -m "delete ws2"; git -C "$P" push -q origin "$PFX/acc3"; git -C "$P" checkout -q work
 out=$("$AE" -w research/01-Dec-18-2026 accept acc3 2>&1); rc=$?
 expect "accept refuses a tinker branch that deletes a workspace" '[ $rc -ne 0 ] && grep -q "changes research workspace files" <<<"$out" && [ -f "$W2/.ae-workspace" ]'
@@ -533,6 +546,25 @@ set_config "$NC/research/only"
 git -C "$NC" add -- research >/dev/null; $G -C "$NC" commit -qm "research only" -- research; git -C "$NC" push -q origin work
 out=$("$NC/slurm-agentic-engineering/bin/ae" -w research/only submit ae-smoke 2>&1); rc=$?
 expect "submit in a host without project code refuses with the real cause" '[ $rc -ne 0 ] && grep -q "holds no project code outside the research workspaces" <<<"$out"'
+
+echo "== accept refuses a merge that redirects code into the workspace"
+# A file looked like code on the worker branch but now belongs to a workspace.
+printf 'original\n' > "$P/accept-move.txt"
+git -C "$P" add -- accept-move.txt
+$G -C "$P" commit -qm "code file before investigation"
+git -C "$P" switch -q -c "$PFX/acc5"
+printf 'worker edit\n' > "$P/accept-move.txt"
+git -C "$P" add -- accept-move.txt
+$G -C "$P" commit -qm "worker edits old code location"
+git -C "$P" push -q origin "$PFX/acc5"
+git -C "$P" switch -q work
+git -C "$P" mv -- accept-move.txt "$W1/logs/accept-move.txt"
+$G -C "$P" commit -qm "move code into workspace before review"
+head=$(git -C "$P" rev-parse HEAD)
+out=$("$AE" -w "$W1" accept acc5 2>&1); rc=$?
+expect "accept cannot redirect a code edit to a workspace through merge rename detection" '
+    [ "$rc" -ne 0 ] && [ "$(git -C "$P" rev-parse HEAD)" = "$head" ] &&
+    grep -qx original "$W1/logs/accept-move.txt"'
 
 echo "== the harness was never written"
 expect "harness copy byte-identical to before" '[ "$(tree_sum "$HC")" = "$hc_before" ]' || diff <(echo "$hc_before") <(tree_sum "$HC") | head

@@ -528,7 +528,7 @@ expect "a gpus=0 part=general job is counted on the pool it goes to (preempt)" '
 cp "$T/config.saved" "$WS/project/config.sh"
 jr=$(ledger_jobid "$WS/logs/LEDGER.jsonl" ae-smoke); echo "$jr|ae-ae-smoke|RUNNING|preempt" > "$MOCK_SLURM/live"; n=$(wc -l < "$WS/logs/LEDGER.jsonl")
 out=$(MOCK_SBATCH_FAIL=1 "$AE" -w research/ws1 submit ae-smoke --replace 2>&1); rc=$?
-expect "--replace + failed sbatch: says the old job was cancelled, writes no ledger row" '[ $rc -ne 0 ] && grep -q "job $jr was cancelled; the replacement was NOT submitted" <<<"$out" && [ "$(wc -l < "$WS/logs/LEDGER.jsonl")" -eq "$n" ]'
+expect "--replace + failed sbatch: says the old job was cancelled, writes no ledger row" '[ $rc -ne 0 ] && grep -q "submission outcome unknown (job $jr was cancelled first)" <<<"$out" && [ "$(wc -l < "$WS/logs/LEDGER.jsonl")" -eq "$n" ]'
 rm -f "$MOCK_SLURM/live"
 "$AE" -w research/ws1 submit big --replace >/dev/null 2>&1 || "$AE" -w research/ws1 submit big >/dev/null 2>&1
 jb3=$(ledger_jobid "$WS/logs/LEDGER.jsonl" big); rd=$(ls -d "$(mock_rroot "$WS")"/results/big/*/ | head -1); echo n > "$rd/0new.txt"

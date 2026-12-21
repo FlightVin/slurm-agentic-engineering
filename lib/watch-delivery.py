@@ -50,11 +50,19 @@ def read_events(path):
 
 
 def run_watcher(command, env, lease):
-    proc = subprocess.Popen(["bash", *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            start_new_session=True, env=env, pass_fds=(lease,))
+    owner, liveness = os.pipe()
+    env["AE_WATCH_DELIVERY_OWNER"] = str(owner)
     try:
-        text = proc.communicate()[0].decode("utf-8", "surrogateescape")
-        return proc.returncode, text
+        proc = subprocess.Popen(["bash", *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                start_new_session=True, env=env, pass_fds=(lease, owner))
+    except BaseException:
+        os.close(liveness)
+        raise
+    finally:
+        os.close(owner)
+    try:
+        raw = proc.communicate()[0]
+        return proc.returncode, raw.decode("utf-8", "surrogateescape")
     except BaseException:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -65,6 +73,8 @@ def run_watcher(command, env, lease):
         except ProcessLookupError:
             pass
         raise
+    finally:
+        os.close(liveness)
 
 
 def watch(command, position, workspace, lease, state_path, state):
@@ -102,7 +112,7 @@ def watch(command, position, workspace, lease, state_path, state):
             return output("event", 0, **delivery)
         else:
             return output("error", 2, message="watcher failed to produce a delivery")
-        if updated != state["watermark"]:
+        if updated != state["watermark"] or not state_path.exists():
             state["watermark"] = updated
             replace_state(state_path, state)
         return output(kind, rc)
@@ -134,7 +144,18 @@ def main(repo, workspace, watermark, operation, *args):
         try:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if operation == "text":
+                print("ae-watch: another watcher owns this workspace", file=sys.stderr)
+                return 2
             return output("busy", 2)
+        if operation == "text":
+            if os.path.lexists(path):
+                print("ae-watch: workspace enrolled in JSON delivery. Use --event-json.", file=sys.stderr)
+                return 2
+            env = dict(os.environ, AE_WATCH_DELIVERY_LEASE=str(lease),
+                       AE_WATCH_DELIVERY_WORKSPACE=str(workspace))
+            os.set_inheritable(lease, True)
+            os.execvpe("bash", ["bash", args[0], "--text-worker", *args[1:]], env)
         try:
             with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
                 state = json.load(f)

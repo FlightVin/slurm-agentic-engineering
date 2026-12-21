@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import select
 import signal
 import subprocess
 import sys
@@ -60,12 +61,12 @@ def ledger_bytes(ledger):
         return b""
 
 
-def begin(path, ledger, expid):
+def begin(path, ledger, expid, receipt_key):
     if not EXP.fullmatch(expid) or ".." in expid or pending(path) is not None:
         raise ValueError("submission has an invalid experiment or an unresolved intent")
     before = ledger_bytes(ledger)
     intent = {"expid": expid, "time": int(time.time()), "ledger_bytes": len(before),
-              "ledger_sha256": hashlib.sha256(before).hexdigest()}
+              "ledger_sha256": hashlib.sha256(before).hexdigest(), "receipt_key": receipt_key}
     replace(path / "pending.json", json.dumps(intent).encode())
 
 
@@ -97,7 +98,10 @@ def resolve(path, ledger, job):
     else:
         if not JOB.fullmatch(job) or jobs != {job}:
             raise ValueError("the resolved job is not the only new experiment ledger entry")
-        done = path / "done"
+        key = intent.get("receipt_key", "done")
+        if not re.fullmatch(r"done(?:-[0-9a-f]{64})?", key):
+            raise ValueError("invalid submission receipt key")
+        done = path / key
         previous = done.read_bytes() if done.exists() else b""
         if experiment.encode() not in previous.splitlines():
             replace(done, previous + experiment.encode() + b"\n")
@@ -122,7 +126,7 @@ def stop(proc):
     proc.wait(timeout=4)
 
 
-def start(path, workspace, script, queue, interval, lease, token):
+def start(path, workspace, script, queue, interval, lease, token, generation):
     if pending(path) is not None:
         raise ValueError("a scheduler submission needs reconciliation before restart")
     queue = (workspace / queue).resolve(strict=True)
@@ -146,15 +150,67 @@ def start(path, workspace, script, queue, interval, lease, token):
     stop_request = path / f"stop-{token}"
     if stop_request.exists():
         return 0
-    env = dict(os.environ, AE_TOPUP_DIR=str(path), AE_TOPUP_LEASE=str(lease))
     command = ["bash", script, "-w", str(workspace), "--lease-worker", str(snapshot), interval]
-    proc = subprocess.Popen(command, start_new_session=True, env=env, pass_fds=(lease,), stdin=subprocess.DEVNULL)
+    return supervise(command, path, lease, generation, stop_request)
+
+
+def supervise(command, path, lease, generation, stop_request):
+    env = dict(os.environ, AE_TOPUP_DIR=str(path), AE_TOPUP_LEASE=str(lease))
+    read_fd, write_fd = os.pipe()
+    command = [sys.executable, __file__, "watchdog", str(read_fd), str(lease), str(generation),
+               str(stop_request), *command]
+    try:
+        proc = subprocess.Popen(command, env=env, pass_fds=(read_fd, lease, generation),
+                                stdin=subprocess.DEVNULL)
+    except BaseException:
+        os.close(write_fd)
+        raise
+    finally:
+        os.close(read_fd)
+    try:
+        return proc.wait()
+    finally:
+        os.close(write_fd)
+        if proc.poll() is None:
+            proc.wait(timeout=10)
+
+
+def watchdog(liveness, lease, generation, stop_path, *command):
+    owner = int(liveness)
+    if select.select([owner], [], [], 0)[0] or Path(stop_path).exists():
+        return 0
+    reader, writer = os.pipe()
+    env = dict(os.environ, AE_TOPUP_WATCHDOG=str(reader))
+    try:
+        proc = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL, env=env,
+                                pass_fds=(int(lease), int(generation), reader))
+    except BaseException:
+        os.close(writer)
+        raise
+    finally:
+        os.close(reader)
     try:
         while proc.poll() is None:
-            if stop_request.exists():
+            if Path(stop_path).exists() or select.select([owner], [], [], 0.2)[0]:
                 stop(proc)
                 return 0
-            time.sleep(0.2)
+        return proc.returncode
+    finally:
+        os.close(writer)
+        if proc.poll() is None:
+            stop(proc)
+
+
+def run_child(watchdog, *command):
+    owner = int(watchdog)
+    if select.select([owner], [], [], 0)[0]:
+        return 4
+    proc = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL)
+    try:
+        while proc.poll() is None:
+            if select.select([owner], [], [], 0.2)[0]:
+                stop(proc)
+                return 4
         return proc.returncode
     finally:
         if proc.poll() is None:
@@ -172,7 +228,10 @@ def main(repo, workspace, ledger, operation, *args):
         ):
             raise ValueError("no active top-up lease")
         if operation == "begin":
-            begin(path, ledger, *args)
+            key = os.environ.get("AE_TOPUP_RECEIPTS", "done")
+            if not re.fullmatch(r"done(?:-[0-9a-f]{64})?", key):
+                raise ValueError("invalid submission receipt key")
+            begin(path, ledger, args[0], key)
         else:
             if not JOB.fullmatch(args[0]):
                 raise ValueError("missing scheduler job ID")
@@ -206,7 +265,9 @@ def main(repo, workspace, ledger, operation, *args):
                 replace(path / f"stop-{current}", b"requested\n")
         elif active:
             raise ValueError("another durable top-up owns the workspace lease")
-        elif operation == "start":
+        elif operation in ("start", "legacy"):
+            if operation == "legacy" and ((path / "queue").exists() or pending(path) is not None):
+                raise ValueError("workspace enrolled in durable top-up. Reconcile with durable commands.")
             token = secrets.token_hex(16)
             tmp = path / f"active-{token}"
             with tmp.open("x", encoding="ascii") as generation:
@@ -215,9 +276,14 @@ def main(repo, workspace, ledger, operation, *args):
                 generation.flush()
                 os.replace(tmp, path / "active")
                 try:
-                    return start(path, workspace, *args, lease, token)
+                    if operation == "legacy":
+                        script, *queue_args = args
+                        canonical_queue = (workspace / queue_args[0]).resolve(strict=True)
+                        key = hashlib.sha256(os.fsencode(canonical_queue)).hexdigest()
+                        command = ["bash", script, "-w", str(workspace), "--legacy-worker", f"done-{key}", *queue_args]
+                        return supervise(command, path, lease, generation.fileno(), path / f"stop-{token}")
+                    return start(path, workspace, *args, lease, token, generation.fileno())
                 finally:
-                    (path / "active").unlink(missing_ok=True)
                     (path / f"stop-{token}").unlink(missing_ok=True)
         elif operation == "resolve":
             resolve(path, ledger, *args)
@@ -235,6 +301,12 @@ def interrupt(_signum, _frame):
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupt)
     try:
+        if sys.argv[1] == "watchdog":
+            sys.exit(watchdog(*sys.argv[2:]))
+        if sys.argv[1] == "alive":
+            sys.exit(bool(select.select([int(sys.argv[2])], [], [], float(sys.argv[3]))[0]))
+        if sys.argv[1] == "child":
+            sys.exit(run_child(*sys.argv[2:]))
         sys.exit(main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:]))
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"durable top-up: {error}")
