@@ -10,13 +10,14 @@ are relative to the harness directory.
 
 1. Start no research session. Run no command that reaches the cluster (`docs/PLATFORMS.md`,
    "Command classes"). Never run `tests/test-babel-integration.sh`.
-2. Read `procedures/harness.md` in full. The owner's request is its step-0 approval. Read the
-   code you change first, and `docs/ARCHITECTURE.md` for the design.
+2. Read `procedures/harness.md` in full. The owner's request is its step-0 approval for the
+   change it asks for; a review request approves no change. Read the code you change first, and
+   `docs/ARCHITECTURE.md` for the design.
 3. Before you change an engine file (`procedures/harness.md`, step 4), ask the owner whether a
    study uses this harness checkout now. End the commit message of an engine change with
    `Babel-self-tests: due` (step 6).
-4. Run `bash tests/run-all.sh` and, until item D1 of `docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`
-   passes, `bash tests/check-offline-phase.sh`. Examine the whole diff. Update `docs/` and
+4. Test as `procedures/harness.md` step 3 says (`bash tests/run-all.sh`,
+   `bash tests/check-offline-phase.sh`). Examine the whole diff. Update `docs/` and
    `procedures/` when behaviour changes. Push only when the owner asks.
 
 Under Codex, `.git`, `.agents` and `.codex` of the harness are read-only in the sandbox: commits

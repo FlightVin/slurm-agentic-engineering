@@ -43,10 +43,12 @@ bin/ae-watch -w <workspace> [--suppress-done REGEX] [--when-complete REGEX:N:LAB
   your prompt to renew.
 - Run exactly **one** `ae-watch` per workspace. All watchers of a workspace share its watermark,
   so one watcher consumes the events of another. At the first arm of a session (start, resume,
-  platform switch), check the newest handover and `pgrep -fl ae-watch`; ask the owner only when
-  the handover names a watcher in their terminal or `pgrep` cannot run. To re-arm your own
-  watcher after it exited, do not ask. After a relayed event, run `ae status --brief` before you
-  act on it.
+  platform switch), check the newest handover and list the laptop's watchers with
+  `ps -eo pid,args | grep '[a]e-watch -w'` (the `-w` argument names the workspace). Inside a
+  sandbox the list can miss processes outside it: run it with approval, or ask the owner. If a
+  watcher of this workspace runs that is not your own background task, arm none and ask the
+  owner. To re-arm your own watcher after it exited, do not ask. After a relayed event, run
+  `ae status --brief` before you act on it.
 - It prints one line and exits 0: `JOB EVENT: FAIL <name>(<id>)=<STATE>; DONE <name>(<id>); ...`.
   Failures (any terminal state other than COMPLETED) and group events are always reported in
   full; at most 25 completions are listed, then their count. `--suppress-done`

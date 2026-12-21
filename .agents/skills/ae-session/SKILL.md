@@ -16,8 +16,8 @@ Paths are relative to the harness directory (`slurm-agentic-engineering/`).
 4. Act on its condition as `agent.md` section 6 says. RESUME: read what it lists, nothing else
    yet. Another condition: read the procedure it names in full, follow it, run bootstrap again.
    A STOP check: report it to the owner and wait.
-5. Check for engine changes that still need the Babel self-tests (`procedures/harness.md`,
-   step 6). Report them to the owner before real work.
+5. Run the session-start check of `procedures/harness.md` step 6 (`agent.md` section 11 routes
+   it). If it lists a commit, run the Babel self-tests of step 4 before real work.
 6. Run `ae status --brief`. It reaches the cluster: ask for approval outside your sandbox
    (`docs/PLATFORMS.md`, "Command classes"). Reconcile it with STATE, CHECKLIST and the newest
    handover. Arm the watcher as `procedures/monitoring.md` says.
