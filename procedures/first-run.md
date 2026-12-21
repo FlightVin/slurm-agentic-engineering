@@ -95,14 +95,15 @@ Step 1 gets no line.
    - Babel clone path (`AE_REMOTE_REPO`): default `'$HOME/projects/<repo-name>'`. Workspaces of
      one host repository share this clone.
    - Only without a specification: what the project is for, in a few sentences.
-   - If your working directory is the host repository root (not the harness), ask to install your
-     platform's host file. Claude Code: may you install `templates/host-settings.local.json` as
+   - If you started at the host repository root (not the harness), ask to install your platform's
+     host file. Claude Code: may you install `templates/host-settings.local.json` as
      `<host repo>/.claude/settings.local.json` (it pre-approves `ae` and the harness tests; only
      when that file does not exist) and add `.claude/settings.local.json` to `.git/info/exclude`?
-     Codex or Antigravity: may you install `templates/AGENTS.md` as `<host repo>/AGENTS.md` (only
-     when that file does not exist) and add `/AGENTS.md` to `.git/info/exclude`
-     (`docs/PLATFORMS.md`, "Host-root start")? Default: yes. Install it only with the owner's yes.
-     Under a sandbox, writing `.git/info/exclude` needs approval.
+     Codex at the host root, or Antigravity opened on the host folder alone (not the two-folder
+     layout of `docs/PLATFORMS.md`): may you install `templates/AGENTS.md` as
+     `<host repo>/AGENTS.md` (only when that file does not exist) and add `/AGENTS.md` to
+     `.git/info/exclude` (`docs/PLATFORMS.md`, "Host-root start")? Default: yes. Install it only
+     with the owner's yes. Under a sandbox, writing `.git/info/exclude` needs approval.
    - Pool preference: `preempt`, `general`, or "choose the fastest by measurement" (default:
      choose by measurement; show the suggestions in `project/cluster/CARD.md`, "Choosing a pool").
 
@@ -139,7 +140,9 @@ Step 1 gets no line.
    - `artifacts/results/ae-smoke-gen/pool.json` has `"partition": "general"` and
      `"user_data_mounted": "yes"`.
 
-   Do steps 9 and 10 while the self-tests queue.
+   Record the result with the harness commit (`git -C <harness> rev-parse --short HEAD`) in
+   `logs/IMPLEMENTATION-LOG.md` (`procedures/harness.md`, step 6). Do steps 9 and 10 while the
+   self-tests queue.
 9. **Verify the limits and explore the queues.** Do not trust the numbers in
    `project/config.sh` or `project/cluster/CARD.md`; measure them. Fill the card's "Verified on
    this account" table with the value, the command and the date for each item:

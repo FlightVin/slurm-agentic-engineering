@@ -34,8 +34,6 @@ Decide your role from the request before you act. If the request is unclear, ask
    approval outside your sandbox. Never try them inside the sandbox first.
 7. Keep one `ae-watch` per workspace (`procedures/monitoring.md`). If your platform does not wake
    you when a background command exits, use attended mode. Never poll the queue yourself.
-8. Engine changes made outside a study may still need the Babel self-tests: check for them
-   before real work (`procedures/harness.md`, step 6).
 
 To change the harness during a study, follow `procedures/harness.md` in full, not "Harness
 maintenance".
@@ -45,17 +43,19 @@ maintenance".
 This section applies only outside a study.
 
 1. Start no research session. Select, create or bootstrap no workspace.
-2. Run no command that reaches the cluster: no `ae` command outside the offline class, no
+2. Run no command that reaches the cluster: no `ae` command outside the "offline, read-only"
+   class of `docs/PLATFORMS.md`, no
    `ae-watch`, `ae-capacity` or `ae-topup`, no ssh, scp or rsync. Never run
    `tests/test-babel-integration.sh`: it submits real jobs.
-3. Test with `bash tests/run-all.sh`. It is offline and uses the mocks in `tests/mock/`. Until
-   the live checks of `docs/DEFERRED-CLUSTER-IMPLEMENTATION.md` item D1 pass, also run
-   `bash tests/check-offline-phase.sh`: it shows whether you changed the engine.
-4. The owner's request is the approval that `procedures/harness.md` step 0 asks for. Follow its
-   other steps, with the no-study cases of steps 4 and 6.
+3. Test as `procedures/harness.md` step 3 says: `bash tests/run-all.sh` (offline, with the
+   mocks in `tests/mock/`) and `bash tests/check-offline-phase.sh`.
+4. The owner's request is the approval that `procedures/harness.md` step 0 asks for, for the
+   change it asks for only. A request to review approves no change: ask before you edit. Follow
+   the other steps, with the no-study cases of steps 4 and 6.
 5. Before you change an engine file (`procedures/harness.md`, step 4), ask the owner whether a
    study uses this harness checkout now. If one does, work in a separate clone or worktree, and
-   bring the change into this checkout only when the owner agrees.
+   bring the change into this checkout only when the owner agrees. Then tell the owner that the
+   study must run the check of `procedures/harness.md` step 6 before its next submission.
 6. The design and its reasons are in `docs/ARCHITECTURE.md`. Work that waits for the cluster is
    in `docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`.
 

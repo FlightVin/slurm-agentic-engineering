@@ -10,5 +10,3 @@ yourself. Start every session with `bin/ae -w <workspace> bootstrap` (read-only)
 If the owner asks you to change or review the harness itself outside a study, start no research
 session: follow "Harness maintenance" in `AGENTS.md`. During a study, follow
 `procedures/harness.md`. A delegated reviewer or a compute-side tinker follows its brief only.
-At the start of a study session, check for engine changes that still need the Babel self-tests
-(`procedures/harness.md`, step 6).

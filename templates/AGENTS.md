@@ -42,8 +42,6 @@ Decide your role from the request before you act. If the request is unclear, ask
 7. Keep one `ae-watch` per workspace (`slurm-agentic-engineering/procedures/monitoring.md`). If
    your platform does not wake you when a background command exits, use attended mode. Never
    poll the queue yourself.
-8. Engine changes made outside a study may still need the Babel self-tests: check for them
-   before real work (`slurm-agentic-engineering/procedures/harness.md`, step 6).
 
 ## Ordinary project work
 
