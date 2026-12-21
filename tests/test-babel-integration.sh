@@ -212,6 +212,7 @@ left >/dev/null || exit 1
 if [ "${IT_TOPUP_FLEET:-0}" = 1 ]; then
     current=$(rsh "squeue --local --me -h -p general -o '%i'") || exit 1
     used=$(awk 'NF && $0 !~ /^[0-9]/ {exit 1} NF {n++} END {print n+0}' <<<"$current") || exit 1
+    cp "$WA/project/config.sh" "$T/workspace-a-config.before-fleet"
     printf 'AE_MAX_SUBMIT=%s\n' "$((used + 1))" >>"$WA/project/config.sh"
     printf '%s\n' 'it-gpu|main|-' 'it-dep|main|it-gpu' > "$WA/artifacts/it-fleet.txt"
     "$HC/bin/ae-topup" -w research/ws-a --durable artifacts/it-fleet.txt 2 > "$T/topup.log" 2>&1 &
@@ -229,6 +230,7 @@ if [ "${IT_TOPUP_FLEET:-0}" = 1 ]; then
     kill -TERM "$topup_pid" 2>/dev/null || true
     wait "$topup_pid" 2>/dev/null || true
     topup_pid=""
+    mv "$T/workspace-a-config.before-fleet" "$WA/project/config.sh"
     [ "$fleet_result" = 0 ] || { cat "$T/topup.log" >&2; exit 1; }
 else
     oa=$(cd "$HC" && "$AE" -w research/ws-a submit it-gpu) || exit 1
