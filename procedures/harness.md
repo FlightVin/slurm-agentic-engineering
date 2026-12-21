@@ -21,8 +21,13 @@ change.
    in `project/cluster/CARD.md`. Workspace paths are defined once, in `lib/workspace.sh`.
 3. Before you commit, run every offline suite: `bash tests/run-all.sh` in the harness directory
    (from the host root: `bash slurm-agentic-engineering/tests/run-all.sh`). Add or update a test
-   for the behaviour you changed. Examine the diff.
-4. After a change to `bin/` or `lib/`, run the Babel self-tests (`procedures/first-run.md`, step
+   for the behaviour you changed. Examine the diff. Until the live checks of
+   `docs/DEFERRED-CLUSTER-IMPLEMENTATION.md` item D1 pass, also run
+   `bash tests/check-offline-phase.sh`: it reports any change to the engine files of step 4.
+4. The engine is what runs on or for the cluster: `bin/`, `lib/`, `config.example.sh`,
+   `templates/exp.sh`, `templates/inv.md`, `templates/workspace/`, `templates/previous/`,
+   `templates/CLAUDE.md`, `scripts/reset_project.py` and `selftest/`. After a change to the
+   engine, run the Babel self-tests (`procedures/first-run.md`, step
    8: `ae-smoke`, `ae-smoke-dep`, and `ae-smoke-gen` for pool changes) and check their pass
    criteria before you use the change for real work. At minimum,
    `ae submit ae-smoke && ae submit ae-smoke-dep --after ae-smoke`, then `ae harvest`, must yield
@@ -33,7 +38,12 @@ change.
 5. Running jobs do not change: each job script inlines the preamble at submit time. `ae` copies
    `lib/standby.sh` and the tinker files again on the next `ae pool` / `ae tinker`.
 6. Record every harness change in `logs/IMPLEMENTATION-LOG.md`: date, symptom, cause, change,
-   harness commit, verification, and the rule that follows. Update `docs/`, `procedures/` and
+   harness commit, verification, and the rule that follows. Outside a study there is no log: put
+   the record in the harness commit message, and end the message of an engine change with the
+   line `Babel-self-tests: due`. A study session that starts later runs
+   `git -C <harness> log --grep='Babel-self-tests: due' --format='%h %s'`. For each commit that
+   its `logs/IMPLEMENTATION-LOG.md` does not name yet, it runs step 4 before real work and
+   records the commit and the result there. Update `docs/`, `procedures/` and
    `agent.md` when behaviour changes. Keep each rule in one place: agent.md holds the rules that
    apply at every moment; a procedure holds the steps of one activity; section 11 of agent.md
    routes to each procedure with its trigger.

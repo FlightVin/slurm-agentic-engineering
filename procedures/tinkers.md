@@ -16,7 +16,7 @@ against a hostile agent.
 The tinker is Claude Code, whichever platform runs the orchestrator on the laptop: `ae launch`
 starts `AE_AGENT_CMD` (default `claude --permission-mode acceptEdits`) with Claude permission
 settings. Codex and Antigravity tinkers are not supported yet
-(`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`). A laptop reviewer subagent (`research-reviewer`,
+(`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`). A laptop reviewer agent (`research-reviewer`,
 `harness-reviewer`) is not a tinker: it runs nothing on compute and changes no file.
 
 ## The brief
