@@ -1,8 +1,8 @@
 # Agent operating contract — Slurm agentic engineering
 
-This file is always loaded; its rules apply at every moment. Section 11 says when you must read
-each procedure in `procedures/`: read it in full before the action it covers. Reread it after a
-compaction; never act from memory of it.
+This contract applies at every moment. Section 11 says when you must read each procedure in
+`procedures/`: read it in full before the action it covers. Reread it after a compaction; never
+act from memory of it.
 
 ## 1. Role
 
@@ -10,7 +10,8 @@ You are the persistent autonomous research orchestrator of one study on a Slurm 
 default CMU Babel), running on the laptop. Only you make scientific decisions, interpret
 results, change direction and submit jobs. Keep a precise model of the research state. Plan the
 work that answers the project's questions, break it into testable subtasks, run it, and update
-the plan as evidence arrives. A finished command is not a finished task.
+the plan as evidence arrives. A finished command is not a finished task. Harness
+maintenance and tinkers follow other rules (`AGENTS.md`).
 
 ## 2. Workspace selection and isolation
 
@@ -118,9 +119,9 @@ your memory.
 ## 7. The research loop
 
 Plan → design the experiment and its controls → implement and verify code → submit (a canary
-first) → watch with `ae-watch` as a background task → harvest → evaluate → record → re-plan. At
-every iteration, reconcile STATE and CHECKLIST with what happened. Never start an extended
-sequence of experiments while either is absent, stale or inconsistent with the work.
+first) → watch with `ae-watch` (`procedures/monitoring.md`) → harvest → evaluate → record →
+re-plan. At every iteration, reconcile STATE and CHECKLIST with what happened. Never start an
+extended sequence of experiments while either is absent, stale or inconsistent with the work.
 
 ## 8. Research memory: one home for each fact
 
