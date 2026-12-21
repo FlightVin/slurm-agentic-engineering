@@ -2,10 +2,11 @@
 """Offline tests for multi-platform support (stdlib only): python3 tests/test_platforms.py
 
 Static checks of the agent entry points (AGENTS.md, CLAUDE.md), the shared skills, the reviewer
-agents for Codex, Antigravity and Claude Code, the platform documentation, and the documented
-host AGENTS.md install (run in throwaway git repositories). A file that parses here is not proof
-that a vendor runtime loads it: docs/OFFLINE-COMPATIBILITY-VALIDATION.md lists the manual checks.
-Nothing here starts an agent, reaches a network or touches a real workspace.
+agents for Codex, Antigravity and Claude Code, and the platform documentation. The documented
+start commands and the host AGENTS.md install run in throwaway directories with stub `codex` and
+`agy` programs. A file that parses here is not proof that a vendor runtime loads it: the manual
+checks are in docs/OFFLINE-COMPATIBILITY-VALIDATION.md. Nothing here starts an agent, reaches a
+network or touches a real workspace.
 """
 import json
 import os
@@ -25,15 +26,16 @@ import migrate_workspace as MW  # noqa: E402
 
 try:
     import tomllib  # Python 3.11+
-except ImportError:  # pragma: no cover - older Python: a minimal reader for these simple files
+except ImportError:  # older Python: a strict reader for the two string forms these files use
     tomllib = None
 
 SKILLS = {"ae-session", "ae-monitor", "ae-handover", "harness-maintenance"}
 ROLES = {"research-reviewer", "harness-reviewer"}
 CODEX_DOC_LIMIT = 32 * 1024        # Codex project_doc_max_bytes default
 ANTIGRAVITY_RULE_LIMIT = 24000     # Antigravity bytes per rule file, after includes
-STATE_CHANGING = ("init", "submit", "cancel", "pool", "slurm", "investigate", "tinker", "launch",
-                  "accept", "harvest", "ack", "prune")
+# ae subcommands that change state on the laptop, the git remote or the cluster
+STATE_CHANGING = ("init", "setup", "submit", "cancel", "pool", "slurm", "investigate", "tinker",
+                  "launch", "accept", "harvest", "ack", "prune")
 # Phrases that every AGENTS.md router must keep (role routing, intent, bootstrap, recovery).
 ROUTER_RULES = (
     "COMPUTE-SIDE TINKERING AGENT", "delegated reviewer", "research orchestrator",
@@ -41,7 +43,7 @@ ROUTER_RULES = (
     "sections 4 and 11", "says whether to create or to resume", "Never choose, switch to or create",
     "bootstrap` (read-only, offline)", "STOP", "A skill never replaces a procedure",
     "one `ae-watch` per workspace", "attended mode", "Never poll", "Never try them inside the sandbox",
-    "Start no research session",
+    "Start no research session", "`ae-topup`", "still need the Babel self-tests",
 )
 
 
@@ -51,66 +53,114 @@ def read(rel):
 
 
 def frontmatter(text):
-    """(dict, body) of a Markdown file with simple `key: value` YAML frontmatter."""
+    """(dict, body) of a Markdown file with flat `key: value` YAML frontmatter.
+
+    Strict on purpose: an unquoted value that real YAML would reject or cut (`: ` or ` #` in it)
+    fails, and booleans keep their bare form, so a quoted "false" is not mistaken for false."""
     m = re.match(r"\A---\n(.*?)\n---\n(.*)\Z", text, re.S)
     if not m:
         raise AssertionError("no YAML frontmatter")
     meta = {}
     for line in m.group(1).splitlines():
         k, sep, v = line.partition(":")
-        if not sep or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", k):
-            raise AssertionError(f"not a simple key: value line: {line!r}")
+        if not sep or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", k) or not v.startswith(" "):
+            raise AssertionError(f"not a flat key: value line: {line!r}")
         v = v.strip()
-        if len(v) >= 2 and v[0] == v[-1] == '"':
-            v = v[1:-1]
+        if v.startswith('"'):
+            if not (len(v) >= 2 and v.endswith('"')) or '"' in v[1:-1] or "\\" in v:
+                raise AssertionError(f"bad double-quoted value: {line!r}")
+            v = ("str", v[1:-1])
+        elif v in ("true", "false"):
+            v = ("bool", v == "true")
+        else:
+            if ": " in v or " #" in v or v[:1] in "[{&*!|>'%@`":
+                raise AssertionError(f"unquoted value that YAML would misread: {line!r}")
+            v = ("str", v)
+        if k in meta:
+            raise AssertionError(f"duplicate key {k}")
         meta[k] = v
     return meta, m.group(2)
 
 
 def load_toml(path):
     with open(path, "rb") as f:
-        data = f.read()
+        data = f.read().decode("utf-8")
     if tomllib:
-        return tomllib.loads(data.decode("utf-8"))
-    out = {}   # fallback: key = "..." and key = '''...''' only
-    for k, v in re.findall(r'^(\w+) = "(.*)"$', data.decode(), re.M):
-        out[k] = v
-    for k, v in re.findall(r"^(\w+) = '''\n(.*?)'''", data.decode(), re.M | re.S):
-        out[k] = v
+        return tomllib.loads(data)
+    out, rest = {}, data
+    for m in re.finditer(r"^(\w+) = '''\n(.*?)'''\n", data, re.M | re.S):
+        out[m.group(1)] = m.group(2)
+    rest = re.sub(r"^(\w+) = '''\n.*?'''\n", "", data, flags=re.M | re.S)
+    for line in rest.splitlines():
+        m = re.fullmatch(r'(\w+) = "([^"\\]*)"', line)
+        if not m:
+            raise AssertionError(f"{path}: line the fallback reader does not accept: {line!r}")
+        out[m.group(1)] = m.group(2)
     return out
 
 
-def ae_commands():
-    """Command names of the `ae` dispatch (bin/ae, read-only)."""
-    src = read("bin/ae")
-    block = src[src.rindex('case "$1" in'):]
-    names = re.findall(r"^\s{4}([a-z][a-z|-]*)\)", block, re.M)
-    return {n.split("|")[0] for n in names if n.split("|")[0] != "help"} | {"help"}
+BIN_AE = read("bin/ae")
 
 
-def remote_commands():
-    """`ae` commands whose function opens the ssh link or runs a remote command."""
-    src = read("bin/ae")
-    out, cur = set(), None
-    for line in src.splitlines():
+def _dispatch():
+    """The `ae` dispatch block: the line `case "${1:-help}" in` up to its `esac` (bin/ae, read-only).
+    An earlier one-line `case "${1:-help}" in ... esac` selects the workspace; it is not matched."""
+    m = re.search(r'^case "\$\{1:-help\}" in\n(.*?)^esac$', BIN_AE, re.M | re.S)
+    return m.group(1)
+
+
+def _functions():
+    """{name: body} of every `cmd_*` function in bin/ae."""
+    out, cur = {}, None
+    for line in BIN_AE.splitlines():
         m = re.match(r"^cmd_([a-z_]+)\(\)", line)
         if m:
             cur = m.group(1)
-        elif cur and re.search(r"\bensure_link\b|\brsh\b|\brscp\b", line):
-            out.add(cur)
-    return out
+            out[cur] = []
+        elif re.match(r"^([a-z_]+\(\)|\})", line):     # another function, or this one's closing brace
+            cur = None
+        elif cur:
+            out[cur].append(line)
+    return {k: "\n".join(v) for k, v in out.items()}
+
+
+AE_COMMANDS = {n.split("|")[0] for n in re.findall(r"^\s+([a-z][a-z|-]*)\)\s", _dispatch(), re.M)}
+
+
+def remote_commands():
+    """`ae` commands that open the ssh link or run a remote command, directly or through another
+    cmd_* function (one level of calls is followed transitively). A static heuristic: a call
+    through a helper that is not a cmd_* function is not followed."""
+    funcs = _functions()
+    direct = {n for n, body in funcs.items() if re.search(r"\b(ensure_link|rsh|rscp)\b", body)}
+    calls = {n: set(re.findall(r"\bcmd_([a-z_]+)\b", body)) & set(funcs) for n, body in funcs.items()}
+    remote, changed = set(direct), True
+    while changed:
+        changed = False
+        for n, cs in calls.items():
+            if n not in remote and cs & remote:
+                remote.add(n)
+                changed = True
+    return remote & AE_COMMANDS
 
 
 def referenced_paths(text):
-    """Repository paths named in backquotes (placeholders and commands left out)."""
+    """Repository paths named in backquotes (placeholders, options and commands left out)."""
     out = set()
     for tok in re.findall(r"`([^`\s]+)`", text):
         tok = tok.rstrip(".,;:")
-        if "<" in tok or "*" in tok or tok.startswith(("-", "$", "~", "http")):
+        if "<" in tok or "*" in tok or tok.startswith(("-", "$", "~", "http", "@")):
             continue
-        if re.fullmatch(r"[\w./-]+\.(md|sh|py|json|toml)|[\w.-]+(/[\w.-]+)*/", tok) and "/" in tok + "/":
+        if re.fullmatch(r"[\w./-]+\.(md|sh|py|json|toml)", tok) or re.fullmatch(r"[\w.-]+(/[\w.-]+)*/", tok):
             out.add(tok)
     return out
+
+
+def platforms_section(title):
+    doc = read("docs/PLATFORMS.md")
+    i = doc.index(f"\n## {title}")
+    j = doc.find("\n## ", i + 1)
+    return doc[i:j if j > 0 else None]
 
 
 class EntryPoints(unittest.TestCase):
@@ -118,15 +168,13 @@ class EntryPoints(unittest.TestCase):
         for rel in ("AGENTS.md", "CLAUDE.md", "agent.md", "templates/AGENTS.md", "templates/CLAUDE.md"):
             self.assertTrue(os.path.isfile(os.path.join(H, rel)), rel)
         # one router per platform: no GEMINI.md (Antigravity would add it), no override file (Codex)
-        for rel in ("GEMINI.md", "AGENTS.override.md", ".agents/AGENTS.md", ".agents/GEMINI.md",
-                    "templates/GEMINI.md", "templates/AGENTS.override.md"):
-            self.assertFalse(os.path.exists(os.path.join(H, rel)), rel)
-        # Codex loads one AGENTS.md per directory from the git root down to the working directory:
-        # the harness has exactly one outside templates/
+        # Codex loads one AGENTS.md per directory from the git root down to the working directory
         found = [os.path.relpath(os.path.join(d, f), H) for d, ds, fs in os.walk(H)
                  for f in fs if f in ("AGENTS.md", "AGENTS.override.md", "GEMINI.md")
                  and ".git" not in d.split(os.sep)]
         self.assertEqual(sorted(found), ["AGENTS.md", "templates/AGENTS.md"])
+        # Claude Code reads AGENTS.md only when no CLAUDE.md is in the working directory or above
+        self.assertFalse(os.path.exists(os.path.join(H, "CLAUDE.local.md")))
 
     def test_router_rules_in_both(self):
         for rel in ("AGENTS.md", "templates/AGENTS.md"):
@@ -135,23 +183,26 @@ class EntryPoints(unittest.TestCase):
                 self.assertIn(rule, text, f"{rel}: {rule}")
             for cmd in STATE_CHANGING:
                 self.assertIn(f"`{cmd}`", text, f"{rel}: state-changing {cmd}")
-                self.assertIn(cmd, ae_commands(), f"{rel} names an ae command that does not exist: {cmd}")
+                self.assertIn(cmd, AE_COMMANDS, f"{rel} names an ae command that does not exist: {cmd}")
 
     def test_harness_router_maintenance(self):
         text = read("AGENTS.md")
-        sec = text[text.index("## 3. Harness maintenance"):text.index("## 4.")]
-        for rule in ("Start no research session", "tests/test-babel-integration.sh",
-                     "bash tests/run-all.sh", "procedures/harness.md", "ae-watch"):
-            self.assertIn(rule, sec)
-        self.assertIn("bin/ae -w \"<workspace>\" bootstrap", text)
+        sec = text[text.index("## Harness maintenance"):text.index("## Skills and reviewer agents")]
+        for rule in ("only outside a study", "Start no research session", "tests/test-babel-integration.sh",
+                     "bash tests/run-all.sh", "bash tests/check-offline-phase.sh", "procedures/harness.md",
+                     "ae-watch", "whether a study uses this harness checkout"):
+            self.assertIn(rule, " ".join(sec.split()))
+        self.assertIn('bin/ae -w "<workspace>" bootstrap', text)
+        self.assertIn("follow `procedures/harness.md` in full", " ".join(text.split()))
 
     def test_host_router(self):
         text = read("templates/AGENTS.md")
         self.assertIn('./slurm-agentic-engineering/bin/ae -w "<workspace>" bootstrap', text)
         self.assertIn("keep it out of git", text)
-        sec = text[text.index("## 3."):text.index("## 4.")]
-        self.assertIn("Start no research session", sec)
-        self.assertIn("Run no `ae` command", sec)
+        sec = " ".join(text[text.index("## Ordinary project work"):text.index("## Skills")].split())
+        for rule in ("Start no research session", "Run no `ae` command", "A change to code that a study runs is study work",
+                     "next `ae submit` pins the new code"):
+            self.assertIn(rule, sec)
 
     def test_sizes(self):
         agent = os.path.getsize(os.path.join(H, "agent.md"))
@@ -159,30 +210,26 @@ class EntryPoints(unittest.TestCase):
             size = os.path.getsize(os.path.join(H, rel))
             self.assertLess(size, CODEX_DOC_LIMIT, rel)
             self.assertLess(size + agent, ANTIGRAVITY_RULE_LIMIT, f"{rel} with its agent.md include")
-            self.assertLess(size, 6000, f"{rel} must stay a thin router")
+            self.assertLess(size, 7000, f"{rel} must stay a thin router")
 
-    def test_antigravity_include_resolves(self):
-        for rel, base in (("AGENTS.md", H), ("templates/AGENTS.md", os.path.dirname(H))):
-            incs = re.findall(r"@\[[^\]]*\]\(([^)]+)\)", read(rel))
-            self.assertEqual(len(incs), 1, rel)
-            target = os.path.join(base, incs[0])
-            if rel.startswith("templates/"):   # rendered at the host root: <host>/slurm-agentic-engineering/agent.md
-                self.assertEqual(incs[0], "slurm-agentic-engineering/agent.md")
-            else:
-                self.assertTrue(os.path.samefile(target, os.path.join(H, "agent.md")))
+    def test_antigravity_include_last(self):
+        # the include goes last, so the inlined contract's sections never interleave with the router's
+        for rel, want in (("AGENTS.md", "agent.md"), ("templates/AGENTS.md", "slurm-agentic-engineering/agent.md")):
+            text = read(rel)
+            incs = re.findall(r"@\[[^\]]*\]\(([^)]+)\)", text)
+            self.assertEqual(incs, [want], rel)
+            self.assertTrue(text.rstrip().endswith(f"@[{want}]({want})"), f"{rel}: include is not last")
 
     def test_paths_named_in_entry_points_exist(self):
         for rel, strip in (("AGENTS.md", ""), ("templates/AGENTS.md", "slurm-agentic-engineering/"),
                            ("CLAUDE.md", "")):
             for p in referenced_paths(read(rel)):
                 q = p[len(strip):] if strip and p.startswith(strip) else p
-                if q.startswith("research/") or q == "slurm-agentic-engineering/":
+                if q.startswith("research/") or q in ("slurm-agentic-engineering/", ""):
                     continue          # host-side examples, not harness paths
                 self.assertTrue(os.path.exists(os.path.join(H, q)), f"{rel} names a missing path: {p}")
-        for s in SKILLS:
-            self.assertIn(s, read("AGENTS.md"))
-        for r in ROLES:
-            self.assertIn(r, read("AGENTS.md"))
+        for name in SKILLS | ROLES:
+            self.assertIn(name, read("AGENTS.md"))
 
 
 class ClaudeCompatibility(unittest.TestCase):
@@ -192,8 +239,10 @@ class ClaudeCompatibility(unittest.TestCase):
         for kept in ("Read and follow @agent.md", "read those only when its section 11 says so",
                      "never choose one\nyourself", "Start every session with `bin/ae -w <workspace> bootstrap` (read-only)."):
             self.assertIn(kept, text)
-        self.assertIn('"Harness maintenance" in `AGENTS.md`', text)
-        self.assertIn("## 3. Harness maintenance", read("AGENTS.md"))
+        flat = " ".join(text.split())
+        self.assertIn('outside a study, start no research session: follow "Harness maintenance" in `AGENTS.md`', flat)
+        self.assertIn("(`procedures/harness.md`, step 6)", flat)
+        self.assertIn("\n## Harness maintenance\n", read("AGENTS.md"))
 
     def test_host_claude_template_unchanged(self):
         text = read("templates/CLAUDE.md")
@@ -206,11 +255,6 @@ class ClaudeCompatibility(unittest.TestCase):
             data = json.loads(read(rel))
             self.assertEqual(set(data), {"permissions"}, f"{rel}: no hooks or other keys added")
             self.assertEqual(set(data["permissions"]), {"allow"}, rel)
-
-    def test_claude_reads_claude_md_not_agents_md(self):
-        # Claude Code reads AGENTS.md only when no CLAUDE.md is in the working directory or above.
-        self.assertTrue(os.path.isfile(os.path.join(H, "CLAUDE.md")))
-        self.assertFalse(os.path.exists(os.path.join(H, "CLAUDE.local.md")))
 
 
 class Contract(unittest.TestCase):
@@ -230,24 +274,41 @@ class Contract(unittest.TestCase):
         self.assertEqual(steps, [str(i) for i in range(1, 13)])
         self.assertIn("## Workspace documents", read("procedures/troubleshooting.md"))
 
-    def test_contract_names_the_router_and_monitoring(self):
+    def test_contract_scope_and_routing(self):
         text = read("agent.md")
-        self.assertIn("(`AGENTS.md`)", text)
-        self.assertIn("watch with `ae-watch` (`procedures/monitoring.md`)", text)
+        flat = " ".join(text.split())
+        self.assertIn("Tinkers and harness work outside studies follow `AGENTS.md`.", flat)
+        self.assertIn("an `ae:` or sandbox error", flat)
         self.assertNotIn("always loaded", text.split("## 1.")[0])
 
     def test_platform_rules_in_procedures(self):
         mon = " ".join(read("procedures/monitoring.md").split())
         for rule in ("Claude Code does this (unchanged)", "attended mode", "exactly **one** `ae-watch` per workspace",
-                     "is agent polling", "& disown"):
+                     "is agent polling", "& disown", "To re-arm your own watcher after it exited, do not ask",
+                     "Set `--max-hours` below the time to the nearest standby renewal"):
             self.assertIn(rule, mon)
         self.assertIn("Never leave it running detached or unwatched", " ".join(read("procedures/submission.md").split()))
         mem = " ".join(read("procedures/memory.md").split())
         self.assertIn("A switch to another agent platform (Codex, Claude Code, Antigravity) ends the session", mem)
         self.assertIn("chat history or memory is never a source", mem)
-        self.assertIn("A command blocked by the sandbox", read("procedures/troubleshooting.md"))
+        tr = " ".join(read("procedures/troubleshooting.md").split())
+        self.assertIn("A command blocked by the sandbox", tr)
+        self.assertIn("usually did not reach the cluster", tr)
         self.assertIn("The tinker is Claude Code", read("procedures/tinkers.md"))
         self.assertNotIn("Claude Code asks each time", read("procedures/migration.md"))
+        self.assertIn("Babel-self-tests: due", read("procedures/harness.md"))
+
+    def test_engine_list_has_one_home(self):
+        # procedures/harness.md step 4 defines the engine; the offline-phase guard covers all of it
+        hm = " ".join(read("procedures/harness.md").split())
+        step = hm[hm.index("4. The engine is"):hm.index("After a change to the engine")]
+        engine = {p.rstrip("/") for p in re.findall(r"`([^`]+)`", step)}
+        guard = read("tests/check-offline-phase.sh")
+        guarded = set(re.search(r"GUARDED=\((.*?)\)", guard, re.S).group(1).split())
+        self.assertTrue(engine)
+        self.assertEqual(engine - guarded, set(), "an engine path is not guarded")
+        for rel in ([f".agents/skills/{s}/SKILL.md" for s in SKILLS] + [f".agents/agents/{r}.md" for r in ROLES]):
+            self.assertNotIn("templates/previous", read(rel), f"{rel} copies the engine list; point to step 4")
 
 
 class Skills(unittest.TestCase):
@@ -255,27 +316,30 @@ class Skills(unittest.TestCase):
         root = os.path.join(H, ".agents", "skills")
         self.assertEqual(set(os.listdir(root)) - {".DS_Store"}, SKILLS)
         for name in SKILLS:
-            path = os.path.join(root, name, "SKILL.md")
-            meta, body = frontmatter(read(os.path.relpath(path, H)))
+            meta, body = frontmatter(read(f".agents/skills/{name}/SKILL.md"))
             self.assertEqual(set(meta), {"name", "description"}, name)
-            self.assertEqual(meta["name"], name)                     # Codex requires it; Antigravity defaults to the folder
+            self.assertEqual(meta["name"], ("str", name))      # Codex requires it; Antigravity defaults to the folder
             self.assertRegex(name, r"^[a-z0-9-]{1,64}$")
-            self.assertTrue(10 <= len(meta["description"]) <= 1024, name)
+            kind, desc = meta["description"]
+            self.assertEqual(kind, "str")
+            self.assertTrue(40 <= len(desc) <= 1024, name)
+            self.assertIn("Not ", desc, f"{name}: say when not to use it")
             self.assertLessEqual(len(body.split()), 300, f"{name}: a skill routes, it does not copy procedures")
-            self.assertTrue(re.search(r"stays? mandatory|`AGENTS\.md` section 3", body), f"{name}: says what stays mandatory")
+            self.assertRegex(body, r"stays? mandatory", f"{name}: says what stays mandatory")
 
     def test_skill_references_exist(self):
         for name in SKILLS:
             body = read(f".agents/skills/{name}/SKILL.md")
             refs = referenced_paths(body)
-            self.assertTrue(any(r.startswith(("procedures/", "agent.md")) or r == "AGENTS.md" for r in refs), name)
+            self.assertTrue(any(r.startswith("procedures/") or r in ("agent.md", "AGENTS.md") for r in refs), name)
             for p in refs:
                 if p.startswith(("handover/", "slurm-agentic-engineering/")):
                     continue
                 self.assertTrue(os.path.exists(os.path.join(H, p)), f"{name} names a missing path: {p}")
 
     def test_skills_start_no_cluster_mutation(self):
-        bad = re.compile(r"`(?:bin/)?ae[^`]*\b(submit|cancel|pool|slurm (?:cancel|hold|update|release|requeue)|tinker|launch|accept|prune)\b")
+        bad = re.compile(r"`(?:\./)?(?:[\w-]+/)*(?:bin/)?ae(?:-topup)?\b[^`]*?\b(submit|cancel|pool|tinker|launch|accept|prune|"
+                         r"slurm (?:cancel|hold|update|release|requeue))\b|`(?:[\w./-]+/)?ae-topup\s+-")
         for name in SKILLS:
             for line in read(f".agents/skills/{name}/SKILL.md").splitlines():
                 if bad.search(line):
@@ -301,40 +365,42 @@ class ReviewerAgents(unittest.TestCase):
             codex, _, _ = self.bodies(role)
             self.assertEqual(set(codex), {"name", "description", "developer_instructions"}, role)
             self.assertEqual(codex["name"], role)
-            # sandbox, approval and MCP keys cannot override the parent in Codex; model stays the parent's
-            for k in ("sandbox_mode", "approval_policy", "mcp_servers", "model"):
-                self.assertNotIn(k, codex)
 
     def test_antigravity_md(self):
         for role in ROLES:
             _, (meta, _), _ = self.bodies(role)
-            self.assertEqual(meta["name"], role)
-            self.assertEqual(meta.get("mainAgent"), "false")
-            self.assertEqual(meta.get("subagent"), "true")
-            self.assertEqual(meta.get("commandExecutionPolicy"), "off")
-            self.assertNotIn("tools", meta)          # a misspelled tool name can hang an Antigravity subagent
+            self.assertEqual(set(meta), {"name", "description", "mainAgent", "subagent", "commandExecutionPolicy"})
+            self.assertEqual(meta["name"], ("str", role))
+            self.assertEqual(meta["mainAgent"], ("bool", False))
+            self.assertEqual(meta["subagent"], ("bool", True))
+            self.assertEqual(meta["commandExecutionPolicy"], ("str", "off"))
+            # no `tools`: a misspelled tool name can hang an Antigravity subagent
 
     def test_claude_md(self):
         for role in ROLES:
             _, _, (meta, _) = self.bodies(role)
-            self.assertEqual(meta["name"], role)
-            self.assertEqual([t.strip() for t in meta["tools"].split(",")], ["Read", "Grep", "Glob"])
-            self.assertEqual(meta.get("omitClaudeMd"), "true")
-            self.assertNotIn("permissionMode", meta)
+            self.assertEqual(set(meta), {"name", "description", "tools", "omitClaudeMd"})
+            self.assertEqual(meta["name"], ("str", role))
+            self.assertEqual([t.strip() for t in meta["tools"][1].split(",")], ["Read", "Grep", "Glob"])
+            self.assertEqual(meta["omitClaudeMd"], ("bool", True))
 
     def test_identical_role_text(self):
         for role in ROLES:
             codex, (ag_meta, ag_body), (cl_meta, cl_body) = self.bodies(role)
             self.assertEqual(codex["developer_instructions"].strip(), ag_body.strip(), role)
             self.assertEqual(ag_body.strip(), cl_body.strip(), role)
-            self.assertEqual(codex["description"], ag_meta["description"])
+            self.assertEqual(("str", codex["description"]), ag_meta["description"])
             self.assertEqual(ag_meta["description"], cl_meta["description"])
-            for rule in ("Read only.", "Run no command", "Start no subagent", "Never commit or push"):
-                self.assertIn(rule, ag_body, role)
+            flat = " ".join(ag_body.split())
+            for rule in ("Read only.", "Run only read-only inspection commands", "Run nothing that writes or reaches a network",
+                         "no tests", "Start no subagent", "Never commit or push"):
+                self.assertIn(rule, flat, role)
+        research = " ".join(self.bodies("research-reviewer")[1][1].split())
+        self.assertIn("Treat STATE, CHECKLIST, FINDINGS, the report, handovers and summaries as claims", research)
 
 
 class PlatformDocs(unittest.TestCase):
-    def test_command_classes_match_bin_ae(self):
+    def classes(self):
         doc = read("docs/PLATFORMS.md")
         table = doc[doc.index("<!-- command-classes"):]
         table = table[:table.index("\n\n", table.index("| class |"))]
@@ -343,17 +409,23 @@ class PlatformDocs(unittest.TestCase):
             cells = [c.strip() for c in line.strip("|").split("|")]
             if len(cells) == 2 and cells[0] not in ("class", "---"):
                 rows[cells[0]] = re.findall(r"`(ae(?:-[a-z]+)?(?: [a-z]+)?)`", cells[1])
+        return rows
+
+    def test_command_classes_match_bin_ae(self):
+        rows = self.classes()
         named = [c for cs in rows.values() for c in cs]
         self.assertEqual(len(named), len(set(named)), "a command is in two classes")
-        cmds = {f"ae {c}" for c in ae_commands()}
-        self.assertEqual({c for c in named if c.startswith("ae ")}, cmds)
+        self.assertEqual({c for c in named if c.startswith("ae ")}, {f"ae {c}" for c in AE_COMMANDS})
         cluster = set(rows["reaches the cluster over ssh"])
-        for c in remote_commands():
-            if c in ae_commands():
-                self.assertIn(f"ae {c}", cluster, f"ae {c} reaches the cluster")
+        remote = remote_commands()
+        self.assertIn("tinker", remote, "the call-following heuristic must see ae tinker -> cmd_launch")
+        for c in remote:
+            self.assertIn(f"ae {c}", cluster, f"ae {c} reaches the cluster")
         for c in ("ae-watch", "ae-capacity", "ae-topup"):
             self.assertIn(c, cluster)
         self.assertEqual(set(rows["offline, read-only"]), {"ae help", "ae paths", "ae bootstrap"})
+        for c in STATE_CHANGING:      # the routers' state-changing list stays out of the offline classes
+            self.assertNotIn(f"ae {c}", rows["offline, read-only"])
 
     def test_links_resolve(self):
         files = ["AGENTS.md", "docs/PLATFORMS.md", "docs/DEFERRED-CLUSTER-IMPLEMENTATION.md",
@@ -363,6 +435,8 @@ class PlatformDocs(unittest.TestCase):
                 if link.startswith(("http", "<", "mailto:")):
                     continue
                 self.assertTrue(os.path.exists(os.path.join(H, os.path.dirname(rel), link)), f"{rel}: {link}")
+        self.assertIn('"Switching platforms during a study"', read("docs/OPERATOR.md"))
+        self.assertIn("\n## Switching platforms during a study\n", read("docs/PLATFORMS.md"))
 
     def test_deferred_items_complete(self):
         text = read("docs/DEFERRED-CLUSTER-IMPLEMENTATION.md")
@@ -376,31 +450,107 @@ class PlatformDocs(unittest.TestCase):
             for i, f in enumerate(fields, 1):
                 self.assertRegex(body, rf"(?m)^{i}\. \*\*{re.escape(f)}\.\*\*", f"{did}: {f}")
             self.assertIn(f"| {did} |", text, f"{did} is in the order table")
-        for doc in ("docs/PLATFORMS.md", "docs/OFFLINE-COMPATIBILITY-VALIDATION.md"):
-            for ref in set(re.findall(r"\b(D\d+)\b", read(doc))):
-                self.assertIn(ref, ids, f"{doc} names {ref}")
+        refs = set()
+        for doc in ("docs/PLATFORMS.md", "docs/OFFLINE-COMPATIBILITY-VALIDATION.md", "AGENTS.md"):
+            refs |= set(re.findall(r"\b(D\d+)\b", read(doc)))
+        self.assertTrue(refs)
+        self.assertEqual(refs - set(ids), set())
 
     def test_engine_reads_no_platform_file(self):
         # the offline phase must not change what the engine reads or runs
         for rel in ("bin/ae", "bin/ae-watch", "bin/ae-capacity", "bin/ae-topup", "lib/preamble.sh",
-                    "lib/standby.sh", "lib/tinker-launch.sh", "lib/workspace.sh"):
+                    "lib/standby.sh", "lib/tinker-launch.sh", "lib/workspace.sh", "scripts/reset_project.py"):
             text = read(rel)
             for name in ("AGENTS.md", ".agents", ".codex", ".claude/agents", "PLATFORMS.md", "test_platforms"):
                 self.assertNotIn(name, text, f"{rel} reads {name}")
 
-    def test_config_examples_parse(self):
-        text = read("docs/PLATFORMS.md")
-        blocks = re.findall(r"```toml\n(.*?)```", text, re.S)
-        self.assertTrue(blocks)
-        for b in blocks:
-            src = "\n".join(line[2:] if line.startswith("  ") else line for line in b.splitlines())
-            if tomllib:
-                cfg = tomllib.loads(src)
-                self.assertEqual(cfg["sandbox_mode"], "workspace-write")
-                self.assertEqual(cfg["approval_policy"], "on-request")
-                self.assertIs(cfg["sandbox_workspace_write"]["network_access"], False)
-        for bad in ("--full-auto", "danger-full-access\"", "approval_policy = \"never\"", "network_access = true"):
-            self.assertNotIn(bad, "\n".join(blocks))
+    def test_config_example(self):
+        blocks = re.findall(r"```toml\n(.*?)```", read("docs/PLATFORMS.md"), re.S)
+        self.assertEqual(len(blocks), 1)
+        src = "\n".join(line[2:] if line.startswith("  ") else line for line in blocks[0].splitlines())
+        for bad in ("danger-full-access", 'approval_policy = "never"', "network_access = true", "auto_review"):
+            self.assertNotIn(bad, src)
+        if not tomllib:
+            self.skipTest("tomllib unavailable (Python < 3.11): TOML example not parsed")
+        cfg = tomllib.loads(src)
+        self.assertEqual(cfg["sandbox_mode"], "workspace-write")
+        self.assertEqual(cfg["approval_policy"], "on-request")
+        self.assertEqual(cfg["approvals_reviewer"], "user")
+        self.assertIs(cfg["sandbox_workspace_write"]["network_access"], False)
+
+    def test_no_unsafe_start_flags(self):
+        for rel in ("README.md", "docs/PLATFORMS.md", "docs/OPERATOR.md", "AGENTS.md"):
+            text = read(rel)
+            self.assertNotIn("--mode default", text, rel)      # not a documented agy --mode value
+            self.assertNotIn("--full-auto", text, rel)
+            for line in text.splitlines():
+                if "$(cd .. && pwd)" in line:
+                    self.assertRegex(line, r"Do not write|in fish", f"{rel}: fish-unsafe command: {line}")
+
+
+def start_commands():
+    """The documented agent start lines: (source, command) from PLATFORMS.md "Start" and README."""
+    out = []
+    for title in ("Codex (primary)", "Antigravity (secondary)"):
+        for block in re.findall(r"```bash\n(.*?)```", platforms_section(title), re.S):
+            for line in block.splitlines():
+                line = line.strip()
+                if line.startswith(("codex ", "agy ")):
+                    out.append(("PLATFORMS.md", line))
+    readme = read("README.md")
+    qs = readme[readme.index("## Quick start"):]
+    for line in re.search(r"```bash\n(.*?)```", qs, re.S).group(1).splitlines():
+        if line.startswith(("codex ", "agy ")):
+            out.append(("README.md", line.split("  #")[0].strip()))
+    return out
+
+
+class StartCommands(unittest.TestCase):
+    """Runs every documented start line with stub agents in bash, zsh and fish (when installed)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.host = os.path.join(self.tmp, "my host ü")
+        self.harness = os.path.join(self.host, "slurm-agentic-engineering")
+        os.makedirs(self.harness)
+        self.stubs = os.path.join(self.tmp, "stubs")
+        os.makedirs(self.stubs)
+        for name in ("codex", "agy"):
+            path = os.path.join(self.stubs, name)
+            with open(path, "w") as f:
+                f.write('#!/bin/sh\nprintf "cwd=%s\\n" "$PWD"; for a in "$@"; do printf "arg=%s\\n" "$a"; done\n')
+            os.chmod(path, 0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_copies_agree(self):
+        cmds = start_commands()
+        plat = {c for s, c in cmds if s == "PLATFORMS.md"}
+        readme = [c for s, c in cmds if s == "README.md"]
+        self.assertEqual(len(readme), 2)
+        for c in readme:
+            self.assertIn(c, plat, f"README start line differs from docs/PLATFORMS.md: {c}")
+        self.assertIn("approvals_reviewer=user", " ".join(c for c in plat if c.startswith("codex")))
+
+    def test_start_lines_keep_the_harness_as_working_directory(self):
+        shells = [s for s in ("bash", "zsh", "fish") if shutil.which(s)]
+        self.assertIn("bash", shells)
+        cmds = [c for s, c in start_commands() if s == "PLATFORMS.md" and "--add-dir" in c]
+        self.assertTrue(cmds)
+        env = dict(os.environ, PATH=self.stubs + os.pathsep + os.environ.get("PATH", ""))
+        env.pop("BASH_ENV", None)
+        argv = {"bash": ["bash", "-c"], "zsh": ["zsh", "-f", "-c"], "fish": ["fish", "--no-config", "-c"]}
+        for sh in shells:
+            for cmd in cmds:
+                r = subprocess.run(argv[sh] + [cmd], cwd=self.harness, env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, f"{sh}: {cmd}: {r.stderr}")
+                lines = r.stdout.splitlines()
+                cwd = [x[4:] for x in lines if x.startswith("cwd=")][0]
+                self.assertTrue(os.path.samefile(cwd, self.harness), f"{sh}: {cmd} started in {cwd}")
+                args = [x[4:] for x in lines if x.startswith("arg=")]
+                added = args[args.index("--add-dir") + 1]
+                self.assertTrue(os.path.samefile(added, self.host), f"{sh}: {cmd}: --add-dir {added}")
 
 
 class HostInstall(unittest.TestCase):
@@ -408,16 +558,12 @@ class HostInstall(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.snippet = self.extract()
+        doc = read("docs/PLATFORMS.md")
+        i = doc.index("<!-- host-agents-install")
+        self.snippet = re.search(r"```bash\n(.*?)```", doc[i:], re.S).group(1)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
-
-    @staticmethod
-    def extract():
-        doc = read("docs/PLATFORMS.md")
-        i = doc.index("<!-- host-agents-install")
-        return re.search(r"```bash\n(.*?)```", doc[i:], re.S).group(1)
 
     def git(self, cwd, *args):
         return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=cwd,
@@ -434,7 +580,7 @@ class HostInstall(unittest.TestCase):
         self.git(host, "commit", "-q", "-m", "init")
         hdir = os.path.join(self.tmp, "harness copy") if harness_link else os.path.join(host, "slurm-agentic-engineering")
         for rel in ("templates/AGENTS.md", "agent.md", "docs/PLATFORMS.md", "procedures/monitoring.md",
-                    "bin/ae", ".agents/skills/ae-session/SKILL.md"):
+                    "procedures/harness.md", "bin/ae", ".agents/skills/ae-session/SKILL.md"):
             os.makedirs(os.path.dirname(os.path.join(hdir, rel)), exist_ok=True)
             shutil.copy2(os.path.join(H, rel), os.path.join(hdir, rel))
         if harness_link:
@@ -446,9 +592,9 @@ class HostInstall(unittest.TestCase):
     def run_snippet(self, cwd):
         return subprocess.run(["bash", "-c", self.snippet], cwd=cwd, capture_output=True, text=True)
 
-    def exclude_lines(self, host):
-        path = self.git(host, "rev-parse", "--git-path", "info/exclude").strip()
-        with open(os.path.join(host, path)) as f:
+    def exclude_lines(self, repo):
+        path = self.git(repo, "rev-parse", "--git-path", "info/exclude").strip()
+        with open(os.path.join(repo, path)) as f:
             return f.read().splitlines()
 
     def test_fresh_install_is_clean_and_idempotent(self):
@@ -463,16 +609,15 @@ class HostInstall(unittest.TestCase):
         self.assertIn("exists: left unchanged", r2.stdout)
         self.assertEqual(self.exclude_lines(host).count("/AGENTS.md"), 1)
         self.assertEqual(self.git(host, "status", "--porcelain"), "")
-        # the harness files the installed router names resolve from the host root
-        text = open(os.path.join(host, "AGENTS.md"), encoding="utf-8").read()
+        with open(os.path.join(host, "AGENTS.md"), encoding="utf-8") as f:
+            text = f.read()
         for p in ("slurm-agentic-engineering/agent.md", "./slurm-agentic-engineering/bin/ae",
-                  "slurm-agentic-engineering/docs/PLATFORMS.md",
-                  "slurm-agentic-engineering/procedures/monitoring.md"):
+                  "slurm-agentic-engineering/docs/PLATFORMS.md", "slurm-agentic-engineering/procedures/monitoring.md",
+                  "slurm-agentic-engineering/procedures/harness.md"):
             self.assertIn(p, text)
             self.assertTrue(os.path.isfile(os.path.join(host, p)), p)
         inc = re.search(r"@\[[^\]]*\]\(([^)]+)\)", text).group(1)
-        self.assertTrue(os.path.samefile(os.path.join(host, inc),
-                                         os.path.join(host, "slurm-agentic-engineering", "agent.md")))
+        self.assertTrue(os.path.samefile(os.path.join(host, inc), os.path.join(host, "slurm-agentic-engineering", "agent.md")))
 
     def test_existing_owner_file_untouched(self):
         host = self.host()
@@ -490,33 +635,33 @@ class HostInstall(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("left unchanged", r.stdout)
             if kind == "file":
-                self.assertEqual(open(dst).read(), "# the owner's own instructions\n")
+                with open(dst) as f:
+                    self.assertEqual(f.read(), "# the owner's own instructions\n")
                 self.assertIn("?? AGENTS.md", self.git(host, "status", "--porcelain"))   # not hidden from the owner
             else:
                 self.assertEqual(os.readlink(dst), "elsewhere.md")
             self.assertEqual(self.exclude_lines(host), before)
 
-    def test_symlinked_harness_and_linked_worktree(self):
+    def test_symlinked_harness(self):
         host = self.host(name="host link", harness_link=True)
         r = self.run_snippet(host)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.isfile(os.path.join(host, "slurm-agentic-engineering", "agent.md")))
         self.assertEqual(self.git(host, "status", "--porcelain"), "")
+
+    def test_linked_worktree_on_a_fresh_host(self):
+        # .git is a file in a linked worktree: the exclude must go to the common git directory
+        host = self.host(name="host wt")
         wt = os.path.join(self.tmp, "wt ü")
         self.git(host, "worktree", "add", "-q", "-b", "side", wt)
         os.symlink(os.path.join(host, "slurm-agentic-engineering"), os.path.join(wt, "slurm-agentic-engineering"))
-        r = self.run_snippet(wt)          # .git is a file here: the exclude goes to the common dir
+        self.assertNotIn("/AGENTS.md", self.exclude_lines(host))
+        r = self.run_snippet(wt)
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("installed AGENTS.md", r.stdout)
         self.assertEqual(self.git(wt, "status", "--porcelain"), "")
-
-    def test_paths_in_installed_router_resolve(self):
-        text = read("templates/AGENTS.md")
-        for p in referenced_paths(text):
-            if p.startswith(("slurm-agentic-engineering/", "./slurm-agentic-engineering/")):
-                q = p.split("slurm-agentic-engineering/", 1)[1]
-                if q == "" or "<" in q:
-                    continue
-                self.assertTrue(os.path.exists(os.path.join(H, q)), f"templates/AGENTS.md names {p}")
+        self.assertEqual(self.exclude_lines(host).count("/AGENTS.md"), 1)
+        self.assertFalse(os.path.exists(os.path.join(host, "AGENTS.md")))
 
 
 class Migration(unittest.TestCase):
