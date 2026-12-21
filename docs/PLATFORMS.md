@@ -4,10 +4,11 @@ This guide explains how to run the laptop-side research orchestrator with OpenAI
 Antigravity or Claude Code. It covers setup, the working directory, approvals, monitoring,
 recovery, switching platforms, and what each platform cannot do yet.
 
-Validation status (2026-12-21): local Codex CLI startup, instruction discovery and sandbox
-execution passed with disposable fixtures. The local Claude Code CLI returned a model response.
-See the [live validation record](LIVE-COMPATIBILITY-VALIDATION.md) for the separate results and
-the checks that still require an approved allocation or interactive access.
+The [live compatibility record](LIVE-COMPATIBILITY-VALIDATION.md) documents the latest
+Codex CLI and Babel fixture qualification. A supervised synthetic Codex worker ran on
+Babel. Production tinker setup still uses Claude Code. Check the live record and
+[offline acceptance checklist](OFFLINE-COMPATIBILITY-VALIDATION.md#8-manual-vendor-runtime-acceptance-checks)
+for the outstanding interactive and cross-vendor tests.
 
 ## What runs where
 

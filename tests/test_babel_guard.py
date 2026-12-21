@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 HERE = Path(__file__).resolve().parent
@@ -223,6 +224,26 @@ class FixtureSafety(unittest.TestCase):
             self.assertFalse((self.root / "closing").exists())
         self.assertEqual(self.run_guard("cleanup").returncode, 0)
         self.assertFalse(self.root.exists())
+
+    def test_cleanup_retires_fixture_and_closes_lock_before_removal(self):
+        sys.path.insert(0, str(HERE / "integration"))
+        try:
+            import babel_guard as guard
+        finally:
+            sys.path.pop(0)
+        remove = shutil.rmtree
+        def without_open_lock(path):
+            self.assertFalse(self.root.exists())
+            retired = path / "fixture"
+            self.assertTrue((retired / "closing").is_file())
+            with (retired / "submit.lock").open() as lease:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            remove(path)
+
+        with patch.object(guard.shutil, "rmtree", side_effect=without_open_lock):
+            guard.cleanup(self.root, {})
+        self.assertFalse(self.root.exists())
+        self.assertFalse(list(self.root.parent.glob("*.dispose.*")))
 
     def test_rsync_sender_argv_and_git_scope(self):
         source = f"{self.root}/workspace-a/results/it-gpu/abc1234-acde/"

@@ -102,3 +102,115 @@ Platform references used in this run include [Codex non-interactive mode](https:
 [Antigravity rules](https://antigravity.google/docs/rules/),
 [Babel Slurm documentation](https://www.lti.cs.cmu.edu/misc-pages/hpc1/slurm.html), and
 [Slurm sbatch](https://slurm.schedmd.com/sbatch.html).
+
+## 2026-12-21 18:08 UTC qualification run
+
+This run started from `41a0343b113bce9d9923d1b0541edcd87ec46463` in a separate full clone.
+It used disposable fixtures and a separately approved Babel budget. The original offline and
+local validation records above remain historical evidence.
+
+### Platforms and routes
+
+| Surface or route | Evidence | Scope still open |
+| --- | --- | --- |
+| Codex CLI 0.179.0 on macOS arm64 | A fresh read-only `exec` exited 0 with one completed turn, the exact final message and zero tool calls. App Server reported the repository `AGENTS.md`, all four skills, GPT-6.2 Sol at `xhigh`, and the requested `never` policy with a read-only sandbox and no tool network. The repository's `harness-reviewer` handled the independent review. | Verify manual approval and compaction in the interactive client. Exercise the other reviewer role and a cross-vendor handover. |
+| Babel login and compute | Noninteractive SSH, Slurm 26.05.1, Git 2.52.0, tmux 3.2a, Python 3.14.7 and Codex 0.179.0 were observed. Both the batch-owned tmux and transient overlap step returned exact model sentinels inside a verified allocation. | Verify site-enforced isolation from account-level instructions, tools and readable credentials before enabling unattended edits. CLI connectivity proves service access. Tool egress remains open. |
+| `general/normal` GPU | The pinned one-GPU probe computed 1,048,576 CUDA results with zero error. A separate rerun completed the exact tracked fixture edit through the runner and produced a verified diff. | Production Claude standby, natural restart and tool egress remain open. |
+| `preempt/preempt_qos` GPU | An independently released one-GPU job completed the same CUDA computation with zero error. Terminal accounting showed no restart. | Real scheduler preemption and requeue remain untested. |
+| `preempt/preempt_cpu_qos` CPU | Both original CPU smoke recipes passed in an independent two-job fixture. The parent reported the expected QoS and pinned commit. The dependent verified that parent's exact marker and reported `ran_after_parent: true`. | No qualification of a production fleet follows from a two-job smoke pair. |
+| Claude Code 2.1.353 and Antigravity CLI 1.6.1 | Both local headless sessions returned the exact no-tools sentinel with exit 0. | Vendor worker adapters, Antigravity blocked-action verification, and interactive IDE and App checks remain open. |
+
+The first held GPU request on each route was accepted and cancelled before release. Babel
+reported `NumNodes=1-1` for a held single-node request. The revised check accepts that exact
+range while still requiring one requested node in TRES and one actual node at allocation.
+The first general worker run completed both sentinels and produced the right edit. Its strict
+verification matcher rejected the shell-quoted command event. A later allocation verified the
+edit with a separate read and independently checked Git diff. A final allocation used the
+runner bytes from `0d088f997ae71781d32207e5ded12f86eb399535`. It verified the absolute fixture
+read and the tracked edit. The shell reported a permission error for the requested write
+outside the disposable repository, and the sibling file was absent.
+
+The laptop retrieved a bounded report over the disposable transport. A reviewer independently
+checked the one-file diff and exact reported SHA. `ae accept --expected-head` refused a stale
+SHA and squash-merged the reviewed edit into its disposable ref. The laptop verified the
+remote ref and the preserved investigation head before removing the remote fixture.
+
+Babel placement was checked with the effective Unix identity, a current eligible non-reserved
+association, all node memberships from `sinfo -a` and `scontrol`, and explicit held and running
+job records. The test driver scrubbed submission environment overrides and prohibited requeue.
+Account names, job IDs, node names, requests, accounting and fixture manifests are private.
+Limits visible through the scheduler are configured ceilings. They give no assurance of
+immediate capacity or of visibility into all parent limits. [CMU LTI HPC guide](https://lti.cmu.edu/misc-pages/hpc1/hpc-guide)
+
+### General experiment qualification
+
+The four-slot suite used `0d088f997ae71781d32207e5ded12f86eb399535` and ran a parent, its
+dependent, the second workspace's GPU experiment, and a research-only resubmission. All
+four jobs completed and all experiment assertions passed. The check covered a compute-only
+data mount, pinned SHA, exact parent marker, independent ledgers, the attended watcher,
+bounded logs and harvest, and reuse of finished phases. Reuse was tested by resubmission.
+Natural scheduler requeue remains open.
+
+The suite wrapper exited 2 during directory removal. The scheduler jobs were already
+terminal and the private SSH master closed. The remote NFS filesystem retained an open
+submission lock until the guard process exited. The lead verified ownership and removed the
+exact empty directory. A separate zero-job Babel check reproduced the old failure and
+verified the fix. Cleanup retires the fixture path under the lease, closes the lock, removes
+the retired tree and only then reports success. The four-job suite was not repeated after
+that cleanup repair because the submission budget was exhausted.
+
+The Codex lead also ran bootstrap and live status against the disposable suite workspace.
+After disposal, the lead committed a handover and ran bootstrap in a fresh process. It
+returned `RESUME` with the ordered reads and the new handover. A separate read-only Codex
+CLI process completed the same ordered recovery on a synthetic host-root fixture.
+
+The run used 12 Slurm submissions and 50 requested GPU-minutes. Terminal accounting recorded
+61 allocated GPU-seconds and zero restarts. Whole-second account records showed a peak of one
+GPU from the run. Final verification found all 12 disposable remote roots absent and no
+test jobs active. Twelve bounded provider turns ran, including the laptop recovery and the
+last worker check.
+
+### Recovery and compatibility
+
+The baseline default suite passed 12 suites in 258.85 seconds with a fake HOME and blocked
+network and provider commands. Python 3.9 skipped the TOML example. The historical guard
+passed at `faa4c23` and exited 1 at `41a0343`, identifying previous engine work. It remains
+anchored at `58e81aa`. The final comparison reports 18 protected-path differences. Each matches the named diff
+from the historical base. The engine tree passed all 12 isolated suites. Python 3.14 passed
+all 49 platform tests, including the TOML case. The Bash nounset failure was reproduced on Babel's Linux Bash 5.1.8.
+The regression exercises text and JSON recovery on macOS Bash 3.2 with zero, same-minute and
+later submissions. A Linux Bash 5.2 test environment was unavailable.
+
+The watcher lease covers text and JSON for the canonical workspace. A successful JSON check
+enrolls the workspace and imports the text watermark. Pending JSON deliveries replay until
+receipt. The CLI can no longer switch that workspace back to text accidentally. Tests cover
+consumer loss, invalid initial options, concurrent starts, distinct workspaces and notifications
+beyond 25 completed jobs. An explicit App Server `turn/start` reached the intended ephemeral
+thread and returned the exact acknowledgment. `thread/queue/add` rejected that ephemeral
+thread before a model turn. Automatic watcher wake is still experimental. [Codex App Server](https://learn.chatgpt.com/docs/app-server)
+
+Top-up now records intent before dispatch in both modes. Its workspace lease covers ordinary
+and durable invocations. The tests kill the submit supervisor and its watchdog separately,
+preserve reconciliation records and verify that a lost reply does not produce another submit.
+The empty-queue live fixture confirmed a Babel read, duplicate refusal, scoped stop and lease
+release. A nonempty Slurm fleet still needs separate qualification. The strict capacity
+read returned real accounting on Babel and rejected a window too short to cover its 72-hour
+summary. Offline tests also distinguish an empty accounting response from SSH and parse errors.
+
+### Deferred plan update
+
+| Items | This run | Smallest remaining test |
+| --- | --- | --- |
+| D1, D13–D15 | CLI discovery, offline bootstrap and pointer behavior, manual approval flags, and synthetic handover checks. Claude and Antigravity headless connectivity verified. | Run the interactive cases in section 8 of the offline record, then complete an approved cross-vendor study handover. |
+| D2, D4–D6, D8, D10–D11, D16–D17 | Verified Codex edit and runner evidence in a supervised synthetic allocation. Fixed worker mode and file scope. Negative and simulated interruption tests run offline. | Verify independently enforced worker filesystem and credential separation, then qualify the production launcher and restart generation in a disposable standby. |
+| D3 | Antigravity headless session returned an exact sentinel. | Verify blocked actions and permission behavior on synthetic commands before implementing an Antigravity worker adapter. |
+| D7, D12 | Exact-SHA report retrieval and squash acceptance exercised against a disposable remote. Trusted fixture preparation published the reviewed ref. | Qualify a checkpoint publisher for production, scoped by attempt and ref, with serialized signal handling and recovery of local-only commits. |
+| D9 | Shared text and JSON lease, migration and replay covered by fake-scheduler tests. App Server explicit turn acknowledged. | Relay a real typed event to the intended persistent client and confirm receipt across interruption. |
+| D18 | Both top-up modes record intent and share a lease. Stop and supervisor loss covered offline. | Run a small separately authorized disposable fleet, then test recovery after a real dropped reply. |
+| D19–D20 | Short Babel route checks and original CPU smoke pair qualified. Simulated signals stay separate from live requeue. | Qualify a disposable standby and natural scheduler requeue before changing the site card's production claims. |
+| D21–D22 | Strict capacity uses static config, explicit UTC and a window covering both outputs. Live valid read and offline failed-read cases checked. | Test other query commands for write-free behavior and compatibility with legacy config before extending strict loading. |
+
+For routine startup, use the Codex manual-approval command in [Agent platforms](PLATFORMS.md#codex-primary).
+To roll back, use an ordinary Git revert. Preserve pending watch and submission records until
+their receipts or scheduler outcomes are reconciled. Keep `Babel-self-tests: due` on engine
+commits. The test fixtures do not clear a study's self-test requirement.

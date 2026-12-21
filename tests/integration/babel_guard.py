@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -291,7 +292,14 @@ def cleanup(root, policy):
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if not (root / "closing").exists():
             save_new(root / "closing", "closed to submissions\n")
-        return cleanup_closed(root, policy)
+        count = cleanup_closed(root, policy)
+        # Retire the submission path before dropping the lease. Delete its files only after
+        # closing the lease descriptor, since NFS can retain open files under a hidden name.
+        disposal = Path(tempfile.mkdtemp(prefix=f"{root.name}.dispose.", dir=root.parent))
+        root.rename(disposal / "fixture")
+    print(f"Disposing verified fixture at {disposal}", flush=True)
+    shutil.rmtree(disposal)
+    print(f"Verified cleanup of {count} fixture jobs", flush=True)
 
 
 def cleanup_closed(root, policy):
@@ -334,8 +342,7 @@ def cleanup_closed(root, policy):
             errors.append(f"fixture job {number}: {error}")
     if errors:
         raise ValueError("; ".join(errors))
-    print(f"Verified cleanup of {count} fixture jobs", flush=True)
-    shutil.rmtree(root)
+    return count
 
 
 def run_bounded(script, seconds, token):

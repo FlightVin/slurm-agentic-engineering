@@ -87,8 +87,24 @@ The probe submits a held request, verifies its routing and then releases its exa
 the batch payload or a step, verify the allocation again. Use `reconcile` for an uncertain reply
 and verify terminal accounting and disposal before you close the run.
 
+Stage only the public fixture files in a fresh private `ae-probe.*` directory on Babel.
+The short probe uses `babel_probe.py`, `babel_guard.py`, `babel_placement.py` and
+`gpu_saxpy.py`. The general worker check also uses `babel_worker_probe.py` and a copy of
+`lib/worker/runner.py` as `runner.py`. In `policy.json`, record `user`, `account`, `node`,
+`route` and `expires` (epoch seconds). Set `route` to `general-gpu`, `preempt-gpu` or
+`preempt-cpu`. Keep the directory and policy private. Put the run cutoff (epoch seconds)
+in `deadline`. Run `python3 -E -s babel_probe.py preflight` before
+`python3 -E -s babel_probe.py submit --live`. Use `reconcile` for the exact job outcome.
+Verify queue absence before disposing of the directory.
+
 The operator opts in separately to the four-job general fixture with
 `bash tests/test-babel-integration.sh --live`. It has its own policy and deadline. Use this test
-only for an approved account and exact non-reserved test node. Its fixture settings and historical
-record are in `docs/LIVE-COMPATIBILITY-VALIDATION.md`. Limit cleanup to resources created by this
+only for an approved account and exact non-reserved test node. Set `IT_POLICY_FILE` to a
+private JSON file containing `user`, `account`, `node` and `expires` (epoch seconds).
+`IT_WAIT_SECONDS` bounds queue and execution checks. Its historical record is in `docs/LIVE-COMPATIBILITY-VALIDATION.md`. Limit cleanup to resources created by this
 run. Verify the outcome. Production study approvals still follow `docs/PLATFORMS.md`.
+
+For the ongoing regression gate, run the offline suite on the release candidate. Compare
+the complete file and mode diff with its upstream parent. Match enabled cluster changes to
+their exact-revision qualification evidence. Keep the historical guard anchored to its
+offline base and reconcile its output separately.
