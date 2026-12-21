@@ -1,8 +1,9 @@
 # Troubleshooting and recovery
 
 Read this when a job failed or hangs, when an `ae` command stops with an `ae:` error, when
-`ae-watch` prints `WATCH-ERROR`, when status shows BADLEDGER or an accounting anomaly, or when a
-workspace document is missing, invalid or contradicts another. Read the evidence before you
+`ae-watch` prints `WATCH-ERROR`, when status shows BADLEDGER or an accounting anomaly, when a
+workspace document is missing, invalid or contradicts another, or when your sandbox blocked a
+command. Read the evidence before you
 explain anything. Prefer summaries, metrics, tables and distilled failure evidence to raw logs.
 
 ## A failed experiment
@@ -45,6 +46,15 @@ malformed line and resubmit. Never edit a line with a valid jobid.
 ControlMaster and the round trip. A stale ControlMaster hangs rather than fails; `ae` commands
 re-establish it. If ssh to Babel fails, report it to the owner. Re-arm the watcher when Slurm is
 readable again.
+
+## A command blocked by the sandbox (Codex, Antigravity)
+
+A command that fails inside a sandbox never reached the cluster. Typical causes: no network,
+no access to `~/.ssh`, or a read-only `.git`. It is not a Slurm, ssh or job failure, and it does
+not use up the one recorded retry. Ask the owner to approve the command outside the sandbox
+(`docs/PLATFORMS.md`, "Command classes"). If the owner declines, stop and report. Never work
+around the sandbox with another command. Act on an `ae:` error only after the command ran with
+approval.
 
 ## `ae:` errors about the workspace
 

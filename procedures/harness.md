@@ -1,14 +1,18 @@
 # Changing the harness
 
 Read this before you change the harness (`bin/`, `lib/`, `scripts/`, `templates/`, `selftest/`,
-`docs/`, `procedures/`, `agent.md`, `README.md`). You may adapt or fix the harness locally when
-the research needs it or when it has a defect, after the owner confirms the change.
+`docs/`, `procedures/`, `agent.md`, `README.md`, the entry points `AGENTS.md` and `CLAUDE.md`,
+the skills and reviewer agents in `.agents/`, `.codex/` and `.claude/`). You may adapt or fix the
+harness locally when the research needs it or when it has a defect, after the owner confirms the
+change.
 
 0. Ask the owner first, in one message: the files you would change, the change, why the research
    needs it, how you will verify it, and the risk to running jobs and to reproducibility. Record
    the question and the answer in `logs/DECISIONS.md`. Without the owner's yes, change nothing in
    the harness: work around the problem in the workspace, or wait. A yes covers only the change
-   you described; ask again for a different or larger one.
+   you described; ask again for a different or larger one. When the owner asks for harness work
+   directly, outside a study (`AGENTS.md`, "Harness maintenance"), the request is the yes, and
+   there is no workspace to record it in.
 1. The harness is a separate git repository (`slurm-agentic-engineering/`). Commit harness
    changes there, never in the host repository. Push only when the owner asks. Never put research
    state in the harness: it belongs in the workspace.

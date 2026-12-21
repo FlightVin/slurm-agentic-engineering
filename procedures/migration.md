@@ -2,7 +2,8 @@
 
 Read this when `ae bootstrap` reports LEGACY or MIGRATED, when it prints a `note:` line, or when
 the owner asks you to migrate or reset a workspace. Run the scripts below only with the owner's
-approval. They are not pre-approved: Claude Code asks each time.
+approval. No settings file pre-approves them; do not rely on your platform to prompt. Ask the
+owner yourself.
 
 ## The `note:` lines of `ae bootstrap` and `ae paths`
 

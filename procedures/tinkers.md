@@ -13,6 +13,12 @@ commit and push to its own branch. It cannot run `sbatch`, push to `AE_BRANCH`, 
 `rm -rf`, use ssh, or run `git fetch` or `git merge`. The allowlist guards against mistakes, not
 against a hostile agent.
 
+The tinker is Claude Code, whichever platform runs the orchestrator on the laptop: `ae launch`
+starts `AE_AGENT_CMD` (default `claude --permission-mode acceptEdits`) with Claude permission
+settings. Codex and Antigravity tinkers are not supported yet
+(`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`). A laptop reviewer subagent (`research-reviewer`,
+`harness-reviewer`) is not a tinker: it runs nothing on compute and changes no file.
+
 ## The brief
 
 - Write it from `templates/inv.md`: Objective, Scope, an explicit **Do NOT** section, an exact

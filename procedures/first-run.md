@@ -49,12 +49,13 @@ The owner may supply a research specification: a file path, text in the message,
 
 ## Steps
 
-The owner only clones the harness and starts Claude with the name of a new workspace. You do the
-rest. Do the steps in order. If a step fails, stop and report; do not work around it. Ask the
-owner all questions in ONE message (step 3), each with a recommended default. From step 2 on,
-after each step, add a dated line `- <YYYY-MM-DD> first run: step N done` to
-`logs/IMPLEMENTATION-LOG.md`, so an interrupted first run can continue where it stopped. Step 11
-adds `- <YYYY-MM-DD> first run complete`; only then does `ae paths` report `first run: complete`.
+The owner only clones the harness and starts the agent (Codex, Claude Code or Antigravity:
+`docs/PLATFORMS.md`) with the name of a new workspace. You do the rest. Do the steps in order. If
+a step fails, stop and report; do not work around it. Ask the owner all questions in ONE message
+(step 3), each with a recommended default. From step 2 on, after each step, add a dated line
+`- <YYYY-MM-DD> first run: step N done` to `logs/IMPLEMENTATION-LOG.md`, so an interrupted first
+run can continue where it stopped. Step 11 adds `- <YYYY-MM-DD> first run complete`; only then
+does `ae paths` report `first run: complete`.
 Step 1 gets no line.
 (A legacy log without first-run step lines counts as complete once the ledger has a submission.)
 
@@ -94,10 +95,14 @@ Step 1 gets no line.
    - Babel clone path (`AE_REMOTE_REPO`): default `'$HOME/projects/<repo-name>'`. Workspaces of
      one host repository share this clone.
    - Only without a specification: what the project is for, in a few sentences.
-   - If Claude's working directory is the host repository root (not the harness): may you install `templates/host-settings.local.json` as
+   - If your working directory is the host repository root (not the harness), ask to install your
+     platform's host file. Claude Code: may you install `templates/host-settings.local.json` as
      `<host repo>/.claude/settings.local.json` (it pre-approves `ae` and the harness tests; only
-     when that file does not exist) and add `.claude/settings.local.json` to
-     `.git/info/exclude`? Default: yes. Install it only with the owner's yes.
+     when that file does not exist) and add `.claude/settings.local.json` to `.git/info/exclude`?
+     Codex or Antigravity: may you install `templates/AGENTS.md` as `<host repo>/AGENTS.md` (only
+     when that file does not exist) and add `/AGENTS.md` to `.git/info/exclude`
+     (`docs/PLATFORMS.md`, "Host-root start")? Default: yes. Install it only with the owner's yes.
+     Under a sandbox, writing `.git/info/exclude` needs approval.
    - Pool preference: `preempt`, `general`, or "choose the fastest by measurement" (default:
      choose by measurement; show the suggestions in `project/cluster/CARD.md`, "Choosing a pool").
 
@@ -125,9 +130,10 @@ Step 1 gets no line.
    `ae submit ae-smoke-gen`. The first two test the CPU pool, pinning and chaining; the third
    tests the general pool, GPU visibility and the `/data/user_data` mount. Wait with
    `bin/ae-watch -w <workspace> --suppress-done ae-smoke --when-complete 'ae-smoke:3:selftest-<date>'`
-   as a background task (a label fires once per workspace: use a new one for each run, for
-   example `selftest-$(date -u +%Y%m%dT%H%MZ)`), then run `ae harvest`. Pass criteria (each
-   file's `"job"` must be the job you just submitted: the self-tests are keyed per job):
+   as a background task, or in attended mode (`procedures/monitoring.md`) (a label fires once
+   per workspace: use a new one for each run, for example `selftest-$(date -u +%Y%m%dT%H%MZ)`),
+   then run `ae harvest`. Pass criteria (each file's `"job"` must be the job you just submitted:
+   the self-tests are keyed per job):
    - `artifacts/results/ae-smoke-dep/chain.json` has `"ran_after_parent": true`;
    - `artifacts/results/ae-smoke/pin.json` has `"pinned": true` and `qos` `preempt_cpu_qos`;
    - `artifacts/results/ae-smoke-gen/pool.json` has `"partition": "general"` and

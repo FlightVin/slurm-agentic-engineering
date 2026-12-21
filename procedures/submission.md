@@ -67,4 +67,7 @@ Babel has two GPU pools: `preempt` (preemptible, longer wall) and `general` (not
   workspace). It respects each pool's submit cap, moves a job when its pool differs from the
   line, fills an idle `general` GPU from the pending `preempt` work, waits while the code tree is
   dirty, and never retries a failed submission. It prints one line per action; done entries go
-  to `<queue-file>.done` (bookkeeping only). Run it as a background task.
+  to `<queue-file>.done` (bookkeeping only). Run it as a background task whose exit wakes you.
+  On a platform where that exit does not wake you (`procedures/monitoring.md`, attended mode),
+  give the owner the exact command to run in a terminal, or do not use `ae-topup`. Never leave it
+  running detached or unwatched.

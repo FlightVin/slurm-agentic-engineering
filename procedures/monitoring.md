@@ -32,8 +32,17 @@ bin/ae-watch -w <workspace> [--suppress-done REGEX] [--when-complete REGEX:N:LAB
              [--interval S] [--max-hours H] [--max-errors N] [--once]
 ```
 
-- Run it as a **background task** whose exit wakes you. Never `& disown` it: the events of a
-  detached watcher never reach you. Re-arm it after each event.
+- Run it as a **background task** whose exit wakes you. Claude Code does this (unchanged). Never
+  `& disown` it: the events of a detached watcher never reach you. Re-arm it after each event.
+- On a platform where the exit of a background command does not wake you (Codex; see
+  `docs/PLATFORMS.md`, "Monitoring"), use **attended mode**. Give the owner the exact `ae-watch`
+  command, with `-w`, to run in a terminal. The owner relays its line to you when it exits. Never
+  replace the watcher with your own checks: a loop of `ae-watch --once` or `ae status` calls is
+  agent polling. Run `--once` only when the owner asks for a check.
+- Run exactly **one** `ae-watch` per workspace. All watchers of a workspace share its watermark,
+  so one watcher consumes the events of another. Before you arm one, check the newest handover,
+  ask the owner whether a watcher runs in their terminal, and check `pgrep -fl ae-watch`. After a
+  relayed event, run `ae status --brief` before you act on it.
 - It prints one line and exits 0: `JOB EVENT: FAIL <name>(<id>)=<STATE>; DONE <name>(<id>); ...`.
   Failures (any terminal state other than COMPLETED) and group events are always reported in
   full; at most 25 completions are listed, then their count. `--suppress-done`

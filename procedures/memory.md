@@ -143,6 +143,10 @@ A handover lets the next session continue without rebuilding the context from lo
 - Update FINDINGS (unresolved anomalies included), STATE and CHECKLIST before you write the
   handover, so that the handover is not newer than the facts it points to.
 - Never edit an old handover; write a new one. Commit the workspace after you write it.
+- A switch to another agent platform (Codex, Claude Code, Antigravity) ends the session. Write
+  the handover first. Name the platform you used, and record which `ae-watch` or `ae-topup`
+  still runs and where, so the next session runs only one watcher. The new session starts from
+  `agent.md` and `ae bootstrap`. Another platform's chat history or memory is never a source.
 - A handover is a claim, not evidence. At the next start, `ae bootstrap` warns when it is stale
   (ledger submissions after it, STATE or CHECKLIST changed after it, uncommitted files). Then
   trust Slurm, git, the ledger and the newer documents over it.
