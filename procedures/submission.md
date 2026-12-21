@@ -66,11 +66,30 @@ Babel has two GPU pools: `preempt` (preemptible, longer wall) and `general` (not
   `<expid>|<main|gen>|<after-expids or ->` per line (a relative path is relative to the
   workspace). It respects each pool's submit cap, moves a job when its pool differs from the
   line, fills an idle `general` GPU from the pending `preempt` work, waits while the code tree is
-  dirty, and never retries a failed submission. It prints one line per action; done entries go
-  to `<queue-file>.done` (bookkeeping only). It runs until it is stopped, so its exit never wakes
-  you: read its output at each watcher event. Run at most one per workspace; check for one as for
-  `ae-watch` (`procedures/monitoring.md`). Claude Code: run it as a background task. On a
-  platform whose background output you cannot read later, give the owner the exact command to
-  run in a terminal, or do not use `ae-topup`. Never leave it running detached or unwatched.
-  After it stops, run `ae status --brief` before you submit by hand: a job submitted just before
-  the stop may lack its ledger line.
+  dirty, and can revisit an entry if submission returned no job ID. It prints one line per action.
+  Done entries go to `<queue-file>.done` (bookkeeping only). Use an attended terminal and monitor
+  its output. Run at most one per workspace. List candidates with
+  `ps -eo pid,args | grep '[a]e-topup'` and confirm the workspace as for `ae-watch`
+  (`procedures/monitoring.md`).
+- On `TOPUP-SUBMIT-FAILED`, stop that process promptly. Reconcile any in-flight or ambiguous
+  submission before restarting or submitting by hand. Compare the ledger to the scheduler's
+  own queue and accounting records for the user, using the job name and submission time to
+  identify candidates. Inspect any matching job to verify workspace ownership. Brief status
+  omits jobs missing from the ledger. If you cannot prove the outcome, keep submissions paused
+  and record the unresolved attempt in the handover.
+
+### Experimental durable top-up
+
+Use `bin/ae-topup -w <workspace> --durable <queue-file>` only on a separately approved disposable
+fixture. Use only this mode on that workspace. `--durable-status` reports the local lease, queue
+digest and pending submission. `--durable-stop` requests a stop without targeting a PID. The
+mode freezes the enrolled queue and records an intent before submission. An ambiguous attempt
+blocks restart. The operator reconciles the exact attempt with Slurm before using
+`--durable-resolve <job-id>` or `--durable-resolve confirmed-absent`. Use the latter only after
+independently proving the attempt never created a job. The journal requires the former ID to
+match a new ledger entry. If Slurm accepted the job before its ledger entry was recorded, keep
+the queue paused and preserve the scheduler evidence. The mode marks submission before a
+requested pool move, so verify that move separately after interruption.
+
+Use `ae-capacity --strict` in a disposable fixture to require a successful accounting response.
+Exit 4 means the capacity is unknown. This mode reads plain configuration assignments.

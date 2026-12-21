@@ -135,7 +135,13 @@ EOF
 P="$T/project"; mk_project "$P"; HC="$P/slurm-agentic-engineering"; AE="$HC/bin/ae"
 cd "$T" || exit 1
 boot() { "$AE" -w "$1" bootstrap 2>&1; }
-cond() { boot "$1" | sed -n 's/^condition: *//p'; }
+cond() {
+    local plain machine
+    plain=$(boot "$1" | sed -n 's/^condition: *//p')
+    machine=$("$AE" -w "$1" bootstrap --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["condition"])') || return 1
+    [ "$plain" = "$machine" ] || { echo "bootstrap format mismatch: $plain vs $machine" >&2; return 1; }
+    printf '%s\n' "$plain"
+}
 fill_docs() {   # fill_docs <ws dir>: documents that are no longer templates, first run complete
     local w="$1"
     printf '# STATE\n\n## Objective\nTest H1.\n' > "$w/logs/STATE.md"
@@ -173,6 +179,22 @@ expect "complete, documents still templates: RESET" '[ "$(cond research/ws)" = R
 printf '# STATE\n\n## Objective\n<!-- One or two lines -->\n\n## Blockers\n' > "$W/logs/STATE.md"
 expect "an empty STATE of an earlier template version: RESET too" '[ "$(cond research/ws)" = RESET ]'
 fill_docs "$W"
+check_boot_json() {
+    local b0 b1
+    b0=$(tree_sum "$P")
+    "$AE" -w research/ws bootstrap --json | python3 -c '
+import json, sys
+b = json.load(sys.stdin)
+assert b["schema"] == 1 and b["condition"] == "RESUME" and b["workspace"] == "research/ws", b
+assert b["next"] == "ae -w research/ws status --brief" and b["owner_intent_required"] is False, b
+assert [x["path"] for x in b["reads"]] == ["research/ws/logs/STATE.md", "research/ws/logs/CHECKLIST.md", "research/ws/project/PROJECT.md"], b
+assert b["checks"] and b["checks"][0] == {"level": "ok", "message": "config: complete"}, b
+' || return 1
+    b1=$(tree_sum "$P")
+    [ "$b0" = "$b1" ]
+}
+expect "bootstrap JSON has the same checks, ordered reads, and next command without writing" 'check_boot_json'
+expect "bootstrap flags are mutually exclusive" '! "$AE" -w research/ws bootstrap --index-stamp --json >/dev/null 2>&1'
 expect "real documents: RESUME, with the read list and next command" 'o=$(boot research/ws); grep -q "condition:  RESUME" <<<"$o" && grep -q "1. research/ws/logs/STATE.md" <<<"$o" && grep -q "2. research/ws/logs/CHECKLIST.md" <<<"$o" && grep -q "research/ws/project/PROJECT.md lines 1-" <<<"$o" && grep -q "next: *ae -w research/ws status --brief" <<<"$o"'
 expect "an initialised workspace says what to do when the owner asked to create" 'grep -q "^create?: .*stop and ask whether to resume it" <<<"$(boot research/ws)"'
 mv "$W/reports/report.md" "$T/report.bak"
@@ -190,6 +212,15 @@ cp "$T/config.bak" "$W/project/config.sh"; rm -f "$W/project/config.sh.x"
 "$AE" -w research/ws2 init --no-claude-md >/dev/null 2>&1; W2="$P/research/ws2"; set_config "$W2"; fill_docs "$W2"
 cp "$W/project/config.sh" "$W2/project/config.sh"
 expect "a copied config (shared remote root): CONFLICT, STOP" 'o=$(boot research/ws2); grep -q "condition:  CONFLICT" <<<"$o" && grep -q "STOP  conflict: AE_REMOTE_ROOT=" <<<"$o"'
+check_boot_stop() {
+    "$AE" -w research/ws2 bootstrap --json | python3 -c '
+import json, sys
+b = json.load(sys.stdin)
+assert b["condition"] == "CONFLICT" and b["owner_intent_required"], b
+assert any(x["level"] == "STOP" for x in b["checks"]), b
+'
+}
+expect "bootstrap JSON preserves STOP and requires owner intent" 'check_boot_stop'
 rm -rf "$W2"; "$AE" -w research/ws2 init --no-claude-md >/dev/null 2>&1; set_config "$W2"; fill_docs "$W2"
 expect "two workspaces: each resumes, each reads only its own files" 'a=$(boot research/ws); b=$(boot research/ws2); grep -q RESUME <<<"$a" && grep -q RESUME <<<"$b" && ! grep -q "research/ws2/" <<<"$a" && ! grep -q "research/ws/" <<<"$b"'
 
@@ -307,6 +338,15 @@ echo "== ae bootstrap: initialisation and recovery edge cases"
 stamp3() { local l; l=$("$AE" -w research/p3 bootstrap --index-stamp 2>/dev/null); grep -v '^Indexed through amendment:' "$pm3" | awk -v l="$l" '{ print } /^## Active owner requirements/ { print l }' > "$pm3.n" && mv "$pm3.n" "$pm3"; }
 mkdir -p "$W3/project/owner"; printf '# spec\nGoal G.\n' > "$W3/project/owner/spec.md"
 expect "no amendments, an owner file, an unstamped index: WARN, the owner file in the read list" 'o=$(boot research/p3); grep -q "owner amendments: none, but the index is not stamped" <<<"$o" && grep -q "research/p3/project/owner/spec.md" <<<"$o"'
+check_json_owner_path() {
+    "$AE" -w research/p3 bootstrap --json | python3 -c '
+import json, sys
+b = json.load(sys.stdin)
+assert "research/p3/project/owner/spec.md" in [row["path"] for row in b["reads"]], b
+'
+}
+expect "JSON resume reads cite the exact owner specification path" 'check_json_owner_path'
+
 expect "--index-stamp with no amendment prints none with a stamp" '[[ "$("$AE" -w research/p3 bootstrap --index-stamp)" =~ ^Indexed\ through\ amendment:\ none\ \(stamp\ [0-9a-f]{12}\)$ ]]'
 stamp3
 expect "... stamped: ok, no owner file to read" 'o=$(boot research/p3); grep -q "ok    owner amendments: none" <<<"$o" && ! grep -q "project/owner/spec.md" <<<"$o"'
@@ -847,5 +887,35 @@ expect "status --brief: a live standby is listed" 'grep -q "^standby (1):" <<<"$
 o=$(MOCK_SQUEUE_ERROR=down "$AE" -w research/fx doctor 2>&1)
 expect "doctor: GPUs in flight are unknown when squeue fails (never 0)" 'grep -q "gpus in flight: ? (squeue failed)" <<<"$o"'
 rm -rf "$FX" "$P/research/fo"
+
+echo "== explicit read-only capacity query"
+capacity="$HC/bin/ae-capacity"
+fixture="$T/fake-capacity"
+mkdir "$fixture"
+cat > "$fixture/ssh" <<'EOF'
+#!/usr/bin/env bash
+case "$TEST_CAPACITY" in
+  fail) echo 'partial data'; exit 1;;
+  malformed) echo 'received truncated rows';;
+  invalidfields) echo 'not_a_job|name|general|COMPLETED|||||not-tres';;
+  empty) exit 0;;
+esac
+EOF
+chmod u+x "$fixture/ssh"
+expect "strict capacity queries return unknown for failed and malformed accounting" '
+    passes=0
+    for scenario in fail malformed invalidfields; do
+        o=$(TEST_CAPACITY="$scenario" PATH="$fixture:$PATH" "$capacity" -w "$W" --strict 2>&1); r=$?
+        [ "$r" = 4 ] && grep -q "unknown (accounting" <<<"$o" && ! grep -q "GPU-h received" <<<"$o" || break
+        passes=$((passes + 1))
+    done
+    [ "$passes" = 3 ]'
+expect "strict capacity can report a successful, empty window" '
+    o=$(TEST_CAPACITY=empty PATH="$fixture:$PATH" "$capacity" -w "$W" --strict 2>&1); r=$?
+    [ "$r" = 0 ] && grep -q "0.0 GPU-h received" <<<"$o"'
+printf 'touch "%s"\n' "$T/capacity-config-ran" >> "$W/project/config.sh"
+expect "strict capacity refuses config code without executing it" '
+    o=$(TEST_CAPACITY=empty PATH="$fixture:$PATH" "$capacity" -w "$W" --strict 2>&1); r=$?
+    [ "$r" = 4 ] && [ ! -e "$T/capacity-config-ran" ] && grep -q "requires shell evaluation" <<<"$o"'
 
 finish

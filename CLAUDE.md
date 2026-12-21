@@ -9,4 +9,5 @@ yourself. Start every session with `bin/ae -w <workspace> bootstrap` (read-only)
 
 If the owner asks you to change or review the harness itself outside a study, start no research
 session: follow "Harness maintenance" in `AGENTS.md`. During a study, follow
-`procedures/harness.md`. A delegated reviewer or a compute-side tinker follows its brief only.
+`procedures/harness.md`. Follow its "Live qualification" section for a separately authorized
+disposable run outside a study. A delegated reviewer or a compute-side tinker follows its brief only.

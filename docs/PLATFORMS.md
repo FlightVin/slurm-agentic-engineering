@@ -4,12 +4,10 @@ This guide explains how to run the laptop-side research orchestrator with OpenAI
 Antigravity or Claude Code. It covers setup, the working directory, approvals, monitoring,
 recovery, switching platforms, and what each platform cannot do yet.
 
-Validation status (2026-12-21): every statement about Codex and Antigravity comes from their
-official documentation and from offline static tests. No Codex or Antigravity session has run a
-study yet, and no part of this phase was tested on the cluster. Treat both as **unqualified**
-until the live checks in `docs/DEFERRED-CLUSTER-IMPLEMENTATION.md` (item D1) pass. The record of
-this phase, with the manual checks per platform, is in
-[`OFFLINE-COMPATIBILITY-VALIDATION.md`](OFFLINE-COMPATIBILITY-VALIDATION.md).
+Validation status (2026-12-21): local Codex CLI startup, instruction discovery and sandbox
+execution passed with disposable fixtures. The local Claude Code CLI returned a model response.
+See the [live validation record](LIVE-COMPATIBILITY-VALIDATION.md) for the separate results and
+the checks that still require an approved allocation or interactive access.
 
 ## What runs where
 
@@ -17,7 +15,7 @@ this phase, with the manual checks per platform, is in
 |---|---|---|
 | laptop orchestration | plans, submits, watches, harvests, decides, writes the workspace documents | Codex, Claude Code or Antigravity |
 | compute tinker | edits code on its own branch on a standby node (`ae tinker`) | Claude Code only, unchanged |
-| Slurm engine | `bin/`, `lib/`, job scripts, ledger, harvest | no agent platform; unchanged |
+| Slurm engine | `bin/`, `lib/`, job scripts, ledger, harvest | platform-independent |
 
 All platforms follow one contract, [`agent.md`](../agent.md), and its procedures. Only the
 entry point, the file that a platform reads at start, differs:
@@ -65,6 +63,9 @@ inside the sandbox first. A failure there usually means that the command did not
 cluster, but not always (`procedures/troubleshooting.md`). `tests/test_platforms.py` checks this
 table against `bin/ae`.
 
+Ordinary harness maintenance is offline. See `procedures/harness.md`, "Live qualification",
+for the separate, explicitly approved path for disposable fixtures.
+
 <!-- command-classes: keep one command per backquoted name; tests/test_platforms.py reads it -->
 | class | commands |
 |---|---|
@@ -89,14 +90,14 @@ CLI, in the harness directory (recommended):
 
 ```bash
 cd "/path/to/host/slurm-agentic-engineering"
-codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user --add-dir "$(dirname "$PWD")"
+codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user -c sandbox_workspace_write.network_access=false --add-dir "$(dirname "$PWD")"
 ```
 
 CLI, at the host root (only with the host `AGENTS.md` installed, see "Host-root start"):
 
 ```bash
 cd "/path/to/host"
-codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user
+codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user -c sandbox_workspace_write.network_access=false
 ```
 
 - `--add-dir` gives write access to the host repository, where the research workspace lives.
@@ -104,8 +105,8 @@ codex --sandbox workspace-write --ask-for-approval on-request -c approvals_revie
   `--add-dir "$(dirname "$PWD")/research/<name>"`. A first run needs the host root (`ae init`,
   the host's `.gitignore` checks).
 - `workspace-write` keeps the network off and makes the `.git`, `.agents` and `.codex`
-  directories directly in each writable root read-only. Every command of the last three command
-  classes therefore asks for approval. This is expected.
+  directories directly in each writable root read-only. Obtain approval before running commands
+  from the last three classes.
 - `-c approvals_reviewer=user` sends every approval request to you. The Codex desktop app
   otherwise defaults to Auto-review ("Approve for me"), in which an AI reviewer approves
   eligible requests, such as `ae submit`, without asking you.
@@ -232,10 +233,10 @@ says (<https://antigravity.google/docs/>).
 - The harness ships no Antigravity hooks, MCP servers or permission files. Antigravity hooks
   have no compaction event and ignore their own failures.
 
-## Claude Code (unchanged)
+## Claude Code
 
 Claude Code works as before: `cd <host>/slurm-agentic-engineering && claude`, the harness's
-`.claude/settings.json` pre-approves the `ae` commands and the tests, and
+`.claude/settings.json` pre-approves the `ae` commands and the named offline tests, and
 `templates/host-settings.local.json` serves a host-root start (`README.md`, "Permissions"). The
 compute tinkers are Claude Code, as before (`procedures/tinkers.md`).
 
@@ -253,7 +254,7 @@ needed (`procedures/monitoring.md`). What wakes the agent differs per platform:
 
 | platform | how to run `ae-watch` and `ae-topup` | status |
 |---|---|---|
-| Claude Code | `ae-watch`: background task; its exit wakes the agent. `ae-topup`: background task; it runs until stopped, read its output at each event | existing behaviour |
+| Claude Code | `ae-watch`: background task; its exit wakes the agent. Run `ae-topup` in an attended terminal | existing watcher behaviour |
 | Codex | attended mode: the owner runs the command in a terminal and relays its line | Codex background terminals exist, but no documentation says that their exit starts a turn |
 | Antigravity CLI | background task, after the check below | the CLI changelog (v1.5.10) says a finished background task wakes the agent; not verified here |
 | Antigravity App, IDE | attended mode | wake on exit not documented |
@@ -293,8 +294,9 @@ Never let the agent poll instead (a loop of `ae status` or `ae-watch --once` cal
 1. In the old session: invoke `ae-handover` (Codex, Antigravity) or say *"Write a handover"*
    (Claude Code). The agent updates FINDINGS, STATE and CHECKLIST, records which watcher still
    runs, writes the handover and commits the workspace (`procedures/memory.md`).
-2. Stop the old session. Stop its background watcher, or keep exactly one watcher and say where
-   it runs.
+2. Stop the old session. Record any watcher or top-up process that remains and where it runs
+   (`procedures/memory.md`). Reconcile ambiguous top-up submissions before starting a new writer
+   (`procedures/submission.md`).
 3. Start the new platform as above and say *"Resume the research workspace `research/<name>/`."*
    It reads `agent.md`, runs `ae bootstrap`, and reads the handover, STATE and CHECKLIST.
 
@@ -303,28 +305,53 @@ the next session starts from `agent.md`, `ae bootstrap`, the workspace documents
 
 ## Host-root start
 
-Only for Codex started at the host root, or Antigravity opened on the host folder alone. Run this
-once from the host root. It creates
+Use a host router when starting Codex at the host root or opening the host folder alone in
+Antigravity. With owner approval, `ae init --instructions=agents` installs this router while
+creating or completing a workspace. Use `--instructions=both` if the host also needs a Claude
+pointer. Run this manual alternative from the host root to install the router by itself. It creates
 `AGENTS.md` only when none exists, never changes an existing one, and keeps the new file out of
 git:
 
 <!-- host-agents-install: tests/test_platforms.py runs this block -->
 ```bash
-template=slurm-agentic-engineering/templates/AGENTS.md
-if [ -e AGENTS.md ] || [ -L AGENTS.md ]; then
-  echo "AGENTS.md exists: left unchanged. Add the routing from $template yourself."
-elif [ ! -f "$template" ]; then
-  echo "not installed: no $template here (run this from the host root)" >&2
-else
-  exclude="$(git rev-parse --git-path info/exclude)"
-  mkdir -p "$(dirname "$exclude")"
-  grep -qxF '/AGENTS.md' "$exclude" 2>/dev/null || printf '%s\n' '/AGENTS.md' >> "$exclude"
-  cp "$template" AGENTS.md && echo "installed AGENTS.md (git-excluded)"
-fi
-git status --porcelain -- AGENTS.md
+(
+  template=slurm-agentic-engineering/templates/AGENTS.md
+  if [ -e AGENTS.md ] || [ -L AGENTS.md ]; then
+    echo "AGENTS.md exists: left unchanged. Add the routing from $template yourself."
+    exit 0
+  fi
+  if [ ! -r "$template" ]; then
+    echo "not installed: no readable $template here (run this from the host root)" >&2
+    exit 1
+  fi
+  for key in $(compgen -e); do
+    case "$key" in GIT_CONFIG_NOSYSTEM|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM) ;; GIT_*) unset "$key";; esac
+  done
+  root="$(git rev-parse --show-toplevel)" && [ "$(cd "$root" && pwd -P)" = "$(pwd -P)" ] || {
+    echo "not installed: run from the host Git root" >&2
+    exit 1
+  }
+  common="$(git rev-parse --git-common-dir)" && [ -n "$common" ] || exit 1
+  info="$(cd "$common" && pwd -P)/info" || exit 1
+  exclude="$info/exclude"
+  if [ -L "$info" ] || [ -L "$exclude" ] || { [ -e "$exclude" ] && [ ! -f "$exclude" ]; }; then
+    echo "not installed: host Git info and exclude must be local, regular paths" >&2
+    exit 1
+  fi
+  mkdir -p "$info" || exit 1
+  if ! grep -qxF '/AGENTS.md' "$exclude" 2>/dev/null; then
+    printf '\n%s\n' '/AGENTS.md' >> "$exclude" || exit 1
+  fi
+  git check-ignore -q -- AGENTS.md || {
+    echo "not installed: Git does not exclude AGENTS.md" >&2
+    exit 1
+  }
+  (set -C; cat "$template" > AGENTS.md) || exit 1
+  echo "installed AGENTS.md (git-excluded)"
+)
 ```
 
-Run it with bash (`bash -c '...'` from fish). The last line must print nothing. With a renamed
+Run it with bash (`bash -c '...'` from fish). After installation, `git status --porcelain -- AGENTS.md` must print nothing. With a renamed
 harness directory, set `template` to its path. Keep the file
 out of git: a committed host `AGENTS.md` would make the tree dirty until committed, change the
 code id of later runs (new pinned worktrees, finished phases not reused), and reach the compute
@@ -341,8 +368,6 @@ The host `AGENTS.md` names the skill files, so the agent can read one when the o
   (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, items D2 and D3).
 - A qualified automatic wake-up of a Codex session, or of an Antigravity App or IDE session, when
   a watcher exits. Attended mode replaces it (item D9).
-- An `ae init` option that writes `AGENTS.md`: `ae init` writes only the Claude `CLAUDE.md`
-  (without `--no-claude-md`). Install the host `AGENTS.md` by hand as above (item D13).
 - Hooks, MCP servers, Codex rules and project configuration files: none is needed, and none is
   shipped.
 

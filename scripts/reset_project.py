@@ -13,7 +13,8 @@ Safe by construction:
   * Backs up every file it is about to overwrite to <workspace>/.reset-backups/<UTC stamp>/<path>.
   * Idempotent: a file already identical to its template is left alone (no backup, no write), so
     a second run is a no-op. Works from a dirty git tree (git is only read, to find workspaces).
-  * All or nothing: the whole plan is checked first; if any check fails, nothing is written.
+  * Check the workspace plan before applying it. Explicit instruction modes can update the
+    host Git exclude file before installing AGENTS.md.
   * Refuses symlinks, any destination outside the workspace, and a workspace that is the host
     repository root, is inside the harness, or contains the harness.
 
@@ -45,6 +46,7 @@ import datetime as dt
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -352,7 +354,16 @@ class Plan:
             open(keep, "a").close()
 
 
-def claude_pointer(target):
+def describe_host_binding(text, target):
+    prefix = shlex.quote(target)
+    note = (f"Run every fresh harness command with `AE_REPO={prefix}`, including commands printed "
+            "by bootstrap, and calls to ae-watch, ae-capacity and ae-topup.")
+    lines = text.splitlines(keepends=True)
+    # Put the note below the title without changing the Claude import or Antigravity include.
+    return "".join(lines[:2]) + note + "\n\n" + "".join(lines[2:])
+
+
+def claude_pointer(target, explicit=False):
     """Host-root CLAUDE.md text with the real relative path to agent.md."""
     agent = os.path.join(HARNESS, "agent.md")
     rel = os.path.relpath(agent, target).replace(os.sep, "/")
@@ -362,8 +373,84 @@ def claude_pointer(target):
         text = f.read()
     ae = os.path.relpath(os.path.join(HARNESS, "bin", "ae"), target).replace(os.sep, "/")
     ae = os.path.join(HARNESS, "bin", "ae") if ae.startswith("..") else "./" + ae
+    if explicit:
+        command = shlex.quote(ae)
+        ae = command if os.path.dirname(HARNESS) == target else f"AE_REPO={shlex.quote(target)} {command}"
+        rel = rel.replace(" ", r"\ ")
     text = text.replace("./slurm-agentic-engineering/bin/ae", ae)   # the bootstrap line
-    return text.replace("slurm-agentic-engineering/agent.md", rel), rel
+    rendered = text.replace("slurm-agentic-engineering/agent.md", rel)
+    if explicit and os.path.dirname(HARNESS) != target:
+        rendered = describe_host_binding(rendered, target)
+    return rendered, rel
+
+
+def agents_pointer(target):
+    """Render the host router, preserving the shell quoting and Antigravity include."""
+    rel = os.path.relpath(HARNESS, target).replace(os.sep, "/")
+    external = rel == ".." or rel.startswith("../")
+    prefix = HARNESS if external else rel
+    ae = shlex.quote(("" if external else "./") + f"{prefix}/bin/ae")
+    if os.path.dirname(HARNESS) != target:
+        ae = f"AE_REPO={shlex.quote(target)} {ae}"
+    agent = f"{prefix}/agent.md"
+    link = f"<{agent}>" if re.search(r"[\s()]", agent) else agent
+    with open(os.path.join(HARNESS, "templates", "AGENTS.md"), encoding="utf-8") as template:
+        text = template.read()
+    placeholders = {
+        "./slurm-agentic-engineering/bin/ae": ae,
+        "](slurm-agentic-engineering/agent.md)": f"]({link})",
+        "slurm-agentic-engineering/": f"{prefix}/",
+    }
+    pattern = "|".join(re.escape(token) for token in placeholders)
+    rendered = re.sub(pattern, lambda match: placeholders[match.group()], text)
+    return describe_host_binding(rendered, target) if os.path.dirname(HARNESS) != target else rendered
+
+
+def host_git_environment():
+    return {key: value for key, value in os.environ.items()
+            if not key.startswith("GIT_") or key in {"GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"}}
+
+
+def prepare_agents(target):
+    dst = os.path.join(target, "AGENTS.md")
+    if os.path.lexists(dst):
+        return None
+    git = ["git", "-C", target]
+    env = host_git_environment()
+    top = subprocess.check_output(git + ["rev-parse", "--show-toplevel"], text=True, env=env).rstrip("\n")
+    if os.path.realpath(top) != target:
+        raise ValueError("install AGENTS.md at the host Git root")
+    tracked = subprocess.check_output(git + ["ls-files", "-z", "--", "AGENTS.md"], env=env)
+    if tracked:
+        raise ValueError("AGENTS.md is tracked; restore or manage it in the host repository")
+    common = subprocess.check_output(git + ["rev-parse", "--git-common-dir"], text=True, env=env).rstrip("\n")
+    if not common:
+        raise ValueError("cannot resolve the host Git common directory")
+    info = os.path.join(os.path.realpath(os.path.join(target, common)), "info")
+    exclude = os.path.join(info, "exclude")
+    if (os.path.islink(info) or os.path.islink(exclude)
+            or (os.path.exists(exclude) and not os.path.isfile(exclude))):
+        raise ValueError("host Git info and exclude must be local, regular paths")
+    return dst, exclude, agents_pointer(target)
+
+
+def install_agents(target, prepared):
+    dst, exclude, text = prepared
+    os.makedirs(os.path.dirname(exclude), exist_ok=True)
+    fd = os.open(exclude, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o666)
+    with os.fdopen(fd, "a+b") as file:
+        file.seek(0)
+        if b"/AGENTS.md" not in file.read().splitlines():
+            file.write(b"\n/AGENTS.md\n")
+    if subprocess.run(["git", "-C", target, "check-ignore", "-q", "--", "AGENTS.md"],
+                      env=host_git_environment()).returncode:
+        raise ValueError("host Git does not exclude AGENTS.md")
+    try:
+        with open(dst, "x", encoding="utf-8") as file:
+            file.write(text)
+    except FileExistsError:
+        # An owner file appeared after preflight.
+        return
 
 
 def resolve_workspace(target, workspace, adopt=True, spec_inside=False):
@@ -482,7 +569,7 @@ def build(a, target, workspace, others, stamp, apply, spec=None):
 
     claude_note = None
     if not a.no_claude_md:
-        text, rel = claude_pointer(target)
+        text, rel = claude_pointer(target, explicit=a.instructions is not None)
         dst = os.path.join(target, "CLAUDE.md")
         if os.path.islink(dst):
             plan.errors.append(f"refusing symlink {dst}")
@@ -497,8 +584,11 @@ def build(a, target, workspace, others, stamp, apply, spec=None):
         else:
             plan.note("create", dst, f"points at @{rel}")
             if apply:
-                with open(dst, "w") as f:
-                    f.write(text)
+                try:
+                    with open(dst, "x") as f:
+                        f.write(text)
+                except FileExistsError:
+                    pass
 
     return plan, claude_note
 
@@ -513,10 +603,17 @@ def main(argv=None):
     mode.add_argument("--apply", action="store_true", help="perform the plan")
     ap.add_argument("--missing-only", action="store_true", help="only create what does not exist")
     ap.add_argument("--no-config", action="store_true", help="do not create project/config.sh")
-    ap.add_argument("--no-claude-md", action="store_true", help="do not create the host-root CLAUDE.md")
+    instructions = ap.add_mutually_exclusive_group()
+    instructions.add_argument("--no-claude-md", action="store_true", help="do not create the host-root CLAUDE.md")
+    instructions.add_argument("--instructions", choices=("none", "agents", "claude", "both"),
+                              help="host instruction files to create (ae init only)")
     ap.add_argument("--spec", help="the owner's research specification: keep a verbatim copy in "
                     "project/owner/ (with --missing-only; a relative path is relative to --target)")
     a = ap.parse_args(argv)
+    if a.instructions and not a.missing_only:
+        ap.error("--instructions is for creating a workspace (ae init)")
+    if a.instructions is not None:
+        a.no_claude_md = a.instructions in ("none", "agents")
     if a.spec and not a.missing_only:
         print("reset_project: --spec is for creating a workspace (ae init); a reset never takes one", file=sys.stderr)
         return 2
@@ -557,6 +654,19 @@ def main(argv=None):
     # Check the whole plan first; write only when every check passed.
     plan, claude_note = build(a, target, workspace, others, stamp, apply=False, spec=spec)
     plan.errors[:0] = pre
+    agents_note = None
+    if not plan.errors and a.instructions in ("agents", "both"):
+        try:
+            prepared = prepare_agents(target)
+            if prepared:
+                if a.apply:
+                    install_agents(target, prepared)
+                agents_note = "  AGENTS.md: git-excluded host router" if a.apply else "  AGENTS.md: would create git-excluded host router"
+            else:
+                agents_note = "  AGENTS.md: keeping existing host file"
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"reset_project: could not prepare host instructions: {error}", file=sys.stderr)
+            return 2
     if a.apply and not plan.errors:
         plan, claude_note = build(a, target, workspace, others, stamp, apply=True, spec=spec)
 
@@ -575,12 +685,14 @@ def main(argv=None):
         print(f"  {kind:9} {shown(path)}{('  (' + why + ')') if why else ''}")
     if claude_note:
         print(claude_note)
+    if agents_note:
+        print(agents_note)
     if spec and not plan.errors:
         print(f"  spec:      {shown(spec[0])} -> {spec[1]} (verbatim)"
               + (f"; the owner's {SPEC_ADOPTABLE} stays as written" if spec[2] else ""))
     if any(k == "reset" for k, _, _ in plan.actions) and not plan.errors:
         print(f"  backups:   {shown(plan.backup_root)}" + ("" if a.apply else " (would be written)"))
-    if os.path.isdir(os.path.join(target, ".git")):
+    if a.instructions not in ("agents", "both") and os.path.isdir(os.path.join(target, ".git")):
         print("  note:      git is only read (to find workspaces); a dirty tree is fine and stays as it was")
     for e in plan.errors:
         print(f"  ERROR     {e}", file=sys.stderr)

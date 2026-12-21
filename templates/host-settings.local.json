@@ -9,10 +9,6 @@
       "Bash(./slurm-agentic-engineering/bin/ae-capacity *)",
       "Bash(slurm-agentic-engineering/bin/ae-topup *)",
       "Bash(./slurm-agentic-engineering/bin/ae-topup *)",
-      "Bash(bash slurm-agentic-engineering/tests/*)",
-      "Bash(python3 slurm-agentic-engineering/tests/*)",
-      "Bash(PYTHONDONTWRITEBYTECODE=1 bash slurm-agentic-engineering/tests/*)",
-      "Bash(PYTHONDONTWRITEBYTECODE=1 python3 slurm-agentic-engineering/tests/*)",
       "Bash(git status)",
       "Bash(git log)",
       "Bash(git diff)",
@@ -21,7 +17,21 @@
       "Bash(git diff *)",
       "Bash(bash -n *)",
       "Bash(date)",
-      "Bash(date *)"
+      "Bash(date *)",
+      "Bash(bash slurm-agentic-engineering/tests/test-preamble.sh)",
+      "Bash(bash slurm-agentic-engineering/tests/test-cli.sh)",
+      "Bash(python3 slurm-agentic-engineering/tests/test_reset_project.py)",
+      "Bash(python3 slurm-agentic-engineering/tests/test_migrate_workspace.py)",
+      "Bash(bash slurm-agentic-engineering/tests/test-workspace.sh)",
+      "Bash(bash slurm-agentic-engineering/tests/test-e2e-local.sh)",
+      "Bash(bash slurm-agentic-engineering/tests/test-context.sh)",
+      "Bash(python3 slurm-agentic-engineering/tests/test_platforms.py)",
+      "Bash(bash slurm-agentic-engineering/tests/run-all.sh)",
+      "Bash(bash slurm-agentic-engineering/tests/check-offline-phase.sh)",
+      "Bash(python3 slurm-agentic-engineering/tests/test_worker_runner.py)",
+      "Bash(python3 slurm-agentic-engineering/tests/test_watch_delivery.py)",
+      "Bash(python3 slurm-agentic-engineering/tests/test_topup_recovery.py)",
+      "Bash(python3 slurm-agentic-engineering/tests/test_babel_guard.py)"
     ]
   }
 }

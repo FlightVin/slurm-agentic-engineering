@@ -34,22 +34,55 @@ change.
    criteria before you use the change for real work. At minimum,
    `ae submit ae-smoke && ae submit ae-smoke-dep --after ae-smoke`, then `ae harvest`, must yield
    `artifacts/results/ae-smoke-dep/chain.json` with `"ran_after_parent": true`. Also run the
-   self-tests once on every new cluster. `tests/test-babel-integration.sh` runs a complete
-   end-to-end check on the `general` pool in throwaway workspaces
-   (`IT_PARTITION=general IT_QOS=normal bash tests/test-babel-integration.sh`).
+   self-tests once on every new cluster. See "Live qualification" for a separately approved
+   run on disposable fixtures. Record its scope and evidence before using the change.
 5. Running jobs do not change: each job script inlines the preamble at submit time. `ae` copies
    `lib/standby.sh` and the tinker files again on the next `ae pool` / `ae tinker`.
 6. Record every harness change in `logs/IMPLEMENTATION-LOG.md`: date, symptom, cause, change,
-   harness commit, verification, and the rule that follows. Each passing self-test run (step 4,
-   or `procedures/first-run.md` step 8) records the harness commit it ran with. Outside a study
-   there is no log: put the record in the harness commit message, and end the message of an
-   engine change with the line `Babel-self-tests: due` on its own. At its start, a study session
+   harness commit, verification, and the rule that follows. Each passing self-test run records the full harness SHA it ran with, captured as in
+   `procedures/first-run.md` step 8. Outside a study
+   there is no log: put the record in the harness commit message, and add the trailer
+   `Babel-self-tests: due` at the end of an engine change message, after a blank line. At its start, a study session
    runs
-   `git -C <harness> log -E --grep='^Babel-self-tests: due$' --format='%h %s' <last>..HEAD`,
-   where `<last>` is the harness commit of the last passing self-test run in its log (without
-   one, leave out `<last>..`). If this lists a commit, the session runs step 4 before real work.
+   the Bash check below. Set `harness` to the harness path. Set `last` to the recorded SHA of
+   the last passing run for this site and the required pools, or leave it empty. If Git cannot
+   verify that SHA as an ancestor, check the whole current history.
+
+   <!-- babel-self-test-check: tests/test_platforms.py runs this block -->
+   ```bash
+   (
+     set -o pipefail
+     range=HEAD
+     if [[ "${last:-}" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]] &&
+        git -C "$harness" merge-base --is-ancestor "$last" HEAD; then
+       range="$last..HEAD"
+     fi
+     git -C "$harness" log --format='%H%x09%(trailers:key=Babel-self-tests,valueonly,separator=%x1f)%x09%s' "$range" |
+       awk -F '\t' '$2 ~ /(^|\037)due(\037|$)/ { print $1, $3 }'
+   )
+   ```
+
+   If it lists a commit, run step 4 before real work. Treat an error as an incomplete check.
    Update `docs/`, `procedures/` and `agent.md` when behaviour changes. Keep each rule in one
    place: agent.md holds the rules that apply at every moment; a procedure holds the steps of one
    activity; section 11 of agent.md routes to each procedure with its trigger.
 7. Never change a harness file to make a result look better. Never weaken a guard (pinning,
    dirty-tree refusal, harvest cap, tinker permissions) without the owner's instruction.
+
+## Live qualification
+
+Ordinary harness maintenance uses the offline suites. A separate live run requires explicit
+owner approval of the host, resources, test scope and budget before any cluster contact. Record
+that approval and any limits in the run record. Use a private clone and disposable fixtures
+outside all study workspaces. Follow the approved partition, account, node and QoS boundaries
+and confirm effective scheduler requests before submission. Match actual allocation metadata
+before running a workload or starting a step. Stop if any of these checks is inconclusive.
+
+The operator opts in to `tests/test-babel-integration.sh` with `--live`. Use it only after the
+site and owner independently confirm the account and exact non-reserved test node. Set `IT_POLICY_FILE` to a
+private JSON file with the Unix `user`, personal default Slurm `account`, approved `node` and
+`site_placement_verified: true`. The guard checks these inputs against live scheduler metadata.
+An inconclusive check blocks submission. The fixture uses Bash and Python 3.8 or later.
+`IT_WAIT_SECONDS` sets a shared deadline for queue and execution checks. The run prints its
+private manifest path. Limit cleanup to resources created by this run. Verify the outcome. Production study
+approvals still follow `docs/PLATFORMS.md`.

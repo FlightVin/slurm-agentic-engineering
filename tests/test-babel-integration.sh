@@ -1,80 +1,157 @@
 #!/usr/bin/env bash
-# End-to-end integration test on the real cluster (default: Babel). Submits REAL jobs.
-#
-# It builds a throwaway host repository with this harness inside, a bare git remote and a clone on
-# the cluster, and two research workspaces. Then it runs, with the real `ae`:
-#   ws-a: it-gpu (1 GPU, general pool, a small CUDA saxpy) and it-dep (--after it-gpu);
-#   ws-b: it-gpu with the same commit and the same recipe, to prove isolation.
-# It waits with ae-watch / ae wait, harvests, and checks: completion in Slurm, pool and QOS,
-# commit pinning, the GPU result, chaining, file placement in each workspace, separate remote
-# roots, git cleanliness, and that nothing was written into the harness. Cost: three 1-GPU jobs
-# of a few seconds each on the non-preemptible general pool (normal QOS).
-# It removes everything it created on the cluster (set IT_KEEP_REMOTE=1 to keep it).
-#
-# Usage: bash tests/test-babel-integration.sh            (needs: ssh <host> with ControlMaster)
-#   IT_HOST=babel  IT_PARTITION=general  IT_QOS=normal  IT_WAIT_HOURS=4  IT_KEEP=1 (keep local files)
+# Opt-in Babel integration. Four submissions, one GPU per job, five minutes each.
+# Two may be queued concurrently and one depends on the other. Requested total: 20 GPU-minutes.
+# No standby, autoscheduling, requeue, reservations, or preempt tests.
+# Usage: IT_POLICY_FILE=/private/verified.json bash tests/test-babel-integration.sh --live
 set -uo pipefail
+if [ "$#" -ne 1 ] || { [ "$1" != --live ] && { [ "$1" != --live-child ] || [ -z "${AE_IT_DEADLINE:-}" ]; }; }; then
+    echo "Babel integration requires --live and separate owner approval (procedures/harness.md)" >&2
+    exit 2
+fi
 H="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-HOSTA="${IT_HOST:-babel}"; PART="${IT_PARTITION:-general}"; QOS="${IT_QOS:-normal}"
-WAITH="${IT_WAIT_HOURS:-4}"
-RUN="it-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-T=$(cd "$(mktemp -d)" && pwd -P)
+[ "${IT_HOST:-babel}" = babel ] && [ "${IT_PARTITION:-general}" = general ] &&
+    [ "${IT_QOS:-normal}" = normal ] || { echo "fixture requires babel general/normal" >&2; exit 2; }
+[ -n "${IT_POLICY_FILE:-}" ] && [ -f "$IT_POLICY_FILE" ] && [ ! -L "$IT_POLICY_FILE" ] ||
+    { echo "fixture requires a private, independently verified IT_POLICY_FILE" >&2; exit 2; }
+WAIT="${IT_WAIT_SECONDS:-600}"
+[[ "$WAIT" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$WAIT))" -gt 0 ] && [ "$((10#$WAIT))" -le 900 ] ||
+    { echo "fixture requires IT_WAIT_SECONDS between 1 and 900" >&2; exit 2; }
+if [ "$1" = --live ]; then
+    exec python3 "$H/tests/integration/babel_guard.py" bound-run "${BASH_SOURCE[0]}" "$WAIT" --live
+fi
+[[ "$AE_IT_DEADLINE" =~ ^[0-9]+$ ]] || exit 2
+DEADLINE="$AE_IT_DEADLINE"
+for key in $(compgen -e); do case "$key" in GIT_*|AE_*) unset "$key";; esac; done
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file:ssh
+har_status=$(git -C "$H" status --porcelain --untracked-files=no) || exit 2
+[ -z "$har_status" ] ||
+    { echo "fixture requires clean tracked harness inputs" >&2; exit 2; }
+HARNESS_SHA=$(git -C "$H" rev-parse HEAD) || exit 2
+umask 077
+T=$(mktemp -d /tmp/ae-it.XXXXXXXX) || exit 2
+T=$(cd "$T" && pwd -P) || exit 2
+printf "private fixture manifest directory: %s\n" "$T"
+policy_user=$(python3 "$H/tests/integration/babel_guard.py" snapshot-policy "$IT_POLICY_FILE" "$T/policy.json") || exit 2
 . "$H/tests/lib.sh"
-rsh() { ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$HOSTA" "$@"; }
+export GIT_TERMINAL_PROMPT=0
+AE_IT_REAL_SSH=$(command -v ssh) || exit 2
+AE_IT_REAL_SCP=$(command -v scp) || exit 2
+PYTHON=$(command -v python3) || exit 2
+export AE_IT_REAL_SSH AE_IT_REAL_SCP
+export AE_IT_SOCKET="$T/m"
+OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ForwardAgent=no
+      -o ClearAllForwardings=yes -o PermitLocalCommand=no -o ConnectTimeout=8
+      -o ServerAliveInterval=8 -o ServerAliveCountMax=2 -o ControlMaster=no -o "ControlPath=$AE_IT_SOCKET")
+rsh() {
+    local command
+    command=$("$PYTHON" "$H/tests/integration/babel_ssh.py" clean-remote "$*") || return 2
+    "$AE_IT_REAL_SSH" -n -T "${OPTS[@]}" babel "$command"
+}
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
+left() {
+    local remain=$(( DEADLINE - $(date +%s) ))
+    [ "$remain" -gt 0 ] || { echo "fixture deadline reached" >&2; return 1; }
+    echo "$remain"
+}
 
-P="$T/ae-$RUN"                      # host repository; its name makes the remote roots unique
+HOSTA=babel; PART=general; QOS=normal
+P="$T/project"; export AE_REPO="$P"
 HC="$P/slurm-agentic-engineering"; AE="$HC/bin/ae"
 WA="$P/research/ws-a"; WB="$P/research/ws-b"
-REMOTE_BASE="ae-it/$RUN"            # relative to the cluster home
-RRA=""; RRB=""                      # each workspace's AE_REMOTE_ROOT, relative to the cluster home (read after init)
-
-CLEAN_REMOTE=0                      # set once this run owns the remote paths it may remove
+AE_IT_ROOT=""; GUARD_READY=0; export AE_IT_ROOT
 cleanup() {
-    for w in research/ws-a research/ws-b; do
-        [ -f "$P/$w/logs/LEDGER.jsonl" ] || continue
-        for e in it-gpu it-dep; do "$AE" -w "$w" cancel "$e" >/dev/null 2>&1; done
-    done
-    if [ "${IT_KEEP_REMOTE:-0}" != 1 ] && [ "$CLEAN_REMOTE" = 1 ]; then
-        local d dirs="\"\$HOME/$REMOTE_BASE\""
-        for d in "$RRA" "$RRB"; do case "$d" in ae/ae-$RUN-*) dirs="$dirs \"\$HOME/$d\"";; esac; done
-        # rmdir only the parents this run created, and only when they are empty
-        local parents="\"\$HOME/ae-it\""; [ "${HAD_AE:-1}" = 0 ] && parents="$parents \"\$HOME/ae\""
-        case "$RUN" in it-[0-9]*) rsh "rm -rf $dirs; rmdir $parents 2>/dev/null; true";; esac
-        log "removed cluster files: $dirs"
+    local result=$?
+    trap - EXIT INT TERM HUP
+    if [ -n "$AE_IT_ROOT" ]; then
+        if [ "$GUARD_READY" = 1 ]; then
+            if ! rsh "python3 '$AE_IT_ROOT/guard.py' cleanup" > "$T/cleanup.log" 2>&1; then
+                log "cleanup unresolved; see $T/cleanup.log and remote fixture $AE_IT_ROOT"
+                result=2
+            fi
+        else
+            owner="${AE_IT_ROOT##*/}"
+            rsh "test \"\$(cat '$AE_IT_ROOT/run-owner')\" = '$owner' &&
+                 rm -f '$AE_IT_ROOT/guard.py' '$AE_IT_ROOT/policy.json' '$AE_IT_ROOT/deadline' '$AE_IT_ROOT/run-owner' &&
+                 rmdir '$AE_IT_ROOT'" > "$T/cleanup.log" 2>&1 ||
+                { log "fixture setup residue: $AE_IT_ROOT"; result=2; }
+        fi
     fi
-    if [ "${IT_KEEP:-0}" = 1 ]; then log "kept local files: $T"; else rm -rf "$T"; fi
+    "$AE_IT_REAL_SSH" "${OPTS[@]}" -O exit babel >/dev/null 2>&1 || true
+    log "local fixture and manifest: $T"
+    exit "$result"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+alias_user=$("$AE_IT_REAL_SSH" -G "${OPTS[@]}" babel 2>/dev/null | awk '$1 == "user" {print $2}') || exit 2
+[ "$alias_user" = "$policy_user" ] || { echo "Babel SSH alias selects an unapproved user" >&2; exit 2; }
+"$AE_IT_REAL_SSH" -o ControlMaster=yes -o ControlPersist=30 "${OPTS[@]}" -T -N -f babel ||
+    { echo "cannot open private SSH connection" >&2; exit 2; }
+actual_user=$(rsh 'id -un') || exit 2
+[ "$actual_user" = "$policy_user" ] || { echo "Babel effective user differs from fixture policy" >&2; exit 2; }
+remote_home=$(rsh 'printf "%s" "$HOME"') || exit 2
+[[ "$remote_home" =~ ^/[A-Za-z0-9_./-]+$ ]] && [[ "$remote_home" != *..* ]] ||
+    { echo "unusable remote home for this fixture" >&2; exit 2; }
+AE_IT_ROOT="$remote_home/${T##*/}"
+printf 'harness=%s\nremote=%s\ndeadline=%s\n' "$HARNESS_SHA" "$AE_IT_ROOT" "$DEADLINE" >"$T/manifest"
+rsh "umask 077; mkdir '$AE_IT_ROOT' &&
+     printf '%s\n' '${T##*/}' > '$AE_IT_ROOT/run-owner' &&
+     printf '%s\n' '$DEADLINE' > '$AE_IT_ROOT/deadline'" || exit 2
+# Stage only the committed public harness inputs that the fixture exercises.
+mkdir -p "$HC" "$T/bin" || exit 2
+git -C "$H" archive "$HARNESS_SHA" -- bin lib scripts templates selftest config.example.sh tests/integration |
+    tar xf - -C "$HC" || exit 2
+"$AE_IT_REAL_SCP" "${OPTS[@]}" "$HC/tests/integration/babel_guard.py" "babel:$AE_IT_ROOT/guard.py" &&
+    "$AE_IT_REAL_SCP" "${OPTS[@]}" "$T/policy.json" "babel:$AE_IT_ROOT/policy.json" || exit 2
+GUARD_READY=1
+rsh "python3 '$AE_IT_ROOT/guard.py' preflight" || exit 2
 
-log "run $RUN on $HOSTA ($PART/$QOS); local files in $T"
-rsh true || { echo "cannot reach $HOSTA over ssh"; exit 2; }
-HAD_AE=$(rsh 'test -e "$HOME/ae" && echo 1 || echo 0')
-rsh 'test -e "$HOME/ae-it"' && { echo "~/ae-it exists on $HOSTA; this test only creates it"; exit 2; }
-CLEAN_REMOTE=1
+printf '#!/bin/bash\nexec %q %q "$@"\n' "$PYTHON" "$HC/tests/integration/babel_ssh.py" >"$T/bin/ssh"
+printf '#!/bin/bash\nexec %q ' "$AE_IT_REAL_SCP" >"$T/bin/scp"
+printf '%q ' "${OPTS[@]}" >>"$T/bin/scp"
+printf '"$@"\n' >>"$T/bin/scp"
+chmod u+x "$T/bin/ssh" "$T/bin/scp" || exit 2
+printf -v GIT_SSH_COMMAND '%q' "$T/bin/ssh"
+export GIT_SSH_COMMAND GIT_SSH_VARIANT=ssh
+export PATH="$T/bin:$PATH"
 
-echo "== build the host repository, its remote and the cluster clone"
-rsh "mkdir -p \"\$HOME/$REMOTE_BASE\" && git init -q --bare \"\$HOME/$REMOTE_BASE/origin.git\"" || exit 2
-mkdir -p "$P"; git -C "$P" init -q -b it-study
-cp "$H/tests/integration/gpu_saxpy.py" "$P/gpu_saxpy.py"
-echo "# integration-test host repository" > "$P/README.md"
-git -C "$P" add -A && $G -C "$P" commit -q -m "integration test code"
-git -C "$P" remote add origin "$HOSTA:$REMOTE_BASE/origin.git"
+RRA="$AE_IT_ROOT/workspace-a"; RRB="$AE_IT_ROOT/workspace-b"
+rsh "git init --template= -q --bare '$AE_IT_ROOT/origin.git'" || exit 2
+git -C "$P" init --template= -q -b it-study || exit 2
+cp "$HC/tests/integration/gpu_saxpy.py" "$P/gpu_saxpy.py" || exit 2
+echo "# Babel integration fixture" > "$P/README.md"
+git -C "$P" add -- gpu_saxpy.py README.md && $G -C "$P" commit -q -m "integration test code" || exit 2
+origin="babel:$AE_IT_ROOT/origin.git"
+git -C "$P" remote add origin "$origin" || exit 2
+[ "$(git -C "$P" remote get-url origin)" = "$origin" ] &&
+    [ "$(git -C "$P" remote get-url --push origin)" = "$origin" ] || exit 2
 git -C "$P" push -q origin it-study || exit 2
-rsh "git clone -q -b it-study \"\$HOME/$REMOTE_BASE/origin.git\" \"\$HOME/$REMOTE_BASE/clone\"" || exit 2
-mkdir -p "$HC"
-(cd "$H" && git ls-files -co --exclude-standard -z | xargs -0 tar cf -) | tar xf - -C "$HC"
-echo "slurm-agentic-engineering/" >> "$P/.git/info/exclude"
+rsh "git clone --template= -q -b it-study '$AE_IT_ROOT/origin.git' '$AE_IT_ROOT/clone'" || exit 2
+mkdir -p "$P/.git/info" && printf '%s\n' '/slurm-agentic-engineering/' >> "$P/.git/info/exclude" || exit 2
 hc_before=$(tree_sum "$HC")
-
 echo "== create two workspaces (from different working directories) and commit them"
 (cd "$HC" && "$AE" -w research/ws-a init --no-claude-md) >/dev/null || exit 1
 (cd / && "$AE" -w research/ws-b init --no-claude-md) >/dev/null || exit 1
 for w in "$WA" "$WB"; do
-    printf "AE_HOST=\"%s\"; AE_REMOTE_REPO='\$HOME/%s/clone'; AE_BRANCH=\"it-study\"\n" "$HOSTA" "$REMOTE_BASE" >> "$w/project/config.sh"
+    remote_workspace="$RRA"
+    [ "$w" != "$WB" ] || remote_workspace="$RRB"
+    cat >>"$w/project/config.sh" <<EOF
+AE_HOST=babel
+AE_REMOTE_REPO='$AE_IT_ROOT/clone'
+AE_REMOTE_ROOT='$remote_workspace'
+AE_BRANCH=it-study
+AE_PARTITION=general
+AE_QOS_GPU=normal
+AE_PARTITION_GEN=
+AE_QOS_GEN=
+AE_DBG_POOL=0
+AE_DBG_CPU_POOL=0
+AE_DBG_GEN_POOL=0
+AE_SIGNAL=B:USR1@120
+EOF
     cat > "$w/artifacts/exp/it-gpu.sh" <<EOF
 #!/usr/bin/env bash
-#EXP gpus=1 cpus=1 time=00:10:00 part=$PART
+#EXP gpus=1 cpus=1 time=00:05:00 part=$PART
 # HYPOTHESIS: none -- integration test. A small CUDA job runs at the pinned commit on the
 # $PART pool and leaves a marker for its dependent on a project path.
 export IT_DIR="\$AE_ROOT/it"
@@ -87,50 +164,60 @@ phase gpu "test -s \$AE_RESULTS/gpu.json" '
     mv "\$AE_RESULTS/gpu.tmp" "\$AE_RESULTS/gpu.json"
 '
 phase marker "test -s \$IT_DIR/\$AE_SHA.gpu" '
-    mkdir -p "\$IT_DIR"; date -u +%s > "\$IT_DIR/\$AE_SHA.gpu"
+    mkdir -p "\$IT_DIR"
+    test -d "/data/user_data/\$(id -un)"
+    printf "%s\n" "\$SLURM_JOB_ID" > "\$IT_DIR/\$AE_SHA.gpu"
 '
 EOF
 done
 cat > "$WA/artifacts/exp/it-dep.sh" <<EOF
 #!/usr/bin/env bash
-#EXP gpus=1 cpus=1 time=00:10:00 part=$PART after=it-gpu
+#EXP gpus=1 cpus=1 time=00:05:00 part=$PART after=it-gpu
 # HYPOTHESIS: none -- integration test. Runs after it-gpu (afterany) and checks its own
 # precondition: the parent's marker on the project path.
 export IT_DIR="\$AE_ROOT/it"
 phase chain "test -s \$AE_RESULTS/chain.json" '
-    [ -s "\$IT_DIR/\$AE_SHA.gpu" ] || { echo "PRECONDITION FAILED: no parent marker"; exit 1; }
+    [ "\$(cat "\$IT_DIR/\$AE_SHA.gpu")" = "\$AE_AFTER_JOBS" ] || { echo "PRECONDITION FAILED: no exact parent marker"; exit 1; }
     printf "{\"ran_after_parent\": true, \"partition\": \"%s\", \"qos\": \"%s\", \"job\": \"%s\"}\n" \\
         "\${SLURM_JOB_PARTITION:-?}" "\${SLURM_JOB_QOS:-?}" "\$SLURM_JOB_ID" > "\$AE_RESULTS/chain.json"
 '
 EOF
 $G -C "$P" add research && $G -C "$P" commit -q -m "research workspaces" && git -C "$P" push -q origin it-study
 expect "the host repository tracks both workspaces" '[ -n "$(git -C "$P" ls-files research/ws-a/.ae-workspace research/ws-b/.ae-workspace | sed -n 2p)" ]'
-RRA=$(cfg "$WA" AE_REMOTE_ROOT); RRA=${RRA#\$HOME/}; RRB=$(cfg "$WB" AE_REMOTE_ROOT); RRB=${RRB#\$HOME/}
-expect "per-workspace remote roots in config" '[[ "$RRA" =~ ^ae/ae-$RUN-ws-a-[0-9a-f]{6}$ ]] && [[ "$RRB" =~ ^ae/ae-$RUN-ws-b-[0-9a-f]{6}$ ]]'
+expect "fixture workspaces use separate owned remote roots" '[ "$(cfg "$WA" AE_REMOTE_ROOT)" = "$RRA" ] && [ "$(cfg "$WB" AE_REMOTE_ROOT)" = "$RRB" ]'
 
 echo "== setup + doctor"
-out=$("$AE" -w research/ws-a setup 2>&1); rc=$?; echo "$out" | grep -E "held|MISSING|repo:|remote:|dirty|uncommitted" | sed 's/^/        /'
-expect "ae setup (ws-a) succeeds; the QOS is held" '[ $rc -eq 0 ] && grep -q "held:    $QOS" <<<"$out"'
-out=$(cd /tmp && "$AE" -w research/ws-b setup 2>&1); expect "ae setup (ws-b) creates its own remote root" 'rsh "test -d \$HOME/$RRB/jobs && test -d \$HOME/$RRA/jobs"'
+for work in research/ws-a research/ws-b; do
+    "$AE" -w "$work" setup > "$T/${work##*/}-setup.log" 2>&1 || exit 1
+done
+rsh "test -d '$RRA/jobs' && test -d '$RRB/jobs'" || exit 1
 
-echo "== submit (from three working directories)"
-oa=$(cd "$HC" && "$AE" -w research/ws-a submit it-gpu 2>&1); ra=$?; echo "$oa" | sed 's/^/        /'
-od=$(cd / && "$AE" -w research/ws-a submit it-dep --after it-gpu 2>&1); rd=$?; echo "$od" | sed 's/^/        /'
-ob=$(cd "$WA/logs" && "$AE" -w research/ws-b submit it-gpu 2>&1); rb=$?; echo "$ob" | sed 's/^/        /'
-expect "three submissions accepted on $PART/$QOS" '[ $ra -eq 0 ] && [ $rd -eq 0 ] && [ $rb -eq 0 ] && ( for o in "$oa" "$od" "$ob"; do grep -q "part=$PART  qos=$QOS  gpus=1" <<<"$o" || exit 1; done )'
-expect "the dependent carries afterany on its parent's job id" 'grep -q "depends on it-gpu -> --dependency=afterany:" <<<"$od"'
-JA=$(ledger_jobid "$WA/logs/LEDGER.jsonl" it-gpu); JD=$(ledger_jobid "$WA/logs/LEDGER.jsonl" it-dep); JB=$(ledger_jobid "$WB/logs/LEDGER.jsonl" it-gpu)
+echo "== submit the general parent and dependent"
+left >/dev/null || exit 1
+oa=$(cd "$HC" && "$AE" -w research/ws-a submit it-gpu) || exit 1
+expect "general parent submitted" 'grep -q "part=general  qos=normal  gpus=1" <<<"$oa"'
+left >/dev/null || exit 1
+od=$(cd / && "$AE" -w "$WA" submit it-dep --after it-gpu) || exit 1
+expect "general dependent submitted" 'grep -q "part=general  qos=normal  gpus=1" <<<"$od"'
+JA=$(ledger_jobid "$WA/logs/LEDGER.jsonl" it-gpu); JD=$(ledger_jobid "$WA/logs/LEDGER.jsonl" it-dep)
+expect "the dependent carries afterany on its parent job" 'grep -q -- "--dependency=afterany:$JA$" <<<"$od"'
 SHA=$(git -C "$P" rev-parse HEAD); KEY=$(grep -o 'code=[0-9a-f]*' <<<"$oa" | cut -d= -f2)
-log "jobs: ws-a it-gpu=$JA it-dep=$JD; ws-b it-gpu=$JB; sha=${SHA:0:7} code=$KEY"
-expect "the ledgers are separate" '! grep -q "\"$JB\"" "$WA/logs/LEDGER.jsonl" && ! grep -q "\"$JA\"" "$WB/logs/LEDGER.jsonl"'
-expect "pinned worktrees exist at the sha in each remote root" '[ "$(rsh "git -C \$HOME/$RRA/code/it-gpu-$KEY rev-parse HEAD")" = "$SHA" ] && [ "$(rsh "git -C \$HOME/$RRB/code/it-gpu-$KEY rev-parse HEAD")" = "$SHA" ]'
-expect "the pinned worktree holds the code and no research workspace" 'rsh "test -f \$HOME/$RRA/code/it-gpu-$KEY/gpu_saxpy.py && test ! -e \$HOME/$RRA/code/it-gpu-$KEY/research"'
 
-echo "== wait (ae-watch for ws-a, ae wait for ws-b; up to ${WAITH} h)"
-ev=$("$HC/bin/ae-watch" -w research/ws-a --interval 30 --max-hours "$WAITH" --suppress-done 'it-' --when-complete 'it-(gpu|dep):2:ws-a' 2>&1)
+echo "== attended watcher with a shared deadline"
+TIME_LEFT=$(left) || exit 1
+ev=$(AE_WATCH_MAX_SECONDS="$TIME_LEFT" AE_WATCH_SSH_TIMEOUT=15 "$HC/bin/ae-watch" -w research/ws-a --interval 5 --suppress-done 'it-' --when-complete 'it-(gpu|dep):2:ws-a') || exit 1
 log "ae-watch: $ev"
-expect "ae-watch reports the ws-a group complete" 'grep -q "ALL-COMPLETE ws-a (2/2)" <<<"$ev" && ! grep -q FAIL <<<"$ev"'
-wb=$(cd "$T" && "$AE" -w research/ws-b wait it-gpu $((WAITH * 3600)) 2>&1); log "ae wait: $(echo $wb)"
+grep -q "ALL-COMPLETE ws-a (2/2)" <<<"$ev" && ! grep -q FAIL <<<"$ev" || exit 1
+left >/dev/null || exit 1
+ob=$(cd "$WA/logs" && "$AE" -w research/ws-b submit it-gpu) || exit 1
+JB=$(ledger_jobid "$WB/logs/LEDGER.jsonl" it-gpu)
+expect "second workspace submits on general/normal" 'grep -q "part=general  qos=normal  gpus=1" <<<"$ob"'
+expect "the ledgers are separate" '! grep -q "\"$JB\"" "$WA/logs/LEDGER.jsonl" && ! grep -q "\"$JA\"" "$WB/logs/LEDGER.jsonl"'
+expect "pinned worktrees exist at the sha in each remote root" '[ "$(rsh "git -C $RRA/code/it-gpu-$KEY rev-parse HEAD")" = "$SHA" ] && [ "$(rsh "git -C $RRB/code/it-gpu-$KEY rev-parse HEAD")" = "$SHA" ]'
+expect "the pinned worktree holds the code and no research workspace" 'rsh "test -f $RRA/code/it-gpu-$KEY/gpu_saxpy.py && test ! -e $RRA/code/it-gpu-$KEY/research"'
+TIME_LEFT=$(left) || exit 1
+wb=$(cd "$T" && "$AE" -w research/ws-b wait it-gpu "$TIME_LEFT") || exit 1
+expect "ws-b job completes before the same deadline" 'grep -q "COMPLETED" <<<"$wb"'
 
 echo "== Slurm states"
 acct=$("$AE" -w research/ws-a slurm sacct -j "$JA,$JD,$JB" -X -n -P -o JobID,State,Partition,QOS,Elapsed,NodeList 2>&1)
@@ -140,8 +227,8 @@ for j in "$JA" "$JD" "$JB"; do
 done
 
 echo "== harvest (from other working directories) and check file placement"
-(cd / && "$AE" -w research/ws-a harvest) | sed 's/^/        /'
-(cd "$HC" && "$AE" -w "$WB" harvest) | sed 's/^/        /'
+(cd / && "$AE" -w research/ws-a harvest) | sed 's/^/        /' || exit 1
+(cd "$HC" && "$AE" -w "$WB" harvest) | sed 's/^/        /' || exit 1
 RA="$WA/artifacts/results"; RB="$WB/artifacts/results"
 jget() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1]));
 for k in sys.argv[2].split("."): d=d[k]
@@ -150,7 +237,7 @@ expect "ws-a it-gpu: GPU saxpy correct" '[ "$(jget "$RA/it-gpu/gpu.json" saxpy.o
 expect "ws-a it-gpu: ran at the pinned sha on $PART/$QOS" '[ "$(jget "$RA/it-gpu/gpu.json" sha)" = "$SHA" ] && [ "$(jget "$RA/it-gpu/gpu.json" partition)" = "$PART" ] && [ "$(jget "$RA/it-gpu/gpu.json" qos)" = "$QOS" ] && [ "$(jget "$RA/it-gpu/gpu.json" job)" = "$JA" ]'
 expect "ws-a it-dep: ran after its parent" '[ "$(jget "$RA/it-dep/chain.json" ran_after_parent)" = True ] && [ "$(jget "$RA/it-dep/chain.json" job)" = "$JD" ]'
 expect "ws-b it-gpu: its own job and a correct result" '[ "$(jget "$RB/it-gpu/gpu.json" job)" = "$JB" ] && [ "$(jget "$RB/it-gpu/gpu.json" saxpy.ok)" = True ]'
-expect "ws-b ran its own phases (nothing reused from ws-a)" 'rsh "grep -q \"PHASE gpu -- running\" \$HOME/$RRB/out/${JB}_ae-it-gpu.out && ! grep -q \"already complete\" \$HOME/$RRB/out/${JB}_ae-it-gpu.out"'
+expect "ws-b ran its own phases (nothing reused from ws-a)" 'rsh "grep -q \"PHASE gpu -- running\" $RRB/out/${JB}_ae-it-gpu.out && ! grep -q \"already complete\" $RRB/out/${JB}_ae-it-gpu.out"'
 for f in "$RA/it-gpu/job.sh" "$RA/it-gpu/tail.log" "$RA/it-gpu/.harvested" "$RA/it-dep/chain.json" "$RB/it-gpu/job.sh"; do
     expect "placed: ${f#"$P"/}" '[ -s "$f" ]'
 done
@@ -168,18 +255,22 @@ expect "ae bootstrap is read-only and names a condition" '[ "$(tree_sum "$P")" =
 echo "== a research-only commit reuses the worktree and the finished phases (one more tiny job)"
 git -C "$P" add -- research/ws-a && $G -C "$P" commit -q -m "research(ws-a): harvest" -- research/ws-a
 SHA2=$(git -C "$P" rev-parse HEAD)
+left >/dev/null || exit 1
 o2=$("$AE" -w research/ws-a submit it-gpu --replace 2>&1); r2=$?; echo "$o2" | sed 's/^/        /'
+[ "$r2" = 0 ] || exit 1
 J2=$(ledger_jobid "$WA/logs/LEDGER.jsonl" it-gpu)
 expect "resubmitted with the same code id at the new commit" '[ $r2 -eq 0 ] && grep -q "code=$KEY " <<<"$o2" && grep -q "\"jobid\":\"$J2\",\"sha\":\"$SHA2\"" "$WA/logs/LEDGER.jsonl"'
-w2=$("$AE" -w research/ws-a wait it-gpu $((WAITH * 3600)) 2>&1); log "ae wait: $(echo $w2)"
+TIME_LEFT=$(left) || exit 1
+w2=$("$AE" -w research/ws-a wait it-gpu "$TIME_LEFT") || exit 1
+log "ae wait: $w2"
 expect "job $J2 COMPLETED" 'grep -q "COMPLETED" <<<"$w2"'
-expect "it skipped the finished phase and ran at the new commit in the same worktree" 'rsh "grep -q \"PHASE gpu -- already complete\" \$HOME/$RRA/out/${J2}_ae-it-gpu.out" && [ "$(rsh "git -C \$HOME/$RRA/code/it-gpu-$KEY rev-parse HEAD")" = "$SHA2" ]'
+expect "it skipped the finished phase and ran at the new commit in the same worktree" 'rsh "grep -q \"PHASE gpu -- already complete\" $RRA/out/${J2}_ae-it-gpu.out" && [ "$(rsh "git -C $RRA/code/it-gpu-$KEY rev-parse HEAD")" = "$SHA2" ]'
 
 echo "== git cleanliness and the harness"
 expect "every host-repository change is inside a workspace" '[ -z "$(git -C "$P" status --porcelain | grep -vE " research/ws-(a|b)/")" ] && [ -n "$(git -C "$P" status --porcelain)" ]'
 out=$("$AE" -w research/ws-a doctor 2>&1); expect "doctor: harvested research state does not dirty the code tree" 'grep -q "dirty paths (code, blocks ae submit): 0" <<<"$out"'
 expect "nothing was written into the harness" '[ "$(tree_sum "$HC")" = "$hc_before" ]'
 
-echo "IT-RESULT run=$RUN sha=$SHA code=$KEY ws-a:it-gpu=$JA ws-a:it-dep=$JD ws-b:it-gpu=$JB ws-a:it-gpu(research-only resubmit)=${J2:-}"
+echo "IT-RESULT run=${AE_IT_ROOT##*/} sha=$SHA code=$KEY ws-a:it-gpu=$JA ws-a:it-dep=$JD ws-b:it-gpu=$JB ws-a:it-gpu(research-only resubmit)=${J2:-}"
 echo "IT-GPU $(cat "$RA/it-gpu/gpu.json" 2>/dev/null)"
 finish

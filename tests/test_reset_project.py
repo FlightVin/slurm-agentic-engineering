@@ -3,10 +3,12 @@
 import contextlib
 import io
 import os
+import shlex
 import re
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 import unittest
 
 sys.dont_write_bytecode = True   # importing scripts/ must not write __pycache__ into the harness
@@ -54,6 +56,121 @@ class ResetProjectTest(unittest.TestCase):
 
     def ws_path(self, rel):
         return os.path.join(self.ws, rel)
+
+    def test_instruction_modes_are_additive_and_exclude_agents(self):
+        for mode in ("none", "agents", "claude", "both"):
+            with self.subTest(mode=mode):
+                project = os.path.join(self.tmp.name, f"project {mode} ü")
+                os.mkdir(project)
+                subprocess.run(["git", "init", "-q", project], check=True)
+                args = ["--target", project, "--workspace", "research/a", "--missing-only",
+                        "--instructions", mode]
+                before = read(os.path.join(project, ".git/info/exclude"), "rb")
+                self.assertEqual(run(*args)[0], 0)
+                self.assertEqual(before, read(os.path.join(project, ".git/info/exclude"), "rb"))
+                rc, out = run(*args, "--apply")
+                self.assertEqual(rc, 0, out)
+                agents = os.path.join(project, "AGENTS.md")
+                self.assertEqual(os.path.isfile(agents), mode in ("agents", "both"))
+                self.assertEqual(os.path.isfile(os.path.join(project, "CLAUDE.md")), mode in ("claude", "both"))
+                if os.path.isfile(agents):
+                    subprocess.run(["git", "-C", project, "check-ignore", "-q", "--", "AGENTS.md"], check=True)
+                    with open(agents, "w") as f:
+                        f.write("Owner's router\n")
+                    self.assertEqual(run(*args, "--apply")[0], 0)
+                    self.assertEqual(read(agents), "Owner's router\n")
+                    self.assertEqual(read(os.path.join(project, ".git/info/exclude")).splitlines().count("/AGENTS.md"), 1)
+
+    def test_refused_exclusion_creates_no_workspace(self):
+        subprocess.run(["git", "init", "-q", self.target], check=True)
+        with open(os.path.join(self.target, ".gitignore"), "w") as f:
+            f.write("!/AGENTS.md\n")
+        rc, out = run("--target", self.target, "--workspace", "research/ws-a", "--apply",
+                      "--missing-only", "--instructions", "agents")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("does not exclude", out)
+        self.assertFalse(os.path.exists(self.ws))
+        self.assertFalse(os.path.exists(os.path.join(self.target, "AGENTS.md")))
+
+    def test_renamed_and_external_instruction_paths(self):
+        for external in (False, True):
+            prefix = self.tmp.name if external else self.target
+            harness = os.path.join(prefix, "renamed ü harness")
+            templates = os.path.join(harness, "templates")
+            os.makedirs(templates)
+            for name in ("AGENTS.md", "CLAUDE.md"):
+                with open(os.path.join(templates, name), "w", encoding="utf-8") as f:
+                    f.write(read(os.path.join(HARNESS, "templates", name)))
+            with mock.patch.object(RP, "HARNESS", harness):
+                agents = RP.agents_pointer(self.target)
+                claude, _ = RP.claude_pointer(self.target, explicit=True)
+                shown = harness if external else os.path.basename(harness)
+                self.assertIn(f"](<{shown}/agent.md>)", agents)
+                self.assertIn("'" + ("" if external else "./") + shown + "/bin/ae'", agents)
+                self.assertIn("@" + shown.replace(" ", r"\ ") + "/agent.md", claude)
+
+    def test_external_router_names_the_intended_host(self):
+        real_harness = HARNESS
+        subprocess.run(["git", "init", "-q", self.target], check=True)
+        with mock.patch.object(RP, "HARNESS", real_harness):
+            rc, out = run("--target", self.target, "--workspace", "research/ws-a", "--apply",
+                          "--missing-only", "--instructions", "both")
+            self.assertEqual(rc, 0, out)
+        router = read(os.path.join(self.target, "AGENTS.md"))
+        invocation = re.search(r"Run `(AE_REPO=.*? bootstrap)`", router).group(1)
+        cmd = invocation.replace("<workspace>", "research/ws-a")
+        rc = subprocess.run(["bash", "-c", cmd], cwd=self.tmp.name, capture_output=True, text=True)
+        self.assertEqual(rc.returncode, 0, rc.stderr)
+        self.assertIn("condition:  FIRST-RUN-INTERRUPTED", rc.stdout)
+        words = shlex.split(cmd)
+        self.assertEqual(os.path.realpath(words[0].split("=", 1)[1]), os.path.realpath(self.target))
+        self.assertIn("every fresh harness command", router)
+        self.assertIn("every fresh harness command", read(os.path.join(self.target, "CLAUDE.md")))
+        next_cmd = cmd[: -len(" bootstrap")] + " paths"
+        result = subprocess.run(["bash", "-c", next_cmd], cwd=self.tmp.name, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(os.path.realpath(self.ws), result.stdout)
+
+    def test_agents_installer_ignores_inherited_git_repository_selectors(self):
+        other = os.path.join(self.tmp.name, "other-repo")
+        for repo in (self.target, other):
+            subprocess.run(["git", "init", "-q", repo], check=True)
+        other_git = os.path.join(other, ".git")
+        exclude = os.path.join(other_git, "info", "exclude")
+        before = read(exclude, "rb")
+        with mock.patch.dict(os.environ, GIT_DIR=other_git, GIT_WORK_TREE=self.target, GIT_COMMON_DIR=other_git):
+            rc, out = run("--target", self.target, "--workspace", "research/ws-a", "--apply",
+                          "--missing-only", "--instructions=agents")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.isfile(os.path.join(self.target, "AGENTS.md")))
+        self.assertEqual(read(exclude, "rb"), before)
+
+    def test_nested_host_does_not_modify_outer_exclude(self):
+        subprocess.run(["git", "init", "-q", self.target], check=True)
+        nested = os.path.join(self.target, "nested")
+        os.mkdir(nested)
+        exclude = os.path.join(self.target, ".git/info/exclude")
+        before = read(exclude, "rb")
+        rc, out = run("--target", nested, "--workspace", "research/a", "--apply",
+                      "--missing-only", "--instructions=agents")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("host Git root", out)
+        self.assertEqual(read(exclude, "rb"), before)
+        self.assertFalse(os.path.exists(os.path.join(nested, "research")))
+
+    def test_symlinked_git_exclude_is_refused(self):
+        subprocess.run(["git", "init", "-q", self.target], check=True)
+        exc = os.path.join(self.target, ".git/info/exclude")
+        other = os.path.join(self.tmp.name, "other-exclude")
+        with open(other, "w") as f:
+            f.write("existing\n")
+        os.unlink(exc)
+        os.symlink(other, exc)
+        rc, out = run("--target", self.target, "--workspace", "research/ws-a", "--apply",
+                      "--missing-only", "--instructions=agents")
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(read(other), "existing\n")
+        self.assertFalse(os.path.exists(self.ws))
 
     def test_dry_run_writes_nothing(self):
         before = snapshot(self.tmp.name)

@@ -13,11 +13,12 @@
 #      in the queue file to gen.
 # Prints one line per action (stdout = event stream for the orchestrator). Skips a cycle
 # when the code tree is dirty (ae submit would refuse anyway; workspaces are ignored).
-# Only this workspace's jobs (ledger job ids) are counted as submitted or moved. Never retries a
-# failed submission: it stops the pass and reports.
+# Only this workspace's jobs (ledger job ids) are counted as submitted or moved. A failed reply
+# stops the legacy pass. The opt-in durable mode keeps ambiguous attempts paused across starts.
 # Done entries are recorded in <queue-file>.done (bookkeeping only; Slurm is the truth).
 #
-# Usage: ae-topup -w <workspace> <queue-file> [interval-seconds]
+# Usage: ae-topup -w <workspace> [--durable] <queue-file> [interval-seconds]
+#        ae-topup -w <workspace> --durable-status | --durable-stop | --durable-resolve <id>
 #   A relative queue-file path is relative to the workspace (e.g. artifacts/topup-queue.txt).
 # ==========================================================================
 set -u
@@ -36,8 +37,33 @@ case "${1:-}" in
     --workspace=?*) WS_FLAG="${1#*=}"; shift;;
 esac
 for _a in "$@"; do case "$_a" in -w|--workspace|--workspace=*) echo "ae-topup: put -w/--workspace first" >&2; exit 2;; esac; done
+case "${1:-}" in --durable|--durable-status|--durable-stop|--durable-resolve|--lease-worker)
+    ws_clear_git_overrides;;
+esac
 ( ws_select "$WS_FLAG"; ws_require ) || exit 2
 ws_select "$WS_FLAG"
+DURABLE=0
+journal() { python3 "$AE_DIR/lib/topup-recovery.py" "$REPO" "$AE_HOME" "$LEDGER" "$@"; }
+case "${1:-}" in
+    --durable)
+        [ "$#" -ge 2 ] && [ "$#" -le 3 ] || { echo "ae-topup: --durable requires a queue and optional interval" >&2; exit 2; }
+        exec python3 "$AE_DIR/lib/topup-recovery.py" "$REPO" "$AE_HOME" "$LEDGER" start "$_s" "$2" "${3:-300}";;
+    --durable-status|--durable-stop)
+        [ "$#" = 1 ] || exit 2
+        journal "${1#--durable-}"
+        exit $?;;
+    --durable-resolve)
+        [ "$#" = 2 ] || exit 2
+        journal resolve "$2"
+        exit $?;;
+    --lease-worker)
+        lease="${AE_TOPUP_LEASE:-}"
+        if ! [[ "$lease" =~ ^[0-9]+$ ]] || ! : <&"$lease" || [ -z "${AE_TOPUP_DIR:-}" ]; then
+            echo "ae-topup: missing durable lease" >&2
+            exit 2
+        fi
+        DURABLE=1; shift;;
+esac
 [ ! -f "$AE_CONFIG" ] || { _e=$(ws_config_syntax "$AE_CONFIG") || { echo "ae-topup: $AE_CONFIG is not valid bash ($_e)" >&2; exit 2; }; }
 # shellcheck disable=SC1090
 . "$AE_CONFIG" || { echo "ae-topup: no $AE_CONFIG (run ae -w <workspace> init)" >&2; exit 2; }
@@ -50,7 +76,9 @@ case "$Q" in /*) ;; *) Q="$AE_HOME/$Q";; esac
 [ -f "$Q" ] || { echo "ae-topup: no queue file $Q" >&2; exit 2; }
 MAIN="$AE_PARTITION"; GEN="${AE_PARTITION_GEN:-}"
 MAIN_CAP="${AE_MAX_SUBMIT:-100}"; GEN_CAP="${AE_GEN_MAX_SUBMIT:-0}"; GEN_GPUS="${AE_GEN_MAX_GPUS:-0}"
-DONE="$Q.done"; touch "$DONE"
+DONE="$Q.done"
+if [ "$DURABLE" = 1 ]; then DONE="$AE_TOPUP_DIR/done"; fi
+touch "$DONE"
 rsh() { ssh -n -o BatchMode=yes -o ConnectTimeout=20 "$AE_HOST" "$@"; }
 # own_ids: this workspace's job ids, '|'-delimited for matching against the snapshot.
 own_ids() { sed -n 's/.*"jobid":"\([0-9_]*\)".*/|\1|/p' "$LEDGER" 2>/dev/null; }
@@ -81,17 +109,27 @@ while true; do
         [ "$dest" = main ] && [ "$nmain" -ge "$MAIN_CAP" ] && continue
         [ "$dest" = gen ] && [ "$GEN_CAP" -gt 0 ] && [ "$ngen" -ge "$GEN_CAP" ] && continue
         dep=""; [ -n "$after" ] && [ "$after" != "-" ] && dep="--after $after"
+        if [ "$DURABLE" = 1 ]; then journal begin "$exp" || exit 4; fi
         out=$("$AE" -w "$AE_HOME" submit "$exp" $dep 2>&1 < /dev/null)
+        submit_rc=$?
         jid=$(grep -oE '^submitted .* job=[0-9]+' <<<"$out" | grep -oE '[0-9]+$')
         part=$(grep -oE 'part=[^ ]+' <<<"$out" | head -1 | cut -d= -f2)
-        if [ -z "$jid" ]; then echo "TOPUP-SUBMIT-FAILED $exp: $(grep -E '^ae:|rror' <<<"$out" | head -1)"; break; fi
+        if [ "$DURABLE" = 1 ]; then
+            if [ "$submit_rc" != 0 ] || ! [[ "$jid" =~ ^[0-9]+$ ]] || ! journal after "$jid"; then
+                echo "TOPUP-SUBMIT-FAILED $exp: reconcile the durable submission before restart"
+                exit 4
+            fi
+        elif [ -z "$jid" ]; then
+            echo "TOPUP-SUBMIT-FAILED $exp: $(grep -E '^ae:|rror' <<<"$out" | head -1)"
+            break
+        fi
         want="$MAIN"; [ "$dest" = gen ] && want="$GEN"
         if [ "$part" != "$want" ]; then
             if msg=$(move "$jid" "$dest" 2>&1); then echo "TOPUP $exp job=$jid -> $want (moved)"
             else echo "TOPUP-MOVE-FAILED $exp job=$jid stays on $part: $(head -1 <<<"$msg")"; fi
         else echo "TOPUP $exp job=$jid -> $part"; fi
         [ "$dest" = gen ] && ngen=$((ngen+1)) || nmain=$((nmain+1))
-        echo "$exp" >> "$DONE"
+        if [ "$DURABLE" = 0 ]; then echo "$exp" >> "$DONE"; fi
     done < "$Q"
     # no idle second-pool GPU while a runnable job waits on the main pool
     if [ -n "$GEN" ] && [ "$GEN_GPUS" -gt 0 ]; then

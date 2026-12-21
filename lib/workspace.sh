@@ -371,16 +371,26 @@ ws_config_parse() {
 # ws_config_set <config.sh>: set the WS_UNIQUE_KEYS values that the config assigns, read by
 # ws_config_parse (never run). On a config it cannot read, prints "line N: reason" and fails.
 ws_config_set() {
-    local out t k v; out=$(ws_config_parse "$1") || { out=$(sed -n 's/^E	//p' <<<"$out"); printf 'line %s: %s\n' "${out%%	*}" "${out#*	}"; return 1; }
+    local out t k v; out=$(ws_config_parse "$1") || { out=$(sed -n 's/^E	//p' < <(printf '%s\n' "$out")); printf 'line %s: %s\n' "${out%%	*}" "${out#*	}"; return 1; }
     while IFS=$'\t' read -r t k v; do
         case " $WS_UNIQUE_KEYS " in *" $k "*) printf -v "$k" '%s' "$v";; esac
-    done <<<"$out"
+    done < <(printf '%s\n' "$out")
     return 0
 }
 # ws_config_syntax <config.sh>: fail with bash's message when the file does not parse as bash
 # (bash -n parses without running anything). Every command that sources a config checks this
 # first, so a truncated or malformed file is refused instead of half-loaded.
 ws_config_syntax() { local e; e=$(bash -n "$1" 2>&1) || { printf '%s\n' "${e:-syntax error}" | head -1; return 1; }; }
+
+# Experimental local state is keyed by the actual host worktree. An inherited Git directory
+# or object-store override could otherwise give the same workspace a second lease and journal.
+ws_clear_git_overrides() {
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_IMPLICIT_WORK_TREE GIT_INDEX_FILE
+    unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_QUARANTINE_PATH
+    unset GIT_NAMESPACE GIT_PREFIX GIT_SUPER_PREFIX GIT_INTERNAL_SUPER_PREFIX
+    unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_SHALLOW_FILE
+    unset GIT_GRAFT_FILE GIT_REPLACE_REF_BASE GIT_NO_REPLACE_OBJECTS
+}
 
 # ws_top_roots: every workspace root of the git work tree, relative to its TOP level (git's
 # own paths, as `git diff --name-only` prints them), one per line.

@@ -127,7 +127,11 @@ Step 1 gets no line.
    `ssh babel 'test -d <path> || { mkdir -p "$(dirname <path>)" && git clone -b <branch> <origin-url> <path>; }'`.
 7. **`ae setup`** (it runs `ae doctor`). Require `held:` for all three QOSes, `repo:` present,
    and `remote:` showing the branch. Report the `home:` free space.
-8. **Self-tests.** Run `ae submit ae-smoke`, `ae submit ae-smoke-dep --after ae-smoke`, and
+8. **Self-tests.** Before submission, record the full harness SHA (`git -C <harness> rev-parse HEAD`)
+   and confirm a clean harness tree (`git -C <harness> status --porcelain`). Keep this checkout
+   fixed through harvest. Recheck the SHA and cleanliness before each submission and harvest.
+   If either changes, leave qualification due and repeat from one clean revision.
+   Run `ae submit ae-smoke`, `ae submit ae-smoke-dep --after ae-smoke`, and
    `ae submit ae-smoke-gen`. The first two test the CPU pool, pinning and chaining; the third
    tests the general pool, GPU visibility and the `/data/user_data` mount. Wait with
    `bin/ae-watch -w <workspace> --suppress-done ae-smoke --when-complete 'ae-smoke:3:selftest-<date>'`
@@ -140,7 +144,7 @@ Step 1 gets no line.
    - `artifacts/results/ae-smoke-gen/pool.json` has `"partition": "general"` and
      `"user_data_mounted": "yes"`.
 
-   Record the result with the harness commit (`git -C <harness> rev-parse --short HEAD`) in
+   Record the result with the full harness SHA captured before submission in
    `logs/IMPLEMENTATION-LOG.md` (`procedures/harness.md`, step 6). Do steps 9 and 10 while the
    self-tests queue.
 9. **Verify the limits and explore the queues.** Do not trust the numbers in

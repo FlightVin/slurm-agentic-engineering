@@ -110,11 +110,11 @@ config_state() {
     grep -q '{{WORKSPACE_' "$AE_CONFIG" && { echo "INVALID: template placeholders left; move it out of the workspace, then run ae init"; return; }
     local e; e=$(ws_config_syntax "$AE_CONFIG") || { echo "INVALID: not valid bash: ${e#*: }"; return; }
     local parsed; parsed=$(ws_config_parse "$AE_CONFIG") || {
-        e=$(sed -n 's/^E	//p' <<<"$parsed")
+        e=$(sed -n 's/^E	//p' < <(printf '%s\n' "$parsed"))
         echo "UNVERIFIED: line ${e%%	*}: ${e#*	}; ae cannot check it without running it: write it as KEY='value'"; return; }
     local miss="" v
     for v in $REQUIRED_CONFIG; do
-        [ -n "$(awk -F'\t' -v k="$v" '$2 == k { x = $3 } END { print x }' <<<"$parsed")" ] || miss="$miss $v"
+        [ -n "$(awk -F'\t' -v k="$v" '$2 == k { x = $3 } END { print x }' < <(printf '%s\n' "$parsed"))" ] || miss="$miss $v"
     done
     if [ -n "$miss" ]; then echo "INCOMPLETE: set${miss}"; else echo "complete"; fi
 }
@@ -586,11 +586,11 @@ boot_template_like() {
 # BA_IDX (the value of the first "Indexed through amendment:" line).
 boot_parse_amendments() {
     local raw x; raw=$(boot_amendments "$1")
-    BA_AM=$(sed -n 's/^H	//p' <<<"$raw"); BA_UNK=$(sed -n 's/^U	//p' <<<"$raw"); BA_FENCE=$(sed -n 's/^F	//p' <<<"$raw"); BA_HIDDEN=$(sed -n 's/^X	//p' <<<"$raw")
-    BA_N=$(grep -c . <<<"$BA_AM"); [ -n "$BA_AM" ] || BA_N=0
-    BA_FIRST=$(head -1 <<<"$BA_AM" | cut -f1); BA_LAST=$(tail -1 <<<"$BA_AM" | cut -f2)
+    BA_AM=$(sed -n 's/^H	//p' < <(printf '%s\n' "$raw")); BA_UNK=$(sed -n 's/^U	//p' < <(printf '%s\n' "$raw")); BA_FENCE=$(sed -n 's/^F	//p' < <(printf '%s\n' "$raw")); BA_HIDDEN=$(sed -n 's/^X	//p' < <(printf '%s\n' "$raw"))
+    BA_N=$(grep -c . < <(printf '%s\n' "$BA_AM")); [ -n "$BA_AM" ] || BA_N=0
+    BA_FIRST=$(head -1 < <(printf '%s\n' "$BA_AM") | cut -f1); BA_LAST=$(tail -1 < <(printf '%s\n' "$BA_AM") | cut -f2)
     BA_START=$(( $(boot_lines "$1") + 1 ))
-    for x in "$(sed -n 's/^A	//p' <<<"$raw")" "$BA_FIRST" "$BA_UNK" "$BA_FENCE" "$BA_HIDDEN"; do [ -n "$x" ] && [ "$x" -lt "$BA_START" ] && BA_START=$x; done
+    for x in "$(sed -n 's/^A	//p' < <(printf '%s\n' "$raw"))" "$BA_FIRST" "$BA_UNK" "$BA_FENCE" "$BA_HIDDEN"; do [ -n "$x" ] && [ "$x" -lt "$BA_START" ] && BA_START=$x; done
     BA_IDXN=0; BA_IDX=""   # only the contract part holds the index line (owner text may quote one)
     if [ "$BA_START" -gt 1 ]; then
         BA_IDXN=$(head -n $((BA_START - 1)) "$1" 2>/dev/null | grep -c '^Indexed through amendment:')
@@ -606,7 +606,7 @@ boot_parse_amendments() {
 # agent writes the index line after reading it. Letter case is ignored. Only an index section
 # above the amendments part counts: one written lower is never read. One awk pass.
 boot_uncovered() {
-    IDS=$(cut -f2 <<<"$BA_AM") LC_ALL=C awk -v start="$BA_START" "$BOOT_MD_AWK"'
+    IDS=$(cut -f2 < <(printf '%s\n' "$BA_AM")) LC_ALL=C awk -v start="$BA_START" "$BOOT_MD_AWK"'
     !md($0) { next }
     { t = hd(T) }
     t ~ /^##[ \t]/ { insec = (tolower(t) ~ /^##[ \t]+active owner requirements/); next }
@@ -673,21 +673,48 @@ boot_stamp() {
 }
 cmd_bootstrap() {
     export GIT_OPTIONAL_LOCKS=0     # read-only: git status must not refresh .git/index
+    [ "$#" -le 1 ] || die "usage: ae bootstrap [--index-stamp | --json]"
+    case "${1:-}" in
+        "") BOOT_JSON=0 boot_describe;;
+        --json) BOOT_JSON=1 boot_describe | python3 "$AE_DIR/lib/bootstrap-json.py";;
+        --index-stamp)
+            [ -n "$AE_HOME" ] && [ -f "$AE_HOME/$WS_MARKER" ] || die "ae bootstrap --index-stamp needs an initialised workspace"
+            boot_index_stamp;;
+        *) die "usage: ae bootstrap [--index-stamp | --json]";;
+    esac
+}
+# Keep the text format, and send typed NUL-separated records to the JSON renderer.
+boot_value() {
+    if [ "$BOOT_JSON" = 1 ]; then printf '%s\0%s\0' "$1" "$3"
+    else printf '%s%s\n' "$2" "$3"; fi
+}
+boot_heading() {
+    [ "$BOOT_JSON" = 1 ] || printf '%s\n' "$1"
+}
+boot_read() {
+    if [ "$BOOT_JSON" = 1 ]; then
+        boot_value read_path "" "$2"
+        boot_value read_detail "" "${3# }"
+    elif [ -n "$1" ]; then printf '  %s. %s%s\n' "$1" "$2" "$3"
+    else printf '     %s\n' "$2"; fi
+}
+boot_workspaces() {
+    local workspace
+    if [ "$BOOT_JSON" = 1 ]; then
+        while IFS= read -r workspace; do boot_value workspace_in_repo "" "$workspace"; done < <(ws_roots)
+    else printf 'workspaces in repo: %s\n' "$(ws_roots | paste -sd' ' -)"; fi
+}
+boot_describe() {
     local ws; ws=$(ws_rel "${AE_HOME:-}")
     local wsq; wsq=$(printf %q "$ws")   # for the commands bootstrap prints
-    local stamp_only=0
-    case "${1:-}" in "") ;; --index-stamp) stamp_only=1;; *) die "usage: ae bootstrap [--index-stamp]";; esac
-    if [ "$stamp_only" = 1 ]; then   # only the index line (or an error)
-        [ -n "$AE_HOME" ] && [ -f "$AE_HOME/$WS_MARKER" ] || die "ae bootstrap --index-stamp needs an initialised workspace"
-        boot_index_stamp; return
-    fi
-    echo "== ae bootstrap (read-only: nothing was changed) =="
+    boot_heading "== ae bootstrap (read-only: nothing was changed) =="
     if [ -z "$AE_HOME" ]; then
-        echo "condition:  NO-WORKSPACE"
-        echo "procedure:  ask the owner which workspace to use, and whether to create or resume it; never choose one"
-        echo "workspaces in repo: $(ws_roots | paste -sd' ' -)"; return 0
+        boot_value condition 'condition:  ' NO-WORKSPACE
+        boot_value procedure 'procedure:  ' "ask the owner which workspace to use, and whether to create or resume it; never choose one"
+        boot_workspaces
+        return 0
     fi
-    echo "workspace:  $ws"
+    boot_value workspace "workspace:  " "$ws"
     local st nest=""; [ -f "$AE_HOME/$WS_MARKER" ] || nest=$(ws_nest_of "$AE_HOME")
     if [ -n "$nest" ]; then boot_set INVALID "stop: it would nest inside or around the workspace $nest. Report the path and the workspaces below to the owner; move or delete nothing"
     elif [ "$(printf '%s' "$AE_HOME" | tr -d '"\\*?[]' | tr -d '\000-\037')" != "$AE_HOME" ]; then
@@ -704,15 +731,14 @@ cmd_bootstrap() {
         esac
     fi
     if [ -n "$BOOT_COND" ]; then
-        [ "$stamp_only" = 0 ] || die "$ws is not an initialised workspace ($BOOT_COND)"
-        echo "condition:  $BOOT_COND"; echo "procedure:  $BOOT_PROC"
-        echo "workspaces in repo: $(ws_roots | paste -sd' ' -)"
+        boot_value condition 'condition:  ' "$BOOT_COND"
+        boot_value procedure 'procedure:  ' "$BOOT_PROC"
+        boot_workspaces
         boot_notes; return 0
     fi
 
     # --- an initialised workspace: collect every check, then decide -------------------------
-    local checks="" H="$AE_HOME"
-    if [ "$stamp_only" = 1 ]; then boot_index_stamp; return; fi
+    local checks="" H="$AE_HOME" x
     chk() { checks="$checks$1"$'\n'; }
     export WS_READONLY=1       # read-only: never run a config (this one or another workspace's)
     local cst; cst=$(config_state)
@@ -728,10 +754,10 @@ cmd_bootstrap() {
         local conf unk; conf=$( for k in $WS_UNIQUE_KEYS; do unset "$k"; done
                                 if ! r=$(ws_config_set "$AE_CONFIG"); then printf '?\tthis workspace\t%s\n' "$r"; exit 0; fi
                                 ws_config_set "$AE_CONFIG" >/dev/null; ws_unique_defaults; ws_unique_conflicts )
-        unk=$(grep '^?	' <<<"$conf"); conf=$(grep -v '^?	' <<<"$conf")
-        [ -z "$unk" ] || chk "WARN  conflict check incomplete: $(head -1 <<<"$unk" | cut -f2) has a config that cannot be read without running it ($(head -1 <<<"$unk" | cut -f3)); its remote root, tinker prefix and standby names were not compared"
+        unk=$(grep '^?	' < <(printf '%s\n' "$conf")); conf=$(grep -v '^?	' < <(printf '%s\n' "$conf"))
+        [ -z "$unk" ] || chk "WARN  conflict check incomplete: $(head -1 < <(printf '%s\n' "$unk") | cut -f2) has a config that cannot be read without running it ($(head -1 < <(printf '%s\n' "$unk") | cut -f3)); its remote root, tinker prefix and standby names were not compared"
         if [ -n "$conf" ]; then
-            chk "STOP  conflict: $(head -1 <<<"$conf" | tr '\t' ' ' | sed 's/ / is also used by /')"
+            chk "STOP  conflict: $(head -1 < <(printf '%s\n' "$conf") | tr '\t' ' ' | sed 's/ / is also used by /')"
             boot_set CONFLICT "stop and report: two workspaces share a remote root, tinker prefix or standby name (a copied workspace?). Give one a new value only with the owner's approval"
         fi
     fi
@@ -778,7 +804,7 @@ cmd_bootstrap() {
     owner_files=$(boot_owner_files | while IFS= read -r f; do printf '%s\n' "${f#"$H/"}"; done)
     local stamp_now un; stamp_now=$(boot_stamp "$pm" "$BA_START") || stamp_now=""
     local nidx="$BA_IDXN"
-    local idx_id="${BA_IDX% (stamp *}" idx_stamp=""; idx_id=$(sed 's/[[:space:]]*$//' <<<"$idx_id")
+    local idx_id="${BA_IDX% (stamp *}" idx_stamp=""; idx_id=$(sed 's/[[:space:]]*$//' < <(printf '%s\n' "$idx_id"))
     case "$BA_IDX" in *" (stamp "*")") idx_stamp=${BA_IDX##* (stamp }; idx_stamp=${idx_stamp%)};; esac
     local eof; eof=$(boot_lines "$pm")
     if [ -z "$stamp_now" ]; then
@@ -806,7 +832,7 @@ cmd_bootstrap() {
         chk "WARN  owner amendments: $BA_N, and no 'Indexed through amendment:' line: read every amendment (lines $BA_FIRST-$eof)"
         am_read="$BA_FIRST"
     elif [ "$idx_id" != "$BA_LAST" ]; then
-        local from; from=$(awk -F'\t' -v id="$idx_id" 'f {print $1; exit} $2 == id {f = 1}' <<<"$BA_AM")
+        local from; from=$(awk -F'\t' -v id="$idx_id" 'f {print $1; exit} $2 == id {f = 1}' < <(printf '%s\n' "$BA_AM"))
         [ -n "$from" ] || from="$BA_FIRST"
         chk "WARN  active owner requirements: indexed through '$idx_id', but the latest amendment is '$BA_LAST' (the new ones start at line $from): read the amendments (lines $BA_START-$eof) and update the index first (procedures/memory.md)"
         am_read="$BA_START"
@@ -842,9 +868,9 @@ cmd_bootstrap() {
     if [ -z "$hos" ] && [ -s "$LEDGER" ]; then chk "WARN  handover: none, but the ledger has submissions: a session ended without one. Trust Slurm, git and the ledger"
     elif [ -z "$hos" ]; then chk "ok    handover: none yet"
     else
-        newest=$(tail -1 <<<"$hos"); stamp=${newest:0:16}
-        ho_read=$(grep "^$stamp" <<<"$hos")
-        local nsame; nsame=$(grep -c . <<<"$ho_read")
+        newest=$(tail -1 < <(printf '%s\n' "$hos")); stamp=${newest:0:16}
+        ho_read=$(grep "^$stamp" < <(printf '%s\n' "$hos"))
+        local nsame; nsame=$(grep -c . < <(printf '%s\n' "$ho_read"))
         [ "$nsame" -gt 1 ] && chk "WARN  handover: $nsame files share the newest minute $stamp: read all of them"
         local iso="${stamp:0:13}:${stamp:13:2}"       # 2026-12-19T1405 -> 2026-12-19T14:05
         local after same_min; after=$(LC_ALL=C awk -v t="$iso" 'match($0, /"submitted":"[^"]*"/) { s = substr($0, RSTART + 13, 16); if (s > t) { n++; last = $0 } else if (s == t) m++ }
@@ -872,32 +898,49 @@ cmd_bootstrap() {
     local nf; nf=$(boot_lines "$H/$WS_FINDINGS")
     chk "ok    FINDINGS.md: $nf lines (not read at start; grep it by expid, date or F-id)"
 
-    echo "condition:  $BOOT_COND"
-    if [ "$BOOT_COND" = RESUME ]; then echo "procedure:  $BOOT_PROC"
-    else echo "procedure:  $BOOT_PROC; then run ae -w $wsq bootstrap again"; fi
-    first_run_done && echo "create?:    if the owner asked to CREATE a workspace at this path: stop and ask whether to resume it or use another name. Never reset or reuse it on your own"
+    boot_value condition 'condition:  ' "$BOOT_COND"
+    if [ "$BOOT_COND" = RESUME ]; then boot_value procedure 'procedure:  ' "$BOOT_PROC"
+    else boot_value procedure 'procedure:  ' "$BOOT_PROC; then run ae -w $wsq bootstrap again"; fi
+    first_run_done && boot_value create_caution 'create?:    ' "if the owner asked to CREATE a workspace at this path: stop and ask whether to resume it or use another name. Never reset or reuse it on your own"
     if [ "$BOOT_COND" = RESUME ] || [ "$BOOT_COND" = FIRST-RUN-REPORT ]; then
-        echo "read now (in this order; nothing else is needed to resume):"
-        echo "  1. $ws/$WS_STATE_MD ($nst lines)"
-        echo "  2. $ws/$WS_CHECKLIST ($nck lines)"
-        local i=3 x
-        if [ -n "$ho_read" ]; then while IFS= read -r x; do echo "  $i. $ws/$WS_HANDOVER/$x ($(boot_lines "$H/$WS_HANDOVER/$x") lines)"; i=$((i+1)); done <<<"$ho_read"; fi
-        echo "  $i. $ws/$WS_PROJECT_MD lines 1-$contract_end (the contract and the active owner requirements)"
-        [ -n "$am_read" ] && echo "     and lines $am_read-$eof (owner amendments: the index above is not proven current)"
-        if [ "$owner_read" = 1 ]; then i=$((i+1)); echo "  $i. the owner's original specification (it changed after the index was stamped):"
-            while IFS= read -r x; do echo "     $ws/$x ($(boot_lines "$H/$x") lines)"; done <<<"$owner_files"; fi
-        echo "read before acting (agent.md section 11): $ws/$WS_CLUSTER/CARD.md before any submission, pool or standby decision"
+        boot_heading "read now (in this order; nothing else is needed to resume):"
+        boot_read 1 "$ws/$WS_STATE_MD" " ($nst lines)"
+        boot_read 2 "$ws/$WS_CHECKLIST" " ($nck lines)"
+        local i=3
+        if [ -n "$ho_read" ]; then
+            while IFS= read -r x; do
+                boot_read "$i" "$ws/$WS_HANDOVER/$x" " ($(boot_lines "$H/$WS_HANDOVER/$x") lines)"
+                i=$((i+1))
+            done < <(printf '%s\n' "$ho_read")
+        fi
+        boot_read "$i" "$ws/$WS_PROJECT_MD" " lines 1-$contract_end (the contract and the active owner requirements)"
+        [ -n "$am_read" ] && boot_value amendments '     ' "and lines $am_read-$eof (owner amendments: the index above is not proven current)"
+        if [ "$owner_read" = 1 ]; then
+            i=$((i+1))
+            boot_heading "  $i. the owner's original specification (it changed after the index was stamped)"
+            while IFS= read -r x; do boot_read "" "$ws/$x" ""; done < <(printf '%s\n' "$owner_files")
+        fi
+        boot_value read_before_acting 'read before acting (agent.md section 11): ' "$ws/$WS_CLUSTER/CARD.md before any submission, pool or standby decision"
     fi
     if [ "$BOOT_COND" != RESUME ] && [ "$BOOT_COND" != FIRST-RUN-REPORT ] && [ -n "$owner_files" ]; then
-        echo "owner spec: $(while IFS= read -r f; do printf '%s\n' "$ws/$f"; done <<<"$owner_files" | paste -sd' ' -) (the original; read it for $BOOT_COND)"
+        if [ "$BOOT_JSON" = 1 ]; then
+            while IFS= read -r f; do boot_value owner_spec "" "$ws/$f"; done < <(printf '%s\n' "$owner_files")
+        else
+            echo "owner spec: $(while IFS= read -r f; do printf '%s\n' "$ws/$f"; done < <(printf '%s\n' "$owner_files") | paste -sd' ' -) (the original; read it for $BOOT_COND)"
+        fi
     fi
-    echo "checks:"; printf '%s' "$checks" | sed '/^$/d; s/^/  /'
+    boot_heading "checks:"
+    while IFS= read -r x; do
+        [ -z "$x" ] || boot_value check '  ' "$x"
+    done < <(printf '%s\n' "$checks")
     boot_notes
-    [ "$BOOT_COND" = RESUME ] && echo "next:       ae -w $wsq status --brief"
+    [ "$BOOT_COND" = RESUME ] && boot_value next 'next:       ' "ae -w $wsq status --brief"
     return 0
 }
 boot_notes() {   # the harness-level notes of ae paths (legacy state, misplaced research files)
-    cmd_paths | grep '^note:' | sed 's/^note: */note:       /'
+    local note
+    while IFS= read -r note; do boot_value note 'note:       ' "$note"; done \
+        < <(cmd_paths | sed -n 's/^note: *//p')
     return 0
 }
 
@@ -908,8 +951,8 @@ cmd_init() {    # create the workspace, or add its missing documents (never over
     local a args=() want_spec=0
     for a in "$@"; do
         if [ "$want_spec" = 1 ]; then args+=("$a"); want_spec=0; continue; fi
-        case "$a" in --no-claude-md) args+=("$a");; --spec) args+=("$a"); want_spec=1;;
-            *) die "ae init: unknown option '$a' (--no-claude-md, --spec <file>)";; esac
+        case "$a" in --no-claude-md|--instructions=*) args+=("$a");; --spec) args+=("$a"); want_spec=1;;
+            *) die "ae init: unknown option '$a' (--no-claude-md, --instructions=none|agents|claude|both, --spec <file>)";; esac
     done
     [ "$want_spec" = 0 ] || die "ae init: --spec needs the owner's specification file"
     ws_require_git
@@ -2009,10 +2052,10 @@ WORKSPACE (pass it on EVERY call; ae never picks or falls back to one)
                                  (e.g. research/<name>), or absolute; AE_HOME works too
 
 SETUP / HEALTH
-  ae bootstrap                   session start: the workspace's condition, what to read, what to do
+  ae bootstrap [--json]          session start: the workspace's condition, what to read, what to do
                                  (offline, read-only; never initialises, repairs or selects anything)
   ae paths                       where harness, repo, workspace and config resolve (offline)
-  ae init [--no-claude-md] [--spec <file>]
+  ae init [--no-claude-md | --instructions=none|agents|claude|both] [--spec <file>]
                                  create the workspace, or add its missing documents (never overwrites);
                                  --spec keeps a verbatim copy of the owner's specification in
                                  project/owner/ (a relative path is relative to the host repository)

@@ -5,6 +5,10 @@ did not do, and how to do it once the cluster is available. It covers every reco
 the compatibility audit (`Slurm-Agent-Compatibility-Audit.md`, kept outside the repository's
 history) that needs the cluster, a protected file, or a live agent platform to validate.
 
+The behavior descriptions below document the original offline baseline. See the
+[live compatibility record](LIVE-COMPATIBILITY-VALIDATION.md) for later implementation and
+qualification evidence.
+
 ## Why these items wait
 
 During the offline phase the cluster was unavailable. The owner made these files read-only:
@@ -34,10 +38,10 @@ self-tests of that step before real use. Mocked tests do not prove such a change
 | 1 | D1 | Live qualification of Codex and Antigravity as laptop orchestrators | P0 | cluster available |
 | 2 | D16 | Compute tinkers must not load host orchestrator instructions | P0 | D1 |
 | 3 | D9 | Reliable watcher events, single watcher, unattended wake | P0 | D1 |
-| 4 | D7 | Git checkpoint broker for tinkers and standby | P0 | — |
-| 5 | D5 | Tinker lifecycle in tmux: start, exit, evidence | P0 | — |
-| 6 | D10 | Safe prompt and command transport to compute | P0 | D5 |
-| 7 | D4 | Provider-independent compute runner and typed provider selection | P0 | D5, D7, D10 |
+| 4 | D4 | Provider-independent compute runner and typed provider selection | P0 | Protocol first, then D5, D7, D10 for integration |
+| 5 | D7 | Git checkpoint broker for tinkers and standby | P0 | D4 protocol |
+| 6 | D5 | Tinker lifecycle in tmux: start, exit, evidence | P0 | D4 protocol |
+| 7 | D10 | Safe prompt and command transport to compute | P0 | D5 |
 | 8 | D11 | Allocation ownership, preemption recovery, concurrent isolation | P1 | D4 |
 | 9 | D12 | Structured worker reports and verified acceptance | P1 | D4 |
 | 10 | D6 | Worker permission isolation | P1 | D4 |
@@ -162,7 +166,8 @@ self-tests of that step before real use. Mocked tests do not prove such a change
    selection. Validate before branch creation, upload or pool change. Stage the attempt bundle
    in `$RROOT/inv/<id>/attempts/<attempt>/` and rename it atomically. States: staging → starting
    → running → complete | failed | blocked | timed_out | interrupted | unknown.
-6. **Dependencies.** D5, D7, D10; Python 3.8+ on compute.
+6. **Dependencies.** Define the manifest and result protocol first (Python 3.8+). D5 and D7
+   use that protocol. Integrate D5, D7 and D10 only after each passes fake-provider tests.
 7. **Risks.** Breaking existing studies whose config has no new keys; compute Python version.
 8. **Required local tests.** Config validation matrix (old config, custom command, unknown
    provider); runner with fake providers through fake `srun` and local tmux (audit T3, T4).
@@ -171,7 +176,7 @@ self-tests of that step before real use. Mocked tests do not prove such a change
 10. **Acceptance criteria.** Existing studies run unchanged; each new attempt has a manifest,
     status record and report bound to its job, restart count and node.
 11. **Rollback.** Restore the previous launcher for future attempts; keep new metadata readable.
-12. **Priority and order.** P0, after D5, D7 and D10.
+12. **Priority and order.** P0. Develop the protocol before its consumers.
 
 ## D5. Tinker lifecycle in tmux: start, exit, evidence
 
@@ -186,7 +191,7 @@ self-tests of that step before real use. Mocked tests do not prove such a change
 5. **Proposed implementation.** The runner (D4) writes `started` after a successful exec and
    preflight, and a terminal record on exit; the window keeps a bounded log view; `ae launch`
    waits for the acknowledgement or a terminal record, with a timeout that reports `unknown`.
-6. **Dependencies.** D4.
+6. **Dependencies.** D4 manifest and result protocol.
 7. **Risks.** A tmux server owned by the batch step; environment differences inside the window.
 8. **Required local tests.** Real local tmux with a fake runner: instant success, instant
    failure, hang, stale socket (audit T4).
@@ -241,7 +246,7 @@ self-tests of that step before real use. Mocked tests do not prove such a change
    and 8: verify branch, base and clean status before a reset; refuse to discard divergent or
    unpushed work; brokered checkpoints at milestones and on signal; configured remote, not a
    fixed `origin`.
-6. **Dependencies.** D4.
+6. **Dependencies.** D4 manifest and result protocol.
 7. **Risks.** Lost work on abrupt termination; double signals; a failed push.
 8. **Required local tests.** Audit T5 (two allocations, same id, non-origin remote, slash in
    branch, dirty restart, rename, symlink, double signal, failed push).

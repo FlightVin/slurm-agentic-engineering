@@ -32,18 +32,17 @@ repository such as `research/01-Dec-18-2026/`. The harness holds only reusable c
 cd ~/path/to/your-project          # a git repo with a GitHub remote
 git clone git@github.com:FlightVin/slurm-agentic-engineering.git && cd slurm-agentic-engineering
 # then start ONE agent here:
-codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user --add-dir "$(dirname "$PWD")"
+codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user -c sandbox_workspace_write.network_access=false --add-dir "$(dirname "$PWD")"
 claude
 agy --add-dir "$(dirname "$PWD")"
 ```
 The three lines start OpenAI Codex, Claude Code and the Antigravity CLI. In Antigravity, press
 Shift+Tab until the status bar shows no mode name (`default` mode), so it asks before commands.
 
-Codex asks you to approve every command that reaches Babel, and every commit of the workspace:
-its sandbox blocks ssh and makes `.git` read-only. Watching jobs differs per
-platform (Codex uses attended mode). Read [`docs/PLATFORMS.md`](docs/PLATFORMS.md) before the
-first Codex or Antigravity session. Their support has passed offline checks only; it is not yet
-qualified on the cluster.
+Obtain the owner's approval before commands that reach Babel and before workspace commits in
+Codex. Use the attended watcher mode until the client wake path is verified. The [platform
+guide](docs/PLATFORMS.md) covers startup and approval. The [validation record](docs/LIVE-COMPATIBILITY-VALIDATION.md)
+covers local evidence and remaining cluster checks.
 
 Start a new study from your specification (a file anywhere, or `research/<name>/project/PROJECT.md`
 that you prepared):
@@ -98,13 +97,11 @@ you. Their sandbox and approval rules decide, as `docs/PLATFORMS.md` explains. T
 section is about Claude Code.
 
 The harness's `.claude/settings.json` pre-approves every `ae`, `ae-watch`, `ae-capacity` and
-`ae-topup` command, every test (`bash tests/...`, `python3 tests/...`), `bash -n`, `date`, and
+`ae-topup` command, the named offline test commands, `bash -n`, `date`, and
 read-only `git status/log/diff`. Claude Code reads it only when Claude starts in the harness
 directory. If you start Claude in the host root, copy `templates/host-settings.local.json` to
 `<host>/.claude/settings.local.json` and add `.claude/settings.local.json` to the host's
-`.git/info/exclude` (the agent offers this in its first run). Do not copy the harness's own
-`bash tests/*` and `python3 tests/*` entries: from the host root they would match the project's
-own tests. The migration and reset scripts (`scripts/*.py`) are not pre-approved. Slurm access
+`.git/info/exclude` (the agent offers this in its first run). Use the host template so the offline test permissions name paths under the harness. The migration and reset scripts (`scripts/*.py`) are not pre-approved. Slurm access
 goes through `ae slurm`, which quotes every argument; its job control accepts any job of your own
 Slurm user and refuses other users' jobs. Anything else (project files, `ssh`, `git push`,
 `git -C <host repo> ...`) still asks. To let the agent edit the workspace and the project code

@@ -42,11 +42,12 @@ maintenance".
 
 This section applies only outside a study.
 
-1. Start no research session. Select, create or bootstrap no workspace.
+1. Start no research session. Select, create or bootstrap no study workspace.
 2. Run no command that reaches the cluster: no `ae` command outside the "offline, read-only"
    class of `docs/PLATFORMS.md`, no
    `ae-watch`, `ae-capacity` or `ae-topup`, no ssh, scp or rsync. Never run
-   `tests/test-babel-integration.sh`: it submits real jobs.
+   `tests/test-babel-integration.sh` in ordinary maintenance. For separate live qualification,
+   follow `procedures/harness.md`, "Live qualification".
 3. Test as `procedures/harness.md` step 3 says: `bash tests/run-all.sh` (offline, with the
    mocks in `tests/mock/`) and `bash tests/check-offline-phase.sh`.
 4. The owner's request is the approval that `procedures/harness.md` step 0 asks for, for the

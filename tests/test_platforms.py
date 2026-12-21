@@ -199,6 +199,36 @@ class EntryPoints(unittest.TestCase):
         self.assertIn('bin/ae -w "<workspace>" bootstrap', text)
         self.assertIn("follow `procedures/harness.md` in full", " ".join(text.split()))
 
+    def test_live_qualification_is_separate(self):
+        for rel in ("AGENTS.md", "CLAUDE.md", "docs/PLATFORMS.md",
+                    ".agents/skills/harness-maintenance/SKILL.md"):
+            self.assertIn('"Live qualification"', read(rel), rel)
+        procedure = read("procedures/harness.md").split("\n## Live qualification\n", 1)[1]
+        for phrase in ("Ordinary harness maintenance uses the offline suites",
+                       "explicit\nowner approval", "outside all study workspaces",
+                       "before submission", "Limit cleanup to resources created by this run"):
+            self.assertIn(" ".join(phrase.split()), " ".join(procedure.split()))
+        self.assertNotIn("test-babel-integration.sh",
+                         "\n".join(line for line in read("tests/run-all.sh").splitlines()
+                                   if not line.startswith("#")))
+
+    def test_integration_refuses_missing_or_ambiguous_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = os.path.join(tmp, "unexpected-ssh")
+            ssh = os.path.join(tmp, "ssh")
+            with open(ssh, "w") as f:
+                f.write('#!/bin/sh\nprintf called > "$AE_TEST_SSH_MARKER"\nexit 91\n')
+            os.chmod(ssh, 0o700)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                       AE_TEST_SSH_MARKER=marker, IT_LIVE="1")
+            for args in ([], ["--help"], ["--live", "--extra"]):
+                with self.subTest(args=args):
+                    result = subprocess.run(["bash", os.path.join(H, "tests/test-babel-integration.sh"),
+                                             *args], env=env, capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("requires --live", result.stderr)
+                    self.assertFalse(os.path.lexists(marker))
+
     def test_routers_agree(self):
         # the "Research orchestration" steps of both routers are one text with two path prefixes
         def steps(rel):
@@ -263,6 +293,16 @@ class ClaudeCompatibility(unittest.TestCase):
         self.assertIn("`./slurm-agentic-engineering/bin/ae -w <workspace> bootstrap` (read-only).", text)
         self.assertNotIn("AGENTS.md", text)
 
+    def test_claude_preapproves_only_named_offline_test_paths(self):
+        commands = set(re.findall(r'"((?:bash|python3) tests/[\w.-]+)"', read("tests/run-all.sh")))
+        commands.update(("bash tests/run-all.sh", "bash tests/check-offline-phase.sh"))
+        for rel in (".claude/settings.json", "templates/host-settings.local.json"):
+            allow = json.loads(read(rel))["permissions"]["allow"]
+            prefixes = ("", "slurm-agentic-engineering/") if rel.startswith(".claude/") else ("slurm-agentic-engineering/",)
+            expected = {f"Bash({cli} {prefix}{path})"
+                        for cmd in commands for cli, path in [cmd.split()] for prefix in prefixes}
+            self.assertEqual({rule for rule in allow if "tests/" in rule}, expected, rel)
+
     def test_claude_settings_untouched_shape(self):
         for rel in (".claude/settings.json", "templates/host-settings.local.json"):
             data = json.loads(read(rel))
@@ -301,13 +341,13 @@ class Contract(unittest.TestCase):
         for rule in ("Claude Code does this (unchanged)", "attended mode", "exactly **one** `ae-watch` per workspace",
                      "is agent polling", "& disown", "To re-arm your own watcher after it exited, do not ask",
                      "Set `--max-hours` below the time to the nearest standby renewal",
-                     "ps -eo pid,args | grep '[a]e-watch -w'", "Inside a sandbox the list can miss processes",
+                     "ps -eo pid,args | grep '[a]e-watch'", "The list can omit processes outside a sandbox",
                      "arm none and ask the owner"):
             self.assertIn(rule, mon)
         self.assertNotIn("pgrep", mon)
         sub = " ".join(read("procedures/submission.md").split())
-        for rule in ("Never leave it running detached or unwatched", "It runs until it is stopped",
-                     "Run at most one per workspace", "After it stops, run `ae status --brief`"):
+        for rule in ("Use an attended terminal and monitor its output", "can revisit an entry if submission returned no job ID",
+                     "Run at most one per workspace", "Brief status omits jobs missing from the ledger"):
             self.assertIn(rule, sub)
         mem = " ".join(read("procedures/memory.md").split())
         self.assertIn("A switch to another agent platform (Codex, Claude Code, Antigravity) ends the session", mem)
@@ -515,6 +555,10 @@ class PlatformDocs(unittest.TestCase):
                     "lib/standby.sh", "lib/tinker-launch.sh", "lib/workspace.sh", "scripts/reset_project.py"):
             text = read(rel)
             for name in ("AGENTS.md", ".agents", ".codex", ".claude/agents", "PLATFORMS.md", "test_platforms"):
+                if rel == "scripts/reset_project.py" and name == "AGENTS.md":
+                    # The explicit init modes may render the host router. Cluster commands above
+                    # still cannot read it, and the default and protective behavior have CLI tests.
+                    continue
                 self.assertNotIn(name, text, f"{rel} reads {name}")
 
     def test_config_example(self):
@@ -537,9 +581,10 @@ class PlatformDocs(unittest.TestCase):
         agy = [c for c in lines if c.startswith("agy ")]
         self.assertEqual(len(codex), 3)       # harness and host root in PLATFORMS, harness in README
         self.assertEqual(len(agy), 2)
-        for c in codex:
-            for need in ("--sandbox workspace-write", "--ask-for-approval on-request", "-c approvals_reviewer=user"):
-                self.assertIn(need, c)
+        base = 'codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user -c sandbox_workspace_write.network_access=false'
+        host_dir = ' --add-dir "$(dirname "$PWD")"'
+        self.assertCountEqual(codex, [base, base + host_dir, base + host_dir])
+        self.assertCountEqual(agy, ["agy" + host_dir] * 2)
         for c in codex + agy:
             for bad in ("--yolo", "--dangerously", "danger-full-access", "never", "--full-auto", "--mode", "auto_review"):
                 self.assertNotIn(bad, c)
@@ -602,8 +647,8 @@ class StartCommands(unittest.TestCase):
         self.assertIn("approvals_reviewer=user", " ".join(c for c in plat if c.startswith("codex")))
 
     def test_start_lines_keep_the_harness_as_working_directory(self):
-        cmds = [c for s, c in start_commands() if s == "PLATFORMS.md" and "--add-dir" in c]
-        self.assertEqual(len(cmds), 2)
+        cmds = [c for s, c in start_commands() if s == "PLATFORMS.md"]
+        self.assertEqual(len(cmds), 3)
         env = dict(os.environ, PATH=self.stubs + os.pathsep + os.environ.get("PATH", ""))
         env.pop("BASH_ENV", None)
         argv = {"bash": ["bash", "-c"], "zsh": ["zsh", "-f", "-c"], "fish": ["fish", "--no-config", "-c"]}
@@ -619,8 +664,12 @@ class StartCommands(unittest.TestCase):
                     cwd = [x[4:] for x in lines if x.startswith("cwd=")][0]
                     self.assertTrue(os.path.samefile(cwd, self.harness), f"{sh}: {cmd} started in {cwd}")
                     args = [x[4:] for x in lines if x.startswith("arg=")]
-                    added = args[args.index("--add-dir") + 1]
-                    self.assertTrue(os.path.samefile(added, self.host), f"{sh}: {cmd}: --add-dir {added}")
+                    expected = ["--sandbox", "workspace-write", "--ask-for-approval", "on-request",
+                                "-c", "approvals_reviewer=user", "-c", "sandbox_workspace_write.network_access=false"
+                                ] if cmd.startswith("codex ") else []
+                    if "--add-dir" in cmd:
+                        expected += ["--add-dir", os.path.realpath(self.host)]
+                    self.assertEqual(args, expected, f"{sh}: {cmd}")
 
 
 class HostInstall(unittest.TestCase):
@@ -659,8 +708,8 @@ class HostInstall(unittest.TestCase):
             f.write("/slurm-agentic-engineering\n")
         return host
 
-    def run_snippet(self, cwd):
-        return subprocess.run(["bash", "-c", self.snippet], cwd=cwd, capture_output=True, text=True)
+    def run_snippet(self, cwd, env=None):
+        return subprocess.run(["bash", "-c", self.snippet], cwd=cwd, env=env, capture_output=True, text=True)
 
     def exclude_lines(self, repo):
         path = self.git(repo, "rev-parse", "--git-path", "info/exclude").strip()
@@ -715,11 +764,51 @@ class HostInstall(unittest.TestCase):
         host = self.host(name="host renamed")
         os.rename(os.path.join(host, "slurm-agentic-engineering"), os.path.join(host, "sae"))
         r = self.run_snippet(host)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("not installed", r.stderr)
         self.assertNotIn("installed AGENTS.md", r.stdout)
         self.assertFalse(os.path.exists(os.path.join(host, "AGENTS.md")))
         self.assertNotIn("/AGENTS.md", self.exclude_lines(host))
+
+    def test_unwritable_exclude_installs_nothing(self):
+        host = self.host()
+        exclude = os.path.join(host, ".git", "info", "exclude")
+        os.unlink(exclude)
+        os.mkdir(exclude)
+        self.assertNotEqual(self.run_snippet(host).returncode, 0)
+        self.assertFalse(os.path.lexists(os.path.join(host, "AGENTS.md")))
+
+    def test_install_uses_selected_host_even_with_inherited_git_selectors(self):
+        host = self.host("selected")
+        other = self.host("other")
+        other_git = os.path.join(other, ".git")
+        before = self.exclude_lines(other)
+        r = self.run_snippet(host, env=dict(os.environ, GIT_DIR=other_git, GIT_COMMON_DIR=other_git,
+                                          GIT_WORK_TREE=host))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("/AGENTS.md", self.exclude_lines(host))
+        self.assertEqual(self.exclude_lines(other), before)
+
+    def test_symlinked_exclude_preserves_external_file(self):
+        host = self.host()
+        external = os.path.join(self.tmp, "external-ignores")
+        with open(external, "w") as f:
+            f.write("# preserve these bytes\n")
+        exclude = os.path.join(host, ".git", "info", "exclude")
+        os.unlink(exclude)
+        os.symlink(external, exclude)
+        self.assertNotEqual(self.run_snippet(host).returncode, 0)
+        self.assertFalse(os.path.lexists(os.path.join(host, "AGENTS.md")))
+        with open(external) as f:
+            self.assertEqual(f.read(), "# preserve these bytes\n")
+
+    def test_owner_ignore_exception_installs_nothing(self):
+        host = self.host()
+        ignore = os.path.join(host, ".gitignore")
+        with open(ignore, "w") as f:
+            f.write("!/AGENTS.md\n")
+        self.assertNotEqual(self.run_snippet(host).returncode, 0)
+        self.assertFalse(os.path.lexists(os.path.join(host, "AGENTS.md")))
 
     def test_symlinked_harness(self):
         host = self.host(name="host link", harness_link=True)
@@ -746,61 +835,93 @@ class HostInstall(unittest.TestCase):
 class SelfTestCheck(unittest.TestCase):
     """The session-start check of procedures/harness.md step 6 finds only real trailer lines."""
 
-    def command(self):
-        flat = " ".join(read("procedures/harness.md").split())
-        m = re.search(r"`git -C <harness> log (-E --grep='[^']+' --format='[^']+') <last>\.\.HEAD`", flat)
-        self.assertIsNotNone(m, "procedures/harness.md step 6 lost its check command")
-        return m.group(1)
+    def log(self, repo, last=""):
+        doc = read("procedures/harness.md")
+        i = doc.index("<!-- babel-self-test-check")
+        code = re.search(r"```bash\n(.*?)```", doc[i:], re.S).group(1)
+        return subprocess.run(["bash", "-c", code], env=dict(os.environ, harness=repo, last=last),
+                              capture_output=True, text=True, check=True).stdout
 
-    def log(self, repo, args, rng=None):
-        argv = ["git", "-C", repo, "log"] + re.findall(r"-E|--grep='[^']+'|--format='[^']+'", args)
-        argv = [a.replace("'", "") if a.startswith("--") else a for a in argv]
-        if rng:
-            argv.append(rng)
-        return subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+    def test_only_parsed_trailers_and_valid_clearing_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = ["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t"]
+            subprocess.run(git + ["init", "-q"], check=True)
 
-    def test_pattern_is_anchored(self):
-        self.assertIn("--grep='^Babel-self-tests: due$'", self.command())
+            def commit(message):
+                subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", message], check=True)
+                return subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
 
-    def test_matches_only_trailer_lines(self):
-        tmp = tempfile.mkdtemp()
-        try:
-            g = ["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t"]
-            subprocess.run(["git", "init", "-q", tmp], check=True)
-            def commit(msg):
-                subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", msg], check=True)
-                return subprocess.run(["git", "-C", tmp, "rev-parse", "--short", "HEAD"],
-                                      capture_output=True, text=True, check=True).stdout.strip()
-            real = commit("Change lib/x.sh\n\nbody\n\nBabel-self-tests: due")
-            tested = commit("self-tests passed")
-            commit("Docs: describe the 'Babel-self-tests: due' trailer in prose")
-            later = commit("Change bin/ae\n\nBabel-self-tests: due")
-            out = self.log(tmp, self.command())
-            self.assertIn(real, out)
-            self.assertIn(later, out)
-            self.assertEqual(len(out.splitlines()), 2, out)                     # the prose mention is not matched
-            out = self.log(tmp, self.command(), f"{tested}..HEAD")              # a passing run clears older commits
-            self.assertEqual([line.split()[0] for line in out.splitlines()], [later])
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+            def due(last=""):
+                return [line.split()[0] for line in self.log(tmp, last).splitlines()]
+
+            first = commit("Change lib/x.sh\n\nBabel-self-tests: due")
+            tested = commit("Fixture qualifying first change")
+            commit("Docs: quote the line\n\nBabel-self-tests: due\n\nRun the check before use.")
+            commit("Docs: mention Babel-self-tests: due inline")
+            commit("Docs: unrelated trailer value\n\nBabel-self-tests: due later")
+            later = commit("Change bin/ae\n\nBabel-self-tests: due\nReviewed-by: Test")
+            self.assertEqual(due(), [later, first])
+            self.assertEqual(due(tested), [later])
+            self.assertEqual(due(later), [])
+            self.assertEqual(due("f" * 40), [later, first])
+            self.assertEqual(due("HEAD"), [later, first])
+            subprocess.run(git + ["checkout", "-q", "--detach", tested], check=True)
+            other = commit("Qualification on unrelated history after fork")
+            subprocess.run(git + ["checkout", "-q", "--detach", later], check=True)
+            self.assertEqual(due(other), [later, first])
 
     def test_no_false_alarm_in_this_history(self):
-        if not os.path.isdir(os.path.join(H, ".git")):
+        if not os.path.exists(os.path.join(H, ".git")):
             self.skipTest("not a git checkout")
         engine = re.compile(r"^(bin/|lib/|config\.example\.sh|templates/(exp\.sh|inv\.md|workspace/|previous/|CLAUDE\.md)|"
                             r"scripts/reset_project\.py|selftest/)")
-        for line in self.log(H, self.command()).splitlines():
+        for line in self.log(H).splitlines():
             sha = line.split()[0]
             files = subprocess.run(["git", "-C", H, "show", "--name-only", "--format=", sha],
                                    capture_output=True, text=True, check=True).stdout.split()
             self.assertTrue(any(engine.match(f) for f in files), f"{sha} is flagged but changed no engine file")
 
 
+class OfflinePhaseGuard(unittest.TestCase):
+    def test_index_changes_and_inspection_errors_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git = ["git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t"]
+            subprocess.run(git + ["init", "-q"], check=True)
+            os.mkdir(os.path.join(tmp, "bin"))
+            os.mkdir(os.path.join(tmp, "tests"))
+            resource = os.path.join(tmp, "bin", "ae")
+            script = os.path.join(tmp, "tests", "check-offline-phase.sh")
+            shutil.copyfile(os.path.join(H, "tests", "check-offline-phase.sh"), script)
+            with open(resource, "w") as f:
+                f.write("base")
+            subprocess.run(git + ["add", "--", "bin/ae"], check=True)
+            subprocess.run(git + ["commit", "-qm", "base"], check=True)
+
+            def guard():
+                return subprocess.run(["bash", script, "HEAD"], cwd=tmp, capture_output=True, text=True)
+
+            self.assertEqual(guard().returncode, 0)
+            with open(resource, "w") as f:
+                f.write("different staged blob")
+            subprocess.run(git + ["add", "--", "bin/ae"], check=True)
+            with open(resource, "w") as f:
+                f.write("base")
+            changed = guard()
+            self.assertEqual(changed.returncode, 1)
+            self.assertIn("index content or mode: bin/ae", changed.stdout)
+            with open(os.path.join(tmp, ".git", "index"), "wb") as f:
+                f.write(b"deliberately unreadable index")
+            unknown = guard()
+            self.assertEqual(unknown.returncode, 2, unknown.stdout + unknown.stderr)
+            self.assertIn("git ls-files could not inspect", unknown.stderr)
+            self.assertNotIn("OK", unknown.stdout)
+
+
 class Migration(unittest.TestCase):
     def test_harness_entries_cover_the_harness(self):
         for n in ("AGENTS.md", ".agents", ".codex", ".claude", "CLAUDE.md", "agent.md"):
             self.assertIn(n, MW.HARNESS_ENTRIES)
-        if not os.path.isdir(os.path.join(H, ".git")):
+        if not os.path.exists(os.path.join(H, ".git")):
             self.skipTest("not a git checkout")
         tracked = subprocess.run(["git", "-C", H, "ls-files"], capture_output=True, text=True, check=True).stdout
         top = {line.split("/")[0] for line in tracked.splitlines() if line}

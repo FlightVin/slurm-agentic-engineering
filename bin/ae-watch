@@ -17,6 +17,8 @@
 #                 [--suppress-done REGEX]      routine completions to stay quiet about
 #                 [--when-complete REGEX:N:LABEL]  one event when N matching expids are COMPLETED
 #                 [--max-errors N]             give up after N failed checks in a row
+#                 [--event-json]               experimental delivery for disposable fixtures
+#                 [--receipt ID]               offline receipt for one delivered JSON event
 #   --once        one check; prints events (exit 0) or nothing (exit 3; a failed check also
 #                 exits 3, with a message on stderr)
 # Failures (any terminal state other than COMPLETED) are ALWAYS reported, for every submission.
@@ -45,14 +47,26 @@ WS_DIE_CODE=2   # a setup error exits 2: 1 must never look like an event or a tr
 . "$AE_DIR/lib/workspace.sh" || { echo "ae-watch: cannot load $AE_DIR/lib/workspace.sh" >&2; exit 2; }
 
 ONCE=0; IV=180; MAXH=15; SUPPRESS=""; WHEN=(); WS_FLAG=""; MAXERR=""
+DELIVERY=""; RECEIPT=""; POLL_ARGS=0; delivery_index=0; original_args=("$@")
 while [ $# -gt 0 ]; do
     case "$1" in
         -w|--workspace|--workspace=?*)
             [ -z "$WS_FLAG" ] || { echo "ae-watch: the workspace is given twice" >&2; exit 2; }
             case "$1" in --workspace=*) WS_FLAG="${1#*=}"; shift;;
                          *) [ -n "${2:-}" ] || { echo "ae-watch: $1 needs a workspace path" >&2; exit 2; }; WS_FLAG="$2"; shift 2;; esac;;
-        --once) ONCE=1; shift;;
+        --event-json|--receipt|--delivery-worker)
+            [ -z "$DELIVERY" ] || { echo "ae-watch: choose one delivery option" >&2; exit 2; }
+            DELIVERY="$1"
+            delivery_index=$((${#original_args[@]} - $#))
+            if [ "$1" = --receipt ]; then
+                RECEIPT="${2:-}"
+                [[ "$RECEIPT" =~ ^[0-9a-f]{64}$ ]] || { echo "ae-watch: invalid receipt ID" >&2; exit 2; }
+                shift
+            fi
+            shift;;
+        --once) POLL_ARGS=1; ONCE=1; shift;;
         --interval|--max-hours|--suppress-done|--when-complete|--max-errors)
+            POLL_ARGS=1
             [ $# -ge 2 ] && [ -n "$2" ] || { echo "ae-watch: $1 needs a value" >&2; exit 2; }
             case "$1" in --interval) IV="$2";; --max-hours) MAXH="$2";; --suppress-done) SUPPRESS="$2";; --max-errors) MAXERR="$2";;
                          *) case "$2" in *:[1-9]*:?*) ;; *) echo "ae-watch: --when-complete takes REGEX:N:LABEL with N >= 1" >&2; exit 2;; esac
@@ -62,9 +76,25 @@ while [ $# -gt 0 ]; do
         *) echo "ae-watch: unknown argument $1" >&2; exit 2;;
     esac
 done
+[ -z "$DELIVERY" ] || ws_clear_git_overrides
 # Exit 2 (not 1) on a setup error: 1 must never look like an event or a transient failure.
 ( ws_select "$WS_FLAG"; ws_require ) || exit 2
 ws_select "$WS_FLAG"
+if [ "$DELIVERY" = --receipt ]; then
+    [ "$POLL_ARGS" = 0 ] || { echo "ae-watch: --receipt does not poll" >&2; exit 2; }
+    exec python3 "$AE_DIR/lib/watch-delivery.py" "$REPO" "$AE_HOME" "$WATERMARK" receipt "$RECEIPT"
+fi
+if [ "$DELIVERY" = --event-json ]; then
+    exec python3 "$AE_DIR/lib/watch-delivery.py" "$REPO" "$AE_HOME" "$WATERMARK" watch "$delivery_index" "$_s" "${original_args[@]}"
+fi
+if [ "$DELIVERY" = --delivery-worker ]; then
+    lease="${AE_WATCH_DELIVERY_LEASE:-}"
+    if ! [[ "$lease" =~ ^[0-9]+$ ]] || ! : <&"$lease" || [ ! -d "${AE_WATCH_DELIVERY_DIR:-}" ] ||
+        [ "$AE_HOME" != "${AE_WATCH_DELIVERY_WORKSPACE:-}" ]; then
+        echo "ae-watch: missing delivery lease" >&2
+        exit 2
+    fi
+fi
 [ -f "$AE_CONFIG" ] || { echo "ae-watch: no $AE_CONFIG (run ae -w <workspace> init)" >&2; exit 2; }
 _e=$(ws_config_syntax "$AE_CONFIG") || { echo "ae-watch: $AE_CONFIG is not valid bash ($_e)" >&2; exit 2; }
 # shellcheck disable=SC1090
@@ -77,7 +107,14 @@ done
 IV=$((10#$IV)); MAXH=$((10#$MAXH))     # base 10: a leading 0 (08, 09) is not octal
 FULL_EVERY=$((10#${AE_WATCH_FULL_EVERY:-10})); SSH_TIMEOUT=$((10#${AE_WATCH_SSH_TIMEOUT:-120}))
 if [ -n "$MAXERR" ]; then MAXERR=$((10#$MAXERR)); else MAXERR=$(( 1800 / IV )); [ "$MAXERR" -ge 3 ] || MAXERR=3; fi
-WM="$WATERMARK"; mkdir -p "$LOGS_DIR"; touch "$WM"
+WM="$WATERMARK"
+if [ "$DELIVERY" = --delivery-worker ]; then
+    WM="$AE_WATCH_DELIVERY_DIR/watermark"
+    PAYLOAD="$AE_WATCH_DELIVERY_DIR/events"
+    touch "$WM" || exit 2
+else
+    mkdir -p "$LOGS_DIR"; touch "$WM"
+fi
 # AE_WATCH_MAX_SECONDS: the same deadline in seconds (tests; it overrides --max-hours)
 deadline=$(( $(date +%s) + ${AE_WATCH_MAX_SECONDS:+10#}${AE_WATCH_MAX_SECONDS:-$(( MAXH * 3600 ))} ))
 TMPD=$(mktemp -d) || { echo "ae-watch: mktemp failed" >&2; exit 2; }
@@ -106,6 +143,7 @@ bounded() {
 cycle=0
 check() {
     : > "$TMPD/ev"
+    if [ "$DELIVERY" = --delivery-worker ]; then : > "$PAYLOAD" || return 2; fi
     [ -s "$LEDGER" ] || return 0
     sed 's/.*"jobid":"\([0-9_]*\)".*/\1/' "$LEDGER" | grep -E '^[0-9]+$' | sort -u > "$TMPD/all"
     [ -s "$TMPD/all" ] || return 0
@@ -139,7 +177,9 @@ check() {
           k = "F:" $1 ":" st; if (!(k in seen)) { seen[k] = 1; print $1 "|" $2 "|" st } }' "$WM" "$TAB" > "$TMPD/fails"
     while IFS='|' read -r id name st; do
         [ -n "$id" ] || continue
-        echo "F:$id:$st" >> "$WM"; ev="$ev FAIL $name($id)=$st;"
+        echo "F:$id:$st" >> "$WM" || [ "$DELIVERY" != --delivery-worker ] || return 2
+        if [ "$DELIVERY" = --delivery-worker ]; then printf 'failed\0%s\0%s\0%s\0' "$id" "$name" "$st" >> "$PAYLOAD" || return 2; fi
+        ev="$ev FAIL $name($id)=$st;"
     done < "$TMPD/fails"
     # completions: the LATEST submission of each experiment, by ledger order, is COMPLETED. Its
     # state comes from Slurm; when accounting does not list it yet (a resubmission seconds old),
@@ -159,8 +199,9 @@ check() {
     local ndone=0 more=0
     while IFS='|' read -r id name st; do
         [ -n "$id" ] || continue
-        echo "C:$name:$id" >> "$WM"
-        if [ -n "$SUPPRESS" ] && echo "${name#ae-}" | grep -qE "$SUPPRESS"; then continue; fi
+        echo "C:$name:$id" >> "$WM" || [ "$DELIVERY" != --delivery-worker ] || return 2
+        if [ -n "$SUPPRESS" ] && echo "${name#ae-}" | grep -qE -- "$SUPPRESS"; then continue; fi
+        if [ "$DELIVERY" = --delivery-worker ]; then printf 'completed\0%s\0%s\0%s\0' "$id" "$name" "COMPLETED" >> "$PAYLOAD" || return 2; fi
         ndone=$((ndone + 1))
         if [ "$ndone" -le 25 ]; then ev="$ev DONE $name($id);"; else more=$((more + 1)); fi
     done < "$TMPD/done"
@@ -170,9 +211,13 @@ check() {
     for w in "${WHEN[@]:-}"; do
         [ -n "$w" ] || continue
         re=${w%%:*}; n=${w#*:}; label=${n#*:}; n=${n%%:*}
-        c=$(awk -F'|' '$3 ~ /^COMPLETED/ {print $2}' "$TMPD/latest" | sed 's/^ae-//' | grep -cE "$re")
+        c=$(awk -F'|' '$3 ~ /^COMPLETED/ {print $2}' "$TMPD/latest" | sed 's/^ae-//' | grep -cE -- "$re")
         key="G:$label"
-        if [ "$c" -ge "$n" ] && ! grep -qxF "$key" "$WM"; then echo "$key" >> "$WM"; ev="$ev ALL-COMPLETE $label ($c/$n);"; fi
+        if [ "$c" -ge "$n" ] && ! grep -qxF "$key" "$WM"; then
+            echo "$key" >> "$WM" || [ "$DELIVERY" != --delivery-worker ] || return 2
+            if [ "$DELIVERY" = --delivery-worker ]; then printf 'group\0%s\0%s\0%s\0' "$label" "$c" "$n" >> "$PAYLOAD" || return 2; fi
+            ev="$ev ALL-COMPLETE $label ($c/$n);"
+        fi
     done
     printf '%s' "$ev" > "$TMPD/ev"
 }
@@ -184,7 +229,13 @@ while :; do
         if [ -n "$ev" ]; then echo "JOB EVENT:$ev"; exit 0; fi
         [ "$ONCE" = 1 ] && exit 3
     else
-        [ "$ONCE" = 1 ] && { echo "ae-watch: could not read Slurm (ssh or sacct failed)" >&2; exit 3; }
+        status=$?
+        if [ "$DELIVERY" = --delivery-worker ] && [ "$status" = 2 ]; then exit 2; fi
+        if [ "$ONCE" = 1 ]; then
+            echo "ae-watch: could not read Slurm (ssh or sacct failed)" >&2
+            [ "$DELIVERY" != --delivery-worker ] || exit 4
+            exit 3
+        fi
         errs=$((errs + 1)); [ -n "$since" ] || since=$(date -u +%FT%TZ)
         if [ "$errs" -ge "$MAXERR" ]; then
             echo "ae-watch: WATCH-ERROR: could not read Slurm in $errs checks in a row (since $since): $(head -1 "$TMPD/err" 2>/dev/null)"
@@ -193,6 +244,7 @@ while :; do
     fi
     now=$(date +%s)
     if [ "$now" -ge "$deadline" ]; then
+        if [ "$DELIVERY" = --delivery-worker ] && [ "$errs" -gt 0 ]; then exit 4; fi
         echo "ae-watch: expired after ${AE_WATCH_MAX_SECONDS:+${AE_WATCH_MAX_SECONDS}s}${AE_WATCH_MAX_SECONDS:-${MAXH}h} with no event${since:+ (Slurm unreadable since $since)}"; exit 0
     fi
     left=$((deadline - now))

@@ -1,0 +1,104 @@
+# Live compatibility validation
+
+Run started on 2026-12-21 at 16:15 UTC. The baseline was upstream
+`faa4c233378e86811c21e8122baaa641b77b19bd`. The earlier audit baseline was
+`58e81aae78d068d76885bf75b455b98f8eda3574`. Keep the
+[offline phase record](OFFLINE-COMPATIBILITY-VALIDATION.md) with this record.
+
+| Item | Evidence and status | Remaining check or dependency |
+| --- | --- | --- |
+| D1 | Codex laptop sentinel, workspace-write and actual fixture recovery read completed. Claude laptop sentinel passed. Antigravity returned an authentication error. | Run the complete Codex study sequence in an approved fixture. Confirm manual approval and interactive recovery per client. |
+| D2 | Codex completed inspect and verified edit fixtures through the runner on the laptop. Allocation metadata was synthetic. | Same runner in the batch-owned tmux and overlap environments. Check actual isolation before enabling worker edits. |
+| D3 | Antigravity CLI 1.1.25 help inspected. No worker adapter ships. | Authenticate interactively on an approved host and verify the headless result and blocked-action semantics. |
+| D4 | Version 1 manifest/result protocol for one trusted Codex fixture. | Integrate tested provider selection into the worker launcher after D5–D7 and D10. |
+| D5 | Fixture supervisor bounds execution, distinguishes exits and interrupt, and records status. Fake srun and tmux exercise the launch sequence. | Test the real batch tmux server, transient overlap step and acknowledgement. |
+| D6 | Fixture argv and environment are constrained. Editing is limited to the fixture runner. | Verify site-enforced tool and workspace isolation before unattended editing. |
+| D7 | Deferred. The fixture runner has no Git publication path. | Test serialized checkpoints and exact ref ownership before adding a broker. |
+| D8 | Babel login-node Codex binary and login status verified. | Probe the CLI path, credentials, egress and sandbox inside an approved allocation. |
+| D9 | Receipt, replay, duplicate-start and outage tests pass with fake scheduler output. Experimental CLI only. | Verify actual wake and acknowledgment on an intended thread. Keep attended mode for studies. |
+| D10 | Fixture runner checks a brief hash and passes its bytes on standard input. | Stage immutable attempts via the authorized compute transport. |
+| D11 | Fixture accepts only its bound job, generation, node, branch and base. Signals were simulated locally. | Verify real allocation restart, concurrent attempts and ownership. |
+| D12 | Fixture completion requires a full provider turn and matching final text. | Implement evidence-bound report retrieval and exact-SHA acceptance. |
+| D13 | Explicit `ae init --instructions=…` tested offline. | Verify vendor loading of the rendered variants in interactive sessions. |
+| D14 | Offline `ae bootstrap --json` tested against the existing conditions, read order and STOP checks. | Use it in the approved end-to-end laptop fixture. |
+| D15 | Shipped Claude permissions enumerate offline tests. | Verify prompts for commands in the actual Claude client. |
+| D16 | Fixture runner rejects ignored inputs, external Git metadata and competing fixture leases. Provider and ancestor instruction isolation remain open. | Test site isolation from ancestor and provider instructions, hooks and user configuration. |
+| D17 | Fixture provider environment is allowlisted. | Test actual batch and overlap environments and provider credential separation. |
+| D18 | Opt-in lease, queue digest, journal, stop and ambiguous-submit recovery tested offline. | Revalidate the durable path with authorized disposable allocations before use in a study. |
+| D19 | Scheduler boundary and scoped transport tested offline. Four-job workflow awaits its first live run. | Run after the approved account and exact placement are established. |
+| D20 | Login-node Git, tmux, Python, Codex and SSH observed. | Qualify batch capabilities and approved outbound service before updating site-specific claims. |
+| D21 | Strict capacity mode reads static assignments. Other query paths retain the current config behavior. | Make the general query changes in a separately tested increment, including legacy shell config. |
+| D22 | `ae-capacity --strict` reports unknown on a failed query or invalid accounting. | Verify a valid and a failed read on the cluster before adopting it for studies. |
+
+## Local and Babel evidence
+
+- Laptop runtime was macOS 26.6.2 arm64, Git 2.54.0, Python 3.9.6, Bash 3.2.57, zsh 5.9 and
+  fish 4.7.1. Codex CLI 0.179.0 reported a ChatGPT login. A read-only ephemeral `codex exec`
+  in an empty directory exited 0, completed one JSONL turn, did no tool calls and wrote the
+  exact expected last message. A separate sandboxed run changed one tracked synthetic file
+  from 41 to 42, ran the deterministic check, completed its turn and exited 0.
+- Local Codex App Server reported the original checkout's `AGENTS.md` as an instruction
+  source and listed all four repository skills. It selected `gpt-6.2-sol` at `xhigh` and
+  reported `never`, reviewer `user` and read-only sandbox with network access false in the
+  explicit probe. The actual harness reviewer role returned a bounded inspection in the
+  active Codex session. Runtime role discovery in the other clients and interactive manual
+  approval, compaction, IDE and App wake remain open.
+- A Codex host-root recovery prompt completed the offline bootstrap and read the ordered
+  STATE, CHECKLIST and contract markers. The first run timed out. A second completed with
+  a false configuration error because Bash 3.2 here-strings need temporary files under a
+  read-only macOS sandbox. Replacing them with pipe-backed reads restored the expected
+  result in the deterministic Codex sandbox and in the model-driven fixture. A separate
+  disposable App Server queue probe returned exit 1 and observed no turn or acknowledgment.
+- The fixture runner's first edit on the laptop produced the correct diff, but one provider tool
+  command failed because its inherited shell path was empty. The runner rejected the attempt.
+  With an explicit system shell path, the fresh run completed and independently verified the
+  sole tracked file changed from 41 to 42. The status record bound it to synthetic identifiers.
+- Babel accepted noninteractive SSH. Login-node metadata showed Slurm 26.05.1, Git 2.52.0,
+  tmux 3.2a, Python 3.14.7 and authenticated Codex 0.179.0. Scheduler metadata established
+  a default association and `general/normal` eligibility but did not establish that the
+  account was personal. No Slurm jobs, allocations, steps, workspaces or standbys were
+  created. Requested and allocated GPU-hours were zero. Batch filesystem access, GPU access,
+  egress, standby, CPU/preempt and real scheduler requeue remain unqualified.
+- Claude Code 2.1.353 returned an exact no-tools response in a disposable laptop directory.
+  Antigravity 1.1.25 returned exit 1 with an authentication error in plan mode. These checks
+  did not exercise cross-vendor handover. Use the manual acceptance checks in the
+  [offline validation record](OFFLINE-COMPATIBILITY-VALIDATION.md#8-manual-vendor-runtime-acceptance-checks)
+  to complete interactive coverage.
+
+## Offline checks and review
+
+- Baseline `bash tests/run-all.sh` passed all eight suites. The separately repeated run with
+  fake HOME, temporary files and blocking transports passed in 212.51 s. The blocking tools
+  received no calls. An earlier diagnostic run that omitted `USER` failed mock user matching.
+  The run with a synthetic `USER` reproduced the ordinary result. The historical guard
+  passed at the unchanged baseline with 16 guarded paths compared to `58e81aa`.
+- Three independent read-only baseline reviewers examined the original range, including the
+  late fixes. The changes in this run address host exclusion errors, self-test qualification
+  of a changing checkout, swallowed guard inspection errors, armed watcher discovery, top-up
+  ambiguity guidance and broad test permissions. The original validation record remains as
+  written.
+
+## Qualification and release checks
+
+The historical phase guard remains anchored to `58e81aa`. Reconcile any paths it reports against
+the intended diff. Its changed result is an expected failure when guarded files have changed.
+Engine commits retain `Babel-self-tests: due`. A study must verify the current revision as
+described in `procedures/harness.md` before its next real submission.
+
+For ongoing regression checks, use a clean checkout of the candidate tree. Run the offline suite
+with fake transports, review the full tree diff against its upstream parent and check any engine
+changes against the exact-revision qualification record. Keep the historical phase guard for its
+original comparison. For rollback, restore the preceding release with an ordinary revert. Keep
+any pending fixture journal and receipt records available until their outcomes are reconciled.
+
+The next smallest cluster check needs site confirmation of the exact personal Slurm association
+and a verified non-MaxLab general node. After that, run one short login-to-batch readiness probe
+before worker tests. Inspect the effective queued metadata during the first qualification, before relying on the
+batch check. Run the general fixture after that path and the scheduler restrictions are verified. Leave preempt separate from any release criterion.
+
+Platform references used in this run include [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode),
+[Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents),
+[Claude Code memory](https://code.claude.com/docs/en/memory),
+[Antigravity rules](https://antigravity.google/docs/rules/),
+[Babel Slurm documentation](https://www.lti.cs.cmu.edu/misc-pages/hpc1/slurm.html), and
+[Slurm sbatch](https://slurm.schedmd.com/sbatch.html).
