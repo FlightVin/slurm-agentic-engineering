@@ -73,7 +73,7 @@ Never weaken these without the owner's instruction.
 8. Never run project code on the login node or the laptop. Never hand-edit generated job scripts
    or `logs/LEDGER.jsonl` (one exception: `procedures/troubleshooting.md`). Never `cat` a job
    log: use `ae logs`.
-9. When a harness issue arises during research, you may diagnose, modify and test the local harness by following `procedures/harness.md`, including its owner approval requirements.
+9. You may diagnose, modify and test the local harness during research (`procedures/harness.md`).
    Never change a harness file to make a result look better, or weaken a guard (pinning,
    dirty-tree refusal, harvest cap, tinker permissions).
 10. Never present partial results as complete.

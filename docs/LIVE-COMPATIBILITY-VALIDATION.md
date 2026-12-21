@@ -274,3 +274,33 @@ The publication commit records these results without changing the engine from
 `734ffb48f5b912c5b0aca72dc265c579ab2cbe3f`. An operator can compare the file and
 mode changes and use that exact passing revision for the applicable site and pools
 under the [harness self-test procedure](../procedures/harness.md).
+
+### Final worker recovery and release checks
+
+The three shipped Babel self-tests passed at
+`e858130a7c1d1276498fbf304ccad845bbd46b53`. The earlier four-job General
+integration still covers experiment submission, the two-entry top-up, phase
+reuse and disposal. The later engine change is confined to worker status and
+retry fencing.
+
+On a guarded General standby, Codex edited an analysis input using the harvested
+SAXPY sample count. Claude Code independently inspected the recorded result.
+The harness verified both results, checkpointed the Codex edit, refused a stale
+SHA and accepted the reviewed SHA. In a separate read-only controller exercise,
+Codex used the regular bootstrap to check the harvested result and dependency.
+Claude Code recovered the committed handover and corroborated both observations.
+
+The login-side report observed the live compute supervisor's lease. A local
+process kill verified reconciliation to `interrupted` for the same attempt.
+The guarded Babel abrupt-loss probe stopped before signaling because the installed
+Python lacked `os.pidfd_open`. The earlier cooperative stop and retry remain the
+observed Babel interruption result. Natural scheduler preemption remains unobserved.
+
+The 15 offline suites passed on macOS with system Bash and Python 3.9, including
+a repeat of the context suite after shortening the maintenance authorization.
+The TOML parser check skipped under Python 3.9. Run the suites directly with
+`bash tests/run-all.sh`. Two attempts to run the final suite in a CPU-only Babel
+allocation remained pending through their bounded wait. Both were cancelled and
+reconciled. The release reconciled all 32 owned jobs to terminal accounting and
+confirmed removal of all 23 owned remote fixture roots. Exact job records and
+private paths stay outside Git.
