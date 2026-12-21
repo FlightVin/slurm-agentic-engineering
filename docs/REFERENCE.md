@@ -254,12 +254,13 @@ python3 tests/test_platforms.py          # entry points, skills, reviewer agents
 ```
 `bash tests/check-offline-phase.sh [<base revision>]` is not part of the suite. It checks that the
 engine files (`procedures/harness.md`, step 4) are unchanged since a base revision (default
-`58e81aa`, the start of the offline phase). Run it while the cluster checks of
-`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md` item D1 are open.
+`58e81aa`, the start of the offline phase). `procedures/harness.md` step 3 says when to run it and
+when it retires.
 On Babel, the self-tests (`ae-smoke`, `ae-smoke-dep`, `ae-smoke-gen`) are the end-to-end tests.
-Run them after any change to `bin/` or `lib/`. `bash tests/test-babel-integration.sh` runs a
-complete end-to-end check (two throwaway workspaces, a small GPU job and a dependent job on the
-`general` pool, harvest, file placement) and removes what it created.
+Run them after any change to the engine (`procedures/harness.md`, step 4).
+`bash tests/test-babel-integration.sh` runs a complete end-to-end check (two throwaway
+workspaces, a small GPU job and a dependent job on the `general` pool, harvest, file placement)
+and removes what it created.
 
 ## Known limits
 

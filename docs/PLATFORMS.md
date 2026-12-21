@@ -52,8 +52,8 @@ Codex cloud task, not in an Antigravity `branch` worktree. Those copies hold nei
 nor the excluded files, and `ae` finds the host repository from the harness's location.
 
 The start commands below use `"$(dirname "$PWD")"` for the host directory. It works unchanged
-in bash, zsh and fish. Do not write `"$(cd .. && pwd)"`: fish runs that `cd` in your own shell,
-and the agent then starts in the host root (`tests/test_platforms.py` checks this).
+in bash, zsh and fish 3.4 or later. Do not write `"$(cd .. && pwd)"`: fish runs that `cd` in your
+own shell, and the agent then starts in the host root (`tests/test_platforms.py` checks this).
 
 ## Command classes
 
@@ -118,8 +118,9 @@ codex --sandbox workspace-write --ask-for-approval on-request -c approvals_revie
 
 IDE extension or desktop app: open the harness folder in Local mode, not in a worktree or in the
 cloud. Choose "Ask for approval" (manual review), not "Approve for me", and check the setting
-with `/status`. These surfaces take no `--add-dir`: approve each write to the workspace, or add
-the absolute host path to `sandbox_workspace_write.writable_roots` in your own configuration.
+with `/status`. These surfaces take no `--add-dir`: approve each write to the workspace. Adding
+the host path to `sandbox_workspace_write.writable_roots` in `~/.codex/config.toml` also works,
+but it applies to every Codex session in every project; remove it when the study ends.
 
 Then check, once per new Codex version: ask *"Which instruction files are active?"*. The answer
 must name this harness's `AGENTS.md`. Run `/skills`: it must list `ae-session`, `ae-monitor`,
@@ -198,9 +199,12 @@ says (<https://antigravity.google/docs/>).
   `auto` or `plan` for the others). `--mode` accepts only `accept-edits`, `auto` and `plan`. To
   start in `default` mode every time, set `agentMode` to `""` in your own CLI settings
   (`/config`).
-- App or IDE: open a project with two folders, the harness folder and the host folder. Keep the
-  default review preset (Request Review), not Turbo. Commands that need the network leave the
-  sandbox and ask you, unless an allow rule matches.
+- App or IDE: open a project with two folders, the harness folder and the host folder. Use the
+  Request Review preset, not Auto or Turbo: under those, Antigravity approves commands it judges
+  safe, cluster commands included. A new project inherits the global preset, and each
+  conversation has its own picker: check both. Under Request Review, commands that need the
+  network leave the sandbox and ask you, unless an allow rule matches. The IDE's permission
+  behaviour is not documented separately: check it the same way.
 - In both layouts Antigravity combines the rule files of every folder. Do not install the host
   `AGENTS.md` for these layouts, and remove it (the file and its exclude line) if you installed it
   for a Codex host-root start: it says "run no `ae` command" for project work and would add a
@@ -249,7 +253,7 @@ needed (`procedures/monitoring.md`). What wakes the agent differs per platform:
 
 | platform | how to run `ae-watch` and `ae-topup` | status |
 |---|---|---|
-| Claude Code | background task; its exit wakes the agent | existing behaviour |
+| Claude Code | `ae-watch`: background task; its exit wakes the agent. `ae-topup`: background task; it runs until stopped, read its output at each event | existing behaviour |
 | Codex | attended mode: the owner runs the command in a terminal and relays its line | Codex background terminals exist, but no documentation says that their exit starts a turn |
 | Antigravity CLI | background task, after the check below | the CLI changelog (v1.5.10) says a finished background task wakes the agent; not verified here |
 | Antigravity App, IDE | attended mode | wake on exit not documented |
@@ -267,14 +271,19 @@ Attended mode, step by step:
    prompt to check standby renewals.
 4. The agent runs `ae status --brief` and handles the event (`procedures/monitoring.md`).
 
-Optional, Codex, not qualified: `codex queue` adds a message to an existing Codex session, so the
-owner's terminal can relay the line without the owner. Check it once, offline, before you rely on
-it: leave a session idle and run `sleep 20; codex queue --thread <session id or name> --message
-done` in another terminal; it works if the session starts a turn by itself. Then, in bash:
+Optional, Codex, not qualified: `codex queue` adds a message to an existing Codex session, so
+the owner's terminal can relay one watcher line while the owner is away. Check it once, offline,
+before you rely on it: leave a session idle and run `sleep 20; codex queue --thread <session>
+--message done` in another terminal, where `<session>` is the session's id or exact name; it
+works if the session starts a turn by itself. Then, from the harness directory:
 
 ```bash
-bash -c 'line=$(bin/ae-watch -w "$1" --suppress-done "$2"); rc=$?; codex queue --thread "$3" --message "ae-watch exit $rc: $line"' _ "<workspace>" "<regex>" "<session>"
+bash -c 'line=$(bin/ae-watch -w "$1" --max-hours "$2"); rc=$?; echo "ae-watch exit $rc: $line"; codex queue --thread "$3" --message "ae-watch exit $rc: $line"' _ "<workspace>" "<hours>" "<session>"
 ```
+
+It prints the line in the terminal too: `codex queue` exits 0 even when it cannot reach the
+session. It relays one line only. The woken agent still asks for approvals, and the owner runs
+the command again to re-arm the watcher.
 
 Run one watcher per workspace on any platform: all watchers of a workspace share one watermark.
 Never let the agent poll instead (a loop of `ae status` or `ae-watch --once` calls).
@@ -301,27 +310,30 @@ git:
 
 <!-- host-agents-install: tests/test_platforms.py runs this block -->
 ```bash
+template=slurm-agentic-engineering/templates/AGENTS.md
 if [ -e AGENTS.md ] || [ -L AGENTS.md ]; then
-  echo "AGENTS.md exists: left unchanged. Add the routing from slurm-agentic-engineering/templates/AGENTS.md yourself."
+  echo "AGENTS.md exists: left unchanged. Add the routing from $template yourself."
+elif [ ! -f "$template" ]; then
+  echo "not installed: no $template here (run this from the host root)" >&2
 else
   exclude="$(git rev-parse --git-path info/exclude)"
   mkdir -p "$(dirname "$exclude")"
   grep -qxF '/AGENTS.md' "$exclude" 2>/dev/null || printf '%s\n' '/AGENTS.md' >> "$exclude"
-  cp slurm-agentic-engineering/templates/AGENTS.md AGENTS.md
-  echo "installed AGENTS.md (git-excluded)"
+  cp "$template" AGENTS.md && echo "installed AGENTS.md (git-excluded)"
 fi
 git status --porcelain -- AGENTS.md
 ```
 
-Run it with bash (`bash -c '...'` from fish). The last line must print nothing. Keep the file
+Run it with bash (`bash -c '...'` from fish). The last line must print nothing. With a renamed
+harness directory, set `template` to its path. Keep the file
 out of git: a committed host `AGENTS.md` would make the tree dirty until committed, change the
 code id of later runs (new pinned worktrees, finished phases not reused), and reach the compute
 worktrees, where a Claude tinker without a `CLAUDE.md` would load it. If your harness directory
 has another name, replace `slurm-agentic-engineering/` in the copied file. Restart the agent
 after the install. To remove it, delete `AGENTS.md` and its line in the exclude file.
 
-At the host root, Codex and Antigravity do not discover the harness skills or reviewer agents. The host
-`AGENTS.md` names the skill files, so the agent can read one when the owner names it.
+At the host root, Codex and Antigravity do not discover the harness skills or reviewer agents.
+The host `AGENTS.md` names the skill files, so the agent can read one when the owner names it.
 
 ## Not supported yet
 
@@ -341,7 +353,7 @@ At the host root, Codex and Antigravity do not discover the harness skills or re
 | Codex does not mention the contract | wrong working directory, the project is untrusted, or Codex was not restarted | start in the harness; check the trust prompt; restart |
 | Codex started in the host root although you typed the harness command | `$(cd .. && pwd)` in fish | use `"$(dirname "$PWD")"` |
 | `/skills` lacks the `ae-*` skills | started at the host root | start in the harness, or read the skill file the host `AGENTS.md` names |
-| a command ran without asking you | Codex Auto-review, or Antigravity `auto` or `accept-edits` mode | `-c approvals_reviewer=user` or "Ask for approval"; Antigravity `default` mode |
+| a command ran without asking you | Codex Auto-review; Antigravity CLI `auto` or `accept-edits` mode; Antigravity App Auto or Turbo preset | `-c approvals_reviewer=user` or "Ask for approval"; Antigravity `default` mode or Request Review |
 | `ssh: ... Operation not permitted`, `Could not resolve hostname` | the sandbox blocked the network | approve the command outside the sandbox (`procedures/troubleshooting.md`) |
 | `git commit` fails on `.git/index.lock` | `.git` is read-only in the sandbox | approve the commit outside the sandbox |
 | no wake-up after a job ended | the platform does not wake on exit | attended mode |

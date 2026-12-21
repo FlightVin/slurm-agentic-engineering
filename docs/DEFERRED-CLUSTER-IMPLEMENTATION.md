@@ -10,10 +10,9 @@ history) that needs the cluster, a protected file, or a live agent platform to v
 During the offline phase the cluster was unavailable. The owner made these files read-only:
 `bin/ae`, `bin/ae-watch`, `bin/ae-capacity`, `bin/ae-topup`, `lib/*`, `config.example.sh`,
 `templates/exp.sh`, `selftest/`, `tests/test-babel-integration.sh`, `tests/integration/`,
-`templates/workspace/project/cluster/`, `examples/`. Changing any of them, or a file that they
-read (`templates/workspace/`, `templates/previous/`, `templates/inv.md`, `templates/CLAUDE.md`,
-`scripts/reset_project.py`), changes cluster-facing behaviour and needs the Babel self-tests
-(`procedures/harness.md`, step 4) before real use. Mocked tests do not prove such a change.
+`templates/workspace/project/cluster/`, `examples/`. A change to the engine, as
+`procedures/harness.md` step 4 defines it, changes cluster-facing behaviour and needs the Babel
+self-tests of that step before real use. Mocked tests do not prove such a change.
 
 ## How to use this plan
 
@@ -21,7 +20,8 @@ read (`templates/workspace/`, `templates/previous/`, `templates/inv.md`, `templa
    commit, offline tests and live tests.
 2. Before an item, read the files and symbols it names at the then-current revision: line
    numbers refer to revision `58e81aa` and can move.
-3. For every item that changes `bin/` or `lib/`, run `bash tests/run-all.sh`, then the Babel
+3. For every item that changes the engine (`procedures/harness.md`, step 4), run
+   `bash tests/run-all.sh`, then the Babel
    self-tests (`ae-smoke`, `ae-smoke-dep`, and `ae-smoke-gen` for pool changes), then the item's
    live tests. Record each result in the validation record.
 4. Never change a running job: each job script inlines the preamble at submit time. `ae` copies

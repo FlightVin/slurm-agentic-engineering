@@ -42,9 +42,9 @@ Added (all tracked in the harness repository):
 | `tests/test_platforms.py` | offline tests of all of the above (in `tests/run-all.sh`) |
 | `tests/check-offline-phase.sh` | phase guard: the engine is unchanged since the base revision |
 
-Modified: `agent.md` (preamble, one scope sentence in section 1, section 7 watcher wording, one
-routing trigger in section 11; still 2,000 words; section numbers and every other rule
-unchanged), `CLAUDE.md` (import unchanged; maintenance and self-test lines added), `README.md`,
+Modified: `agent.md` (preamble, one scope sentence in section 1, section 7 watcher wording, two
+routing triggers in section 11; 1,997 words; section numbers and every other rule unchanged),
+`CLAUDE.md` (import unchanged; a harness-maintenance paragraph added), `README.md`,
 `docs/ARCHITECTURE.md`, `docs/OPERATOR.md`, `docs/REFERENCE.md`, `procedures/{first-run,
 harness,memory,migration,monitoring,submission,tinkers,troubleshooting}.md` (text only; step and
 section numbers that `ae bootstrap` prints unchanged), `templates/handover.md` (a comment),
@@ -70,9 +70,10 @@ commands and the agent CLIs. No stub was ever called.
 | run | result |
 |---|---|
 | baseline, `bash tests/run-all.sh` at 58e81aa | 7/7 suites PASS (6 min 37 s) |
-| after round 1, `bash tests/run-all.sh` | see section 9 |
-| `python3 tests/test_platforms.py`, Python 3.14.6 | 36 tests OK |
-| `/usr/bin/python3 tests/test_platforms.py`, Python 3.9.6 (no `tomllib`) | 36 tests OK, 1 skipped (TOML example) |
+| after round 1, `bash tests/run-all.sh` | 8/8 suites PASS |
+| after round 2, `bash tests/run-all.sh` | 8/8 suites PASS |
+| `python3 tests/test_platforms.py`, Python 3.14.6 | 42 tests, all passed |
+| `/usr/bin/python3 tests/test_platforms.py`, Python 3.9.6 (no `tomllib`) | 42 tests: 41 passed, 1 skipped (TOML example) |
 | `bash tests/check-offline-phase.sh` | OK, exit 0 |
 
 New coverage (`tests/test_platforms.py`): entry-point structure and required rules; no duplicate
@@ -80,12 +81,21 @@ loaders; size limits; the include's place and target; `CLAUDE.md` import and the
 `CLAUDE.md` template; Claude settings shape; `agent.md` section titles and `first-run.md` step
 numbers that `bin/ae` prints; the single engine list; procedure rules; skill metadata,
 references and the ban on job control; reviewer-agent fields and identical role text; the
-command-class table against the `bin/ae` dispatch (following `cmd_*` calls); links; deferred
-items with all 12 fields; the TOML example; no unsafe start flags; the documented start lines run
-under bash, zsh and fish with stub agents; the documented host install in throwaway
-repositories (spaces, Unicode, an existing owner file, a symlink, a symlinked harness, a linked
-worktree, idempotence); migration entries. The tests were checked by mutation: each deliberate
-defect in a throwaway copy made them fail.
+command-class table against the `bin/ae` dispatch (following `cmd_*` calls, with exact
+membership of each class); the two routers' identical steps; links, D-item references, cited
+section titles and named test files across the docs, procedures and skills; deferred items with
+all 12 fields; the TOML example; the safety flags of every documented start line; the start
+lines run under bash, zsh and fish with stub agents (a missing shell is reported as a skip); the
+documented host install in throwaway repositories (spaces, Unicode, an existing owner file, a
+symlink, a symlinked harness, a linked worktree, a missing template, idempotence); the
+session-start self-test check (anchored pattern; a prose mention is not matched; a passing run
+clears older commits; no false alarm in this repository's history); migration entries.
+
+Mutation testing in throwaway copies found gaps twice: the round-1 and round-2 testing reviewers
+each listed deliberate defects that the tests let pass. Each gap was closed. The lead re-ran the
+mutations of round 2 against the final tests, and each made them fail; over both rounds the lead
+ran 31 mutations of the platform tests and 10 of the guard, each caught by the tests of its
+time.
 
 Static validation is not runtime proof. A file that parses here may still not load in a vendor
 runtime: section 8 lists the manual checks.
@@ -99,8 +109,9 @@ reach the cluster.
 | round | reviewers | outcome |
 |---|---|---|
 | design (0) | A Codex specialist; B cross-platform; C Slurm/HPC preservation | all "approve with changes"; 24 findings; all accepted except one optional item |
-| 1 | 1 Codex correctness; 2 Antigravity and Claude interoperability; 3 Slurm/HPC regression and offline safety; 4 architecture; 5 testing and QA; 6 workflow integrity | reviewer 3 approved; five asked for changes: 1 BLOCKER, 13 MAJOR (some duplicates), the rest minor |
-| 2 and later | see section 9 | |
+| 1 | 1 Codex correctness; 2 Antigravity and Claude interoperability; 3 Slurm/HPC regression and offline safety; 4 architecture; 5 testing and QA; 6 workflow integrity | reviewer 3 approved; five asked for changes: 1 BLOCKER and 9 MAJOR issues after removing duplicates, the rest minor |
+| 2 | the same six perspectives, fresh reviewers | no BLOCKER; reviewer 1 approved subject to three minor fixes; 2 MAJOR issues after removing duplicates (below), the rest minor |
+| 3 | not run: the owner stopped the review cycle after round 2 | see section 9 |
 
 Significant findings and their resolution:
 
@@ -117,6 +128,11 @@ Significant findings and their resolution:
 | `agent.md` claimed to be "always loaded" | removed; routers say to read it in full whenever its text is not in context |
 | `templates/CLAUDE.md` guard line would change `ae init` output and tinker context | not changed; the hazard is deferred item D16 |
 | the guard missed skip-worktree flags and ignored files | content compared by blob hash; flags, ignored and new files reported |
+| round 2, MAJOR: the self-test check matched a docs-only commit that quoted the trailer, was missing for a Claude session started at the host root, had no clearing rule, and existed in several versions | anchored pattern; `agent.md` section 11 routes the check at session start on every platform; a passing self-test run records the harness commit and clears older commits; one home in `procedures/harness.md` step 6; tested on a scratch repository and on this history |
+| round 2, MAJOR: start-line safety flags had no regression test | each documented Codex line must carry the sandbox, approval and reviewer flags; unsafe flags and `--mode` are rejected |
+| `ae-topup` described as exiting; two copies possible | it runs until stopped; one per workspace; `ae status --brief` after stopping it |
+| `pgrep` may miss watchers inside a sandbox and behaves differently on Linux | `ps -eo pid,args | grep '[a]e-watch -w'`, with approval outside the sandbox; a found watcher means arm none and ask |
+| Antigravity App Auto preset and the user-wide Codex `writable_roots` were not warned about | both documented |
 
 Rejected or not adopted:
 
@@ -147,6 +163,7 @@ through a documented workaround; **vendor** = requires vendor-runtime verificati
 | workspace selection, intent, bootstrap | static (instructions); `ae bootstrap` existing | static; existing | existing |
 | skills | static; vendor | static; vendor | unsupported by design (contract always loaded) |
 | reviewer agents | static; vendor | static; vendor | verified: this Claude Code session listed both agents with tools Read, Grep, Glob |
+| self-test check after harness maintenance | static (contract routing); verified (git pattern) | same | same |
 | start commands (shell behaviour) | verified (bash, zsh, fish, stub agent) | verified (stub agent) | existing |
 | approvals reach the owner | static (`approvals_reviewer=user`); vendor | static (`default` mode); vendor | existing |
 | cluster commands (`ae status`, `submit`, ...) | deferred (D1) | deferred (D1) | existing |
@@ -172,8 +189,8 @@ Do these on the laptop. None needs the cluster.
 5. Antigravity CLI: start with the documented line; set `default` mode; check
    `/agy-customizations` or the rules view for the inlined `agent.md`; check the
    `sleep 20; echo done` background wake.
-6. Antigravity App: open the two-folder project; trust both; check that the reviewer agents
-   appear and that a command asks for approval.
+6. Antigravity App: open the two-folder project; trust both; set Request Review (project and
+   conversation); check that the reviewer agents appear and that a command asks for approval.
 7. Claude Code: start in the harness; check that the contract loads as before (ask for
    section 6); run `/agents`; expect both reviewer agents with read-only tools.
 8. Host-root start: run the documented install in a scratch clone of a host; restart Codex there;
@@ -181,7 +198,25 @@ Do these on the laptop. None needs the cluster.
 
 ## 9. Final status
 
-Updated after the last review round.
+- Review rounds: one design round and two post-implementation rounds, each with independent
+  read-only reviewers. In round 2 no reviewer found a BLOCKER; reviewer 3 (Slurm/HPC regression
+  and offline safety) found no change that needs cluster revalidation, and reviewer 1 (Codex)
+  approved subject to three minor fixes, which were made.
+- The owner stopped the cycle after round 2. The round-2 fixes (section 6) were therefore
+  verified by the lead only: by the offline tests, by the mutation re-check in section 5, and by
+  the protected-file checks below. No independent reviewer has examined them. A third review
+  round, or the owner's own review, should confirm them before the changes are relied on.
+- Final offline results (isolated `HOME`, blocking stubs; no stub was called):
+  `bash tests/run-all.sh` 8/8 suites PASS (2026-12-21);
+  `python3 tests/test_platforms.py` 42 tests passed (Python 3.14.6);
+  `/usr/bin/python3 tests/test_platforms.py` 41 passed, 1 skipped (Python 3.9.6);
+  `bash tests/check-offline-phase.sh` OK.
+- Protected files: all 68 match the start snapshot (sha256 and mode), checked independently of
+  the guard script.
+- Remaining limitations: Codex and Antigravity are qualified only statically (deferred D1);
+  Codex has no qualified wake-up when a watcher exits (attended mode, D9); compute tinkers are
+  Claude Code only (D2, D3); a committed host `CLAUDE.md` still reaches tinker worktrees (D16);
+  the Claude Code permission grants are as broad as before (D15).
 
 ## 10. Confirmation
 
