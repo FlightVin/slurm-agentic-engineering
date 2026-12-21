@@ -20,7 +20,7 @@ original design and work history.
 | D1, D9 | Codex and Claude attended paths remain available. The experimental Codex relay qualifies a persistent notification thread and attended inbox. A local fixture qualified bootstrap after Codex compaction and Claude handover. Wake-up of an existing interactive research session remains open. |
 | D2, D4–D8, D10–D12, D15–D17 | Scoped Tinkers are available by explicit provider selection. Independent result verification, fenced attempts and laptop Git publication are implemented. Guarded worker execution passed on General and both authorized preempt routes. GPU devices inside the worker sandbox, additional provider setups and natural preemption remain unqualified. |
 | D18 | Durable top-up checks intended routing, preserves ambiguity evidence and leaves cross-partition moves to the operator. The legacy controller remains available. |
-| D19–D20 | Held test guard and actual General standby readiness passed. Continue to record exact release qualification and terminal disposal. Ordinary site placement retains separate evidence requirements. |
+| D19–D20 | The exact release passed the four-job General fleet and the three shipped first-run self-tests. Guarded standby and worker runs also reached terminal accounting and disposal. Ordinary site placement and natural scheduler preemption retain separate evidence requirements. |
 | D3 | Antigravity worker implementation is intentionally deferred. |
 | D13–D14, D21–D22 | Prior host initialization, bootstrap JSON and capacity evidence remain in the validation records. |
 

@@ -246,3 +246,31 @@ Platform references include [Codex App Server](https://learn.chatgpt.com/docs/ap
 [Codex permissions profiles](https://learn.chatgpt.com/docs/permissions),
 [Claude Code programmatic mode](https://code.claude.com/docs/en/headless), and
 [Slurm job steps](https://slurm.schedmd.com/srun.html).
+
+### Exact release qualification
+
+The four-job General suite used `734ffb48f5b912c5b0aca72dc265c579ab2cbe3f`.
+The durable top-up submitted a parent and dependent at a one-slot increase over
+observed consumption. The fixture verified GPU SAXPY, its exact dependency, separate
+workspace ledgers, bounded harvests and phase reuse after a research-only commit.
+The runner confirmed terminal scheduler state and successful removal of its private
+remote directory. The multiplexed SSH transport also passed with a temporary path
+too long to use as an absolute Unix socket address.
+
+A separate local read-only relay consumed real terminal accounting for two of the
+disposable General jobs. Codex acknowledged the correct event in the bound thread,
+and the attended inbox retained the batch.
+
+The three shipped first-run self-tests ran against the same exact revision.
+`ae-smoke` verified the pinned commit on the CPU-only preempt QoS.
+`ae-smoke-dep` verified the marker from its exact parent. `ae-smoke-gen` verified
+General routing, GPU visibility and the compute data mount. Harvests matched the
+three ledger IDs. The guard verified terminal accounting and disposed of its
+private directory. A prior attempt failed closed when the site granted two
+hardware threads for a one-CPU request. The passing run used a verified node
+with one thread per core.
+
+The publication commit records these results without changing the engine from
+`734ffb48f5b912c5b0aca72dc265c579ab2cbe3f`. An operator can compare the file and
+mode changes and use that exact passing revision for the applicable site and pools
+under the [harness self-test procedure](../procedures/harness.md).
