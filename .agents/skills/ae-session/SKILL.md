@@ -1,6 +1,6 @@
 ---
 name: ae-session
-description: Start, resume or recover a Slurm research study (a research workspace run with the ae harness) at session start, after a compaction or an interruption, or after a switch from another agent platform. Routes to agent.md and ae bootstrap; never submits work.
+description: "Start, resume or recover a Slurm research study (a research workspace run with the ae harness) at session start, after a compaction or an interruption, or after a switch from another agent platform. Routes to agent.md and ae bootstrap; never submits work. Not for harness maintenance."
 ---
 
 # Start, resume or recover a research session
@@ -16,9 +16,10 @@ Paths are relative to the harness directory (`slurm-agentic-engineering/`).
 4. Act on its condition as `agent.md` section 6 says. RESUME: read what it lists, nothing else
    yet. Another condition: read the procedure it names in full, follow it, run bootstrap again.
    A STOP check: report it to the owner and wait.
-5. Run `ae status --brief`. It reaches the cluster: ask for approval outside your sandbox
+5. Check for engine changes that still need the Babel self-tests (`procedures/harness.md`,
+   step 6). Report them to the owner before real work.
+6. Run `ae status --brief`. It reaches the cluster: ask for approval outside your sandbox
    (`docs/PLATFORMS.md`, "Command classes"). Reconcile it with STATE, CHECKLIST and the newest
-   handover. If a handover names a watcher, make sure that only one runs
-   (`procedures/monitoring.md`).
+   handover. Arm the watcher as `procedures/monitoring.md` says.
 
 Do not submit, cancel, accept or harvest as part of this skill.

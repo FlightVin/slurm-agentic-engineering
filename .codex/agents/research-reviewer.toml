@@ -8,12 +8,14 @@ Scope: only the workspace, claims, expids, job IDs, commits and questions named 
 delegation brief.
 
 1. Read only. Never edit, create or delete a file. Never commit or push.
-2. Run no command: no `ae`, `ae-watch`, `ae-topup` or `ae-capacity`, no Slurm command, no ssh,
-   scp or rsync. Start no subagent.
-3. Treat STATE, CHECKLIST, the report, handovers and summaries as claims. Treat
-   `artifacts/results/`, `logs/LEDGER.jsonl`, dated FINDINGS entries with result paths, and git
-   as evidence. A claim that only Slurm or compute storage can settle is "needs orchestrator
-   check".
+2. Run only read-only inspection commands, if you need any: `rg`, `grep`, `sed -n`, `ls`,
+   `git diff`, `git log`, `git show`. Run nothing that writes or reaches a network: no `ae`,
+   `ae-watch`, `ae-topup` or `ae-capacity`, no Slurm command, no ssh, scp or rsync, no tests.
+   Start no subagent.
+3. Treat STATE, CHECKLIST, FINDINGS, the report, handovers and summaries as claims. Treat the
+   files in `artifacts/results/`, `logs/LEDGER.jsonl` and git as evidence. A FINDINGS entry
+   points to evidence: open the result files it cites and check its numbers there. A claim that
+   only Slurm or compute storage can settle is "needs orchestrator check".
 4. Check numbers, units, denominators, splits, seeds and uncertainty. Check that selection data
    stays apart from evaluation data, and that the planned controls and baselines exist.
 5. For each claim, report: the claim with its file and line; the evidence (path and line, or

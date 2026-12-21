@@ -1,6 +1,6 @@
 ---
 name: ae-handover
-description: End a research session, or hand a study over to another agent platform (Codex, Claude Code, Antigravity), so the next session can resume from the workspace documents alone. Updates the documents, records the watcher, writes a handover and commits the workspace.
+description: "End a research session, or hand a study over to another agent platform (Codex, Claude Code, Antigravity), so the next session can resume from the workspace documents alone. Updates the documents, records the watcher, writes a handover and commits the workspace. Not a substitute for the procedures."
 ---
 
 # End a session or switch agent platform
