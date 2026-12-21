@@ -293,12 +293,51 @@ class AttemptTest(unittest.TestCase):
                     return_value=dict(row, **modification)), self.assertRaisesRegex(ValueError, "standby"):
                 attempt.binding(self.root, 42, [ROUTE])
 
-    def test_supervisor_lease_detects_an_attempt_owned_by_another_process(self):
-        self.assertFalse(attempt.supervisor_alive(self.path))
+    def test_report_reconciles_a_lost_supervisor_without_another_launch(self):
+        attempt.set_status(self.path, self.manifest, "running")
         with attempt.supervisor_lock(self.path) as lease:
             attempt.fcntl.flock(lease.fileno(), attempt.fcntl.LOCK_EX)
-            self.assertTrue(attempt.supervisor_alive(self.path))
-        self.assertFalse(attempt.supervisor_alive(self.path))
+            self.assertEqual(attempt.request(self.directory, "show")["state"], "running")
+        status = attempt.request(self.directory, "show")
+        self.assertEqual(status["state"], "interrupted")
+        self.assertEqual(attempt.status_for(self.path), status)
+        with self.assertRaisesRegex(ValueError, "already terminal"):
+            attempt.request(self.directory, "stop", FIRST)
+
+    def test_report_preserves_terminal_status_written_during_lock_check(self):
+        attempt.set_status(self.path, self.manifest, "starting")
+        lock = attempt.supervisor_lock
+
+        def finished(path):
+            attempt.set_status(path, self.manifest, "timed_out")
+            return lock(path)
+
+        with patch.object(attempt, "supervisor_lock", side_effect=finished):
+            self.assertEqual(attempt.request(self.directory, "show")["state"], "timed_out")
+
+    def test_queued_attempt_has_bounded_grace_and_fences_late_launch(self):
+        with patch.object(attempt.time, "time_ns", return_value=100):
+            attempt.set_status(self.path, self.manifest, "queued")
+            self.assertEqual(attempt.request(self.directory, "show")["state"], "queued")
+            second = self.directory / SECOND
+            second.mkdir()
+            with patch.object(attempt, "manifest_at", return_value=dict(self.manifest, attempt=SECOND)), \
+                    patch.object(attempt, "binding", return_value=self.allocation), \
+                    patch.dict(os.environ, {"SLURM_JOB_ID": "42", "SLURMD_NODENAME": "allowed-node"}):
+                with self.assertRaisesRegex(ValueError, "still active"):
+                    attempt.dispatch(self.root, self.directory, second, retry=True)
+        with patch.object(attempt.time, "time_ns", return_value=100 + attempt.QUEUE_GRACE_NS):
+            self.assertEqual(attempt.request(self.directory, "show")["state"], "interrupted")
+        attempt.store(self.path / "manifest.json", self.manifest)
+        with patch.object(attempt.signal, "signal"), self.assertRaisesRegex(ValueError, "no longer queued"):
+            attempt.run(self.root, self.directory, self.path)
+        self.assertFalse((self.path / "started").exists())
+        self.assertEqual(attempt.status_for(self.path)["state"], "interrupted")
+
+    def test_report_reconciles_a_supervisor_lost_during_setup(self):
+        attempt.set_status(self.path, self.manifest, "queued")
+        (self.path / "started").touch()
+        self.assertEqual(attempt.request(self.directory, "show")["state"], "interrupted")
 
     def test_claim_and_report_are_bound_to_current_attempt_and_exact_evidence(self):
         edits = {VALUE: protocol.entry("100644", b"4\n")}

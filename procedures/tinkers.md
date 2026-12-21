@@ -53,7 +53,9 @@ operations and acceptance.
   and bounded evidence. A provider needs to report structured startup before
   launch acknowledges it. A complete attempt also passes the independent verifier.
 - If transport fails during launch, read the report first. A second launch cannot
-  replace an active attempt. Use `ae worker-stop <id> --attempt <ID>` for a
+  replace an active attempt. Reporting reconciles a lost supervisor to
+  `interrupted`. An unclaimed dispatch has a short startup grace before it can
+  be recovered. Use `ae worker-stop <id> --attempt <ID>` for a
   cooperative stop. Use `ae launch <id> --provider <provider> --retry` after
   inspecting a failed or interrupted attempt. Retries take a fresh snapshot of
   the investigation ref. The earlier private attempt directory retains its

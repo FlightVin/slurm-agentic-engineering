@@ -20,6 +20,9 @@ from runner import NAME, read_input, set_status, stop_group, strict_object
 TERMINAL = {"complete", "failed", "interrupted", "timed_out"}
 BUNDLE_LIMIT = 2 * SNAPSHOT_LIMIT
 MANIFEST_LIMIT = 128 * 1024
+TMUX_TIMEOUT_SECONDS = 10
+STARTUP_ACK_SECONDS = 55
+QUEUE_GRACE_NS = (TMUX_TIMEOUT_SECONDS + STARTUP_ACK_SECONDS + 5) * 10**9
 
 
 def private_dir(path):
@@ -113,13 +116,26 @@ def supervisor_lock(path):
                             0o600), "r+b")
 
 
-def supervisor_alive(path):
+def reconcile_status(path):
+    # The caller holds the investigation lease. Never wait for a supervisor
+    # that may be acquiring that lease to claim a queued attempt.
+    status = status_for(path)
+    if status["state"] in TERMINAL:
+        return status
     with supervisor_lock(path) as lock:
         try:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return True
-    return False
+            return status
+        # A supervisor can commit terminal evidence just before releasing its lock.
+        status = status_for(path)
+        if status["state"] in TERMINAL:
+            return status
+        if (status["state"] == "queued" and not (path / "started").exists()
+                and time.time_ns() - status["updated_ns"] < QUEUE_GRACE_NS):
+            return status
+        set_status(path, status["identity"], "interrupted", reason="worker supervisor or allocation ended")
+        return status_for(path)
 
 
 def dispatch(root, directory, path, retry):
@@ -131,11 +147,8 @@ def dispatch(root, directory, path, retry):
     with lease(directory):
         previous = current(directory)
         if previous:
-            status = status_for(previous)
-            if status["state"] not in TERMINAL:
-                if supervisor_alive(previous):
-                    raise ValueError(f"attempt {previous.name} is still active; use ae report or ae worker-stop")
-                set_status(previous, status["identity"], "interrupted", reason="previous supervisor or allocation ended")
+            if reconcile_status(previous)["state"] not in TERMINAL:
+                raise ValueError(f"attempt {previous.name} is still active; use ae report or ae worker-stop")
             if not retry:
                 raise ValueError(f"attempt {previous.name} exists; use ae report before an explicit --retry")
             if any((previous / name).exists() for name in ("publication.json", "published.json")):
@@ -149,11 +162,11 @@ def dispatch(root, directory, path, retry):
         try:
             subprocess.run(["tmux", "-L", "ae-" + str(expected["job_id"]), "new-window", "-d", "-t",
                             "ae-host", "-n", "ae-worker-" + path.name, "-c", str(path), command],
-                           check=True, timeout=10)
+                           check=True, timeout=TMUX_TIMEOUT_SECONDS)
         except (OSError, subprocess.CalledProcessError) as error:
             set_status(path, manifest, "failed", reason=f"cannot dispatch worker: {type(error).__name__}")
             raise
-    deadline = time.monotonic() + 55
+    deadline = time.monotonic() + STARTUP_ACK_SECONDS
     while time.monotonic() < deadline:
         state = status_for(path)["state"]
         if state in TERMINAL or state == "running":
@@ -225,6 +238,8 @@ def supervise(root, directory, path):
         with lease(directory):
             if current(directory) != path:
                 raise ValueError("attempt is no longer current")
+            if status_for(path)["state"] != "queued":
+                raise ValueError("attempt is no longer queued")
             with (path / "started").open("xb"):
                 claimed = True
             if (str(expected["job_id"]), str(expected["restart"]), expected["node"]) != (
@@ -270,9 +285,9 @@ def request(directory, action, expected_attempt=None, sha=None):
             if action == "show":
                 return {"state": "none"}
             raise ValueError("no worker attempt has been launched")
-        status = status_for(path)
         if expected_attempt and expected_attempt != path.name:
             raise ValueError("investigation attempt has changed")
+        status = reconcile_status(path)
         if action == "stop":
             if status["state"] in TERMINAL:
                 raise ValueError("worker attempt is already terminal")
