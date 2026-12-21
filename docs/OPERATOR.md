@@ -44,13 +44,20 @@ for you (`procedures/first-run.md`).
    `ae submit ae-smoke-gen` for the general pool.
 
 ## 3. What command starts the orchestrator?
+Start one agent in the harness directory (`docs/PLATFORMS.md` has the details, the approvals and
+the limits of each platform):
 ```
-cd <repo>/slurm-agentic-engineering && claude
+cd <repo>/slurm-agentic-engineering
+codex --sandbox workspace-write --ask-for-approval on-request --add-dir "$(cd .. && pwd)"   # Codex
+claude                                                                                   # Claude Code
+agy --mode default --add-dir "$(cd .. && pwd)"                                           # Antigravity CLI
 ```
 Then say *"Resume the research workspace `research/<name>/`."* (or *"Create the research workspace
 `research/<name>/` from my specification `<file>`."* for a new one). There is no server. The
-harness's `CLAUDE.md` loads `agent.md`, the short operating contract; the agent reads the
-procedures in `procedures/` only when an action needs them. (If you start Claude in the
+harness's `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex, Antigravity) leads to `agent.md`, the
+short operating contract; the agent reads the
+procedures in `procedures/` only when an action needs them. (Codex or Antigravity in the project root need the host `AGENTS.md`: `docs/PLATFORMS.md`,
+"Host-root start". If you start Claude in the
 project root instead, either say "Read and follow `slurm-agentic-engineering/agent.md`" first, or
 give the project a `CLAUDE.md` that imports `agent.md`: `ae init` without `--no-claude-md` writes one. Commit it in the host repository: an untracked `CLAUDE.md` makes
 the tree dirty, and `ae submit` refuses a dirty tree.) The session runs `ae -w <workspace> bootstrap` (read-only),
@@ -155,8 +162,9 @@ You and Claude read `artifacts/results/` and `logs/FINDINGS.md`, update `logs/ST
 `reports/report.md`, and write the next `artifacts/exp/*.sh`. Submit pre-declared chains up front
 with `--after`, so they need no supervision. Record judgement calls in `logs/DECISIONS.md`.
 
-**Automatic harvest:** run `bin/ae-watch -w <workspace>` as a background task. It wakes the agent only when a job
-ends, and the agent then runs `ae harvest`. Do not build an agent polling loop (`procedures/monitoring.md`). A
+**Automatic harvest:** run `bin/ae-watch -w <workspace>` as a background task (Claude Code). It wakes the agent only when a job
+ends, and the agent then runs `ae harvest`. Under Codex, the agent asks you to run the watcher in a terminal and
+to paste its line back when it exits (attended mode, `docs/PLATFORMS.md`, "Monitoring"). Do not build an agent polling loop (`procedures/monitoring.md`). A
 scheduled check-in (for example Claude Code's `/loop`) is fine when the owner asks for one.
 
 **Failures stay visible.** A harvested failure stays under "failures needing attention" in
@@ -190,13 +198,16 @@ as follows:
   every dirty dev worktree**.
 - **Tinker lost** → run `ae launch <id>` again. The tinker re-orients from the brief and
   its own `git log`.
-- **Laptop restarted** → `cd <repo>/slurm-agentic-engineering && claude`, and name the workspace
-  to resume. The session held no state; the newest handover says where it stopped.
+- **Laptop restarted** → start the agent in `<repo>/slurm-agentic-engineering` (any platform), and
+  name the workspace to resume. The session held no state; the newest handover says where it
+  stopped. To change platform mid-study, ask for a handover first (`docs/PLATFORMS.md`,
+  "Switching platforms").
 - **A job genuinely FAILED** → read `ae logs <expid>` for a bounded slice, and `logs/LEDGER.jsonl`
   for the exact sha. The harness never retries it automatically; this is by design.
 
 ## 12. What does a fresh session read first?
-`CLAUDE.md` → `agent.md` (auto-loaded) → `bin/ae -w <workspace> bootstrap`. Bootstrap is
+`CLAUDE.md` → `agent.md` (auto-loaded; Claude Code), or `AGENTS.md` → `agent.md` (read in full;
+Codex, Antigravity) → `bin/ae -w <workspace> bootstrap`. Bootstrap is
 read-only and offline. It names the workspace's condition (for example RESUME, MISSING,
 FIRST-RUN-INTERRUPTED, LEGACY, RESET, CONFLICT), the procedure to follow, and the exact files and
 line ranges to read: on a resume, `logs/STATE.md`, `logs/CHECKLIST.md`, the newest handover(s)

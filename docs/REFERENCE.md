@@ -8,7 +8,12 @@ The agent's rules are in `agent.md` and `procedures/`; the design is in `ARCHITE
 
 - **authoritative branch** (`AE_BRANCH`): the branch whose commits runs are pinned to.
 - **pinned**: a job runs an exact commit that cannot change while it is queued.
+- **orchestrator**: the laptop agent that runs a study: Codex, Claude Code or Antigravity
+  (`docs/PLATFORMS.md`).
+- **entry point**: the file a platform reads at start: `AGENTS.md` (Codex, Antigravity) or
+  `CLAUDE.md` (Claude Code). Both lead to `agent.md`.
 - **tinker**: a compute-side Claude agent that changes code on its own branch (`inv-<name>/<id>` by default).
+  It is Claude Code whichever platform runs the orchestrator.
 - **standby**: a long-running placeholder job that holds a node, so a tinker or check can start at
   once (`AE_DBG_*` settings).
 - **pool**: a partition + QOS pair: `preempt`/`preempt_qos`, `general`/`normal`, and CPU-only
@@ -245,7 +250,11 @@ python3 tests/test_migrate_workspace.py  # legacy migration: mapping, verificati
 bash tests/test-workspace.sh             # selection, cwd independence, isolation, git cleanliness
 bash tests/test-e2e-local.sh             # the real `ae` on the Babel defaults against mock ssh/Slurm
 bash tests/test-context.sh               # bootstrap, --spec, status --brief at scale, ack, bounded output, ae-watch, doc routing
+python3 tests/test_platforms.py          # entry points, skills, reviewer agents, platform docs, host AGENTS.md install
 ```
+`bash tests/check-offline-phase.sh [<base revision>]` is not part of the suite: it checks that the
+engine files are unchanged since a base revision (default `58e81aa`), for changes that must not
+need cluster revalidation.
 On Babel, the self-tests (`ae-smoke`, `ae-smoke-dep`, `ae-smoke-gen`) are the end-to-end tests.
 Run them after any change to `bin/` or `lib/`. `bash tests/test-babel-integration.sh` runs a
 complete end-to-end check (two throwaway workspaces, a small GPU job and a dependent job on the
@@ -261,3 +270,6 @@ complete end-to-end check (two throwaway workspaces, a small GPU job and a depen
   commands: pass it every time.
 - `ae-watch` sees a job that is requeued after it had finished and ends again within one check
   interval only at its next full check (every tenth).
+- Codex and Antigravity run the orchestrator only (offline-checked, not yet qualified on the
+  cluster). Codex has no documented wake-up when a background command exits: watch in attended
+  mode. Tinkers are Claude Code only (`docs/PLATFORMS.md`, "Not supported yet").
