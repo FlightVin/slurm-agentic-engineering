@@ -49,12 +49,14 @@ readable again.
 
 ## A command blocked by the sandbox (Codex, Antigravity)
 
-A command that fails inside a sandbox never reached the cluster. Typical causes: no network,
-no access to `~/.ssh`, or a read-only `.git`. It is not a Slurm, ssh or job failure, and it does
-not use up the one recorded retry. Ask the owner to approve the command outside the sandbox
-(`docs/PLATFORMS.md`, "Command classes"). If the owner declines, stop and report. Never work
-around the sandbox with another command. Act on an `ae:` error only after the command ran with
-approval.
+A command that fails inside a sandbox usually did not reach the cluster. Typical causes: no
+network, no access to `~/.ssh`, or a read-only `.git`. It is not a Slurm, ssh or job failure,
+and it does not use up the one recorded retry. Not every such command did nothing: an open ssh
+connection may still work in the sandbox, and `ae launch` copies files before a later step can
+fail. Before you rerun a command that changes state, run `ae status --brief` with approval. Ask
+the owner to approve the command outside the sandbox (`docs/PLATFORMS.md`, "Command classes").
+If the owner declines, stop and report. Never work around the sandbox with another command. Act
+on an `ae:` error only after the command ran with approval.
 
 ## `ae:` errors about the workspace
 

@@ -38,11 +38,15 @@ bin/ae-watch -w <workspace> [--suppress-done REGEX] [--when-complete REGEX:N:LAB
   `docs/PLATFORMS.md`, "Monitoring"), use **attended mode**. Give the owner the exact `ae-watch`
   command, with `-w`, to run in a terminal. The owner relays its line to you when it exits. Never
   replace the watcher with your own checks: a loop of `ae-watch --once` or `ae status` calls is
-  agent polling. Run `--once` only when the owner asks for a check.
+  agent polling. Run `--once` only when the owner asks for a check. Set `--max-hours` below the
+  time to the nearest standby renewal, and tell the owner that time: its `expired` line is then
+  your prompt to renew.
 - Run exactly **one** `ae-watch` per workspace. All watchers of a workspace share its watermark,
-  so one watcher consumes the events of another. Before you arm one, check the newest handover,
-  ask the owner whether a watcher runs in their terminal, and check `pgrep -fl ae-watch`. After a
-  relayed event, run `ae status --brief` before you act on it.
+  so one watcher consumes the events of another. At the first arm of a session (start, resume,
+  platform switch), check the newest handover and `pgrep -fl ae-watch`; ask the owner only when
+  the handover names a watcher in their terminal or `pgrep` cannot run. To re-arm your own
+  watcher after it exited, do not ask. After a relayed event, run `ae status --brief` before you
+  act on it.
 - It prints one line and exits 0: `JOB EVENT: FAIL <name>(<id>)=<STATE>; DONE <name>(<id>); ...`.
   Failures (any terminal state other than COMPLETED) and group events are always reported in
   full; at most 25 completions are listed, then their count. `--suppress-done`
