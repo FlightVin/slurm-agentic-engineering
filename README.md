@@ -141,3 +141,27 @@ summarise"*, *"Investigate why job N failed"*, *"Update the report"*, *"Write a 
 
 Update the harness with `git -C slurm-agentic-engineering pull`; a pull never touches research
 state. Run the offline tests with `bash tests/run-all.sh`.
+
+## VPN and SSH jump hosts
+
+On a new workspace, interactive `ae -w research/example init` asks whether VPN access is required. Answer yes and provide the destination alias from your personal OpenSSH configuration. Connect using your organization's VPN client and press Return. On macOS the harness opens Terminal for interactive SSH authentication through the configured jump host. Approve the prompts there and leave that window open. On other platforms interactive login uses the current terminal.
+
+For example, configure your own hosts and account names in `~/.ssh/config`. Verify host fingerprints through your administrator before first use.
+
+```sshconfig
+Host gateway
+    HostName gateway.example.org
+    User gateway-user
+
+Host compute-login
+    HostName login.example.org
+    User cluster-user
+    ProxyJump gateway
+    ControlMaster auto
+    ControlPath ~/.ssh/ae-%C
+    ControlPersist 48h
+```
+
+For agent-driven creation, ask the owner about VPN access and the SSH alias. With VPN connected, use `ae -w research/example init --vpn=compute-login` or select `--no-vpn`. Noninteractive init without a selection stays offline. Existing workspaces retain their configuration. The workspace records only the destination alias in AE_HOST. OpenSSH and the VPN client handle credentials and MFA.
+
+Run `ae -w research/example connect` to check the shared session with a bounded remote command or open another login after the VPN expires. The VPN lifetime is set by the network operator. For a stale session close the old Terminal session and retry. The 48-hour SSH persistence setting applies within network and server limits. Keep a single interactive login window per alias while authentication is pending.

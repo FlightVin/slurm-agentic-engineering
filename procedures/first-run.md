@@ -74,6 +74,10 @@ Step 1 gets no line.
 2. **Create the workspace.** Make sure the host repository's `.git/info/exclude` holds the line
    `/slurm-agentic-engineering` (no trailing slash, so it also matches a symlinked harness) and
    the line `.DS_Store` (Finder files would otherwise block `ae submit`); append what is missing.
+   Ask if the owner needs a VPN and which SSH destination alias includes the jump route.
+   For agent-driven init pass `--vpn=ALIAS` after VPN connection or `--no-vpn` for offline creation.
+   See README “VPN and SSH jump hosts” for authentication and recovery.
+
    Do not exclude `research/`: the host repository tracks it. Run `ae init --no-claude-md`, with
    `--spec <file>` when the owner gave a specification file. If it refuses because host ignore
    rules would hide workspace files, show the owner the `!/...` line it prints, and add that line
@@ -119,7 +123,7 @@ Step 1 gets no line.
    workspace (agent.md, invariant 5), then push the branch. In a host repository without commits
    (`ae paths` shows `(no commits)`), a branch can only be pushed after a commit: commit the
    project code first (in its own commit, as agreed in step 3), then the workspace.
-5. **Check ssh.** Run `ssh -o BatchMode=yes babel true`. If it fails, show the owner the
+5. **Check ssh.** For VPN setups run `ae connect` and confirm the shared connection. Use the configured destination alias in place of babel throughout. Run `ssh -o BatchMode=yes babel true`. If it fails, show the owner the
    `~/.ssh/config` block from `README.md` ("Before you start") and stop until they confirm. Edit
    `~/.ssh/config` only with their explicit permission. Then check Babel → GitHub:
    `ssh babel 'ssh -o BatchMode=yes -T git@github.com'` must greet a GitHub user.

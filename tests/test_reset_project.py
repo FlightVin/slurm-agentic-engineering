@@ -533,4 +533,5 @@ class ResetProjectTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    from test_vpn_login import LoginTests
     unittest.main(verbosity=2)

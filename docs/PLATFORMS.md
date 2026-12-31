@@ -71,10 +71,12 @@ for the separate, explicitly approved path for disposable fixtures.
 | class | commands |
 |---|---|
 | offline, read-only | `ae help`, `ae paths`, `ae bootstrap` |
-| offline, writes the host repository | `ae init` |
+| offline, writes the host repository | `ae init` with --no-vpn or offline selection |
 | pushes to the git remote | `ae investigate` |
-| reaches the cluster over ssh | `ae setup`, `ae doctor`, `ae pool`, `ae attach`, `ae submit`, `ae slurm`, `ae cancel`, `ae status`, `ae logs`, `ae harvest`, `ae ack`, `ae launch`, `ae report`, `ae checkpoint`, `ae worker-stop`, `ae accept`, `ae wait`, `ae tinker`, `ae prune`, `ae-watch`, `ae-capacity`, `ae-topup` |
+| reaches the cluster over ssh | `ae connect`, `ae setup`, `ae doctor`, `ae pool`, `ae attach`, `ae submit`, `ae slurm`, `ae cancel`, `ae status`, `ae logs`, `ae harvest`, `ae ack`, `ae launch`, `ae report`, `ae checkpoint`, `ae worker-stop`, `ae accept`, `ae wait`, `ae tinker`, `ae prune`, `ae-watch`, `ae-capacity`, `ae-topup` |
 | writes a `.git` | `git -C <host> add` and `commit` of the workspace, edits to `.git/info/exclude`, commits in the harness; `git push` also needs the network |
+
+Selecting VPN login during `ae init` invokes the same SSH workflow as `ae connect`. Treat that option as cluster access.
 
 Some cluster commands also use the Git remote. `ae submit`, `ae launch`, `ae tinker`,
 `ae checkpoint`, and `ae accept` can push. `ae launch`, `ae report`, and `ae accept` can fetch. `ae` here means
