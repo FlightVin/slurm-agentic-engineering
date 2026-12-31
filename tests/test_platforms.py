@@ -584,7 +584,10 @@ class PlatformDocs(unittest.TestCase):
         lines = [c for _, c in start_commands()]
         codex = [c for c in lines if c.startswith("codex ")]
         agy = [c for c in lines if c.startswith("agy ")]
-        self.assertEqual(len(codex), 3)       # harness and host root in PLATFORMS, harness in README
+        opt_in = "codex --sandbox danger-full-access --ask-for-approval never"
+        self.assertEqual(codex.count(opt_in), 1)
+        self.assertIn(("PLATFORMS.md", opt_in), start_commands())
+        codex.remove(opt_in)  # Only the dedicated opt-in may differ from supervised defaults.
         self.assertEqual(len(agy), 2)
         base = 'codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user -c sandbox_workspace_write.network_access=false'
         host_dir = ' --add-dir "$(dirname "$PWD")"'
@@ -594,6 +597,18 @@ class PlatformDocs(unittest.TestCase):
             for bad in ("--yolo", "--dangerously", "danger-full-access", "never", "--full-auto", "--mode", "auto_review"):
                 self.assertNotIn(bad, c)
             self.assertNotRegex(c, r"\$\([^)]*\bcd\b", "fish runs a cd inside $( ) in the calling shell")
+
+    def test_full_access_is_scoped(self):
+        title = "Full access for one study"
+        section = platforms_section("Codex (primary)").split("### " + title + "\n", 1)[1].split("\n### ", 1)[0]
+        for phrase in ("--sandbox danger-full-access --ask-for-approval never",
+                       "explicitly authorize full access", "named workspace", "resource limits",
+                       "without per-command approval", "Compute workers receive no extra authority"):
+            self.assertIn(phrase, " ".join(section.split()))
+        for path in ("AGENTS.md", "templates/AGENTS.md"):
+            self.assertIn(title, read(path))
+        for skill in ("ae-session", "ae-handover"):
+            self.assertIn("session approval mode", read(f".agents/skills/{skill}/SKILL.md"))
 
     def test_no_unsafe_start_flags(self):
         for rel in ("README.md", "docs/PLATFORMS.md", "docs/OPERATOR.md", "AGENTS.md"):
@@ -653,7 +668,7 @@ class StartCommands(unittest.TestCase):
 
     def test_start_lines_keep_the_harness_as_working_directory(self):
         cmds = [c for s, c in start_commands() if s == "PLATFORMS.md"]
-        self.assertEqual(len(cmds), 3)
+        self.assertEqual(len(cmds), 4)
         env = dict(os.environ, PATH=self.stubs + os.pathsep + os.environ.get("PATH", ""))
         env.pop("BASH_ENV", None)
         argv = {"bash": ["bash", "-c"], "zsh": ["zsh", "-f", "-c"], "fish": ["fish", "--no-config", "-c"]}
@@ -672,6 +687,8 @@ class StartCommands(unittest.TestCase):
                     expected = ["--sandbox", "workspace-write", "--ask-for-approval", "on-request",
                                 "-c", "approvals_reviewer=user", "-c", "sandbox_workspace_write.network_access=false"
                                 ] if cmd.startswith("codex ") else []
+                    if "--sandbox danger-full-access" in cmd:
+                        expected = ["--sandbox", "danger-full-access", "--ask-for-approval", "never"]
                     if "--add-dir" in cmd:
                         expected += ["--add-dir", os.path.realpath(self.host)]
                     self.assertEqual(args, expected, f"{sh}: {cmd}")

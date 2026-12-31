@@ -30,8 +30,10 @@ Decide your role from the request before you act. If the request is unclear, ask
    checks and its read list, as `agent.md` section 6 says.
 5. Read each procedure in `procedures/` in full when `agent.md` section 11 says so. A skill never
    replaces a procedure.
-6. Run commands that reach the cluster (`docs/PLATFORMS.md`, "Command classes") with the owner's
-   approval outside your sandbox. Never try them inside the sandbox first.
+6. Follow `docs/PLATFORMS.md` ("Command classes"). In supervised mode get
+   the owner's approval for cluster commands outside the sandbox. Never try them inside the sandbox
+   first. For Codex CLI only, the owner may opt into "Full access for one study" for the named
+   workspace. Apply its scope and limits before deciding whether a command needs approval.
 7. Keep one `ae-watch` per workspace (`procedures/monitoring.md`). If your platform does not wake
    you when a background command exits, use attended mode. Never poll the queue yourself.
 

@@ -39,8 +39,10 @@ agy --add-dir "$(dirname "$PWD")"
 The three lines start OpenAI Codex, Claude Code and the Antigravity CLI. In Antigravity, press
 Shift+Tab until the status bar shows no mode name (`default` mode), so it asks before commands.
 
-Obtain the owner's approval before commands that reach Babel and before workspace commits in
-Codex. Use the attended watcher mode until the client wake path is verified. The [platform
+Codex defaults to supervised execution with approval for Babel commands and workspace commits.
+For unattended CLI work in an isolated environment, see [Full access for one study](docs/PLATFORMS.md#full-access-for-one-study).
+This opt-in removes command prompts and sandbox isolation. Study limits still apply.
+Use the attended watcher mode until the client wake path is verified. The [platform
 guide](docs/PLATFORMS.md) covers startup and approval. The [validation record](docs/LIVE-COMPATIBILITY-VALIDATION.md)
 covers local evidence and remaining cluster checks.
 

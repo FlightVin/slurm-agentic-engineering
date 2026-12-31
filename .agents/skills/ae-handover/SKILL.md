@@ -15,8 +15,8 @@ end") stays mandatory: read it in full first. Paths are relative to the harness 
    Reconcile any in-flight top-up submission as described in `procedures/submission.md`.
 3. Write a new `handover/<YYYY-MM-DD>T<HHMM>Z-<topic>.md` from `templates/handover.md`. Name the
    agent platform you used and the watcher state under "In flight".
-4. Commit the workspace (`agent.md`, invariant 5). The commit writes the host's `.git`: ask for
-   approval outside your sandbox.
+4. Commit the workspace (`agent.md`, invariant 5). For this Git write follow the session approval mode
+   in `docs/PLATFORMS.md`, "Command classes".
 
 The next session, on any platform, starts again from `agent.md` and `ae bootstrap`. Chat history
 and vendor memory are never evidence: the workspace documents, Slurm, git and the ledger are.
