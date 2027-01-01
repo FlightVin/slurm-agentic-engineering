@@ -16,7 +16,7 @@ from protocol import ATTEMPT, SHA, decode_entry, digest, encoded, git, load, rea
 from runner import NAME, read_input
 
 FILES = ("attempt.py", "protocol.py", "provider.py", "runner.py")
-GROK_FILES = (*FILES, "relay.py")
+GROK_FILES = (*FILES, "relay.py", "grok.py", "grok_forward.py")
 SOURCE = Path(__file__).resolve().parent
 
 
@@ -94,13 +94,16 @@ def destination_for(repo, remote):
 def launch(args, endpoint, server):
     if args.provider not in ("codex", "claude", "grok") or not Path(args.auth_file).is_absolute():
         raise ValueError("scoped workers require a supported provider and absolute remote AE_WORKER_AUTH_FILE")
+    if args.provider == "grok" and args.provider_bin and not Path(args.provider_bin).is_absolute():
+        raise ValueError("AE_GROK_WORKER_BIN (or AE_WORKER_BIN) must be an absolute remote executable path")
     if args.provider_bin and not Path(args.provider_bin).is_absolute():
         raise ValueError("AE_WORKER_BIN must be an absolute remote executable path")
-    model = ""
+    model = effort = ""
     if args.provider == "grok":
-        from provider import ProviderError, grok_model
+        from provider import ProviderError, grok_effort, grok_model
         try:
             model = grok_model(getattr(args, "model", "") or None)
+            effort = grok_effort(getattr(args, "effort", "") or None)
         except ProviderError as error:
             raise ValueError(str(error)) from error
     base = fetch_tip(args.repo, args.remote, args.branch)
@@ -129,6 +132,7 @@ def launch(args, endpoint, server):
     }
     if model:
         manifest["model"] = model
+        manifest["effort"] = effort
     remote_dir = f"{endpoint.root}/worker-v2/{args.id}/{attempt}"
     endpoint.shell("umask 077; " + shlex.join(["mkdir", "--", remote_dir]))
     with tempfile.TemporaryDirectory(prefix="ae-worker.") as temp:
@@ -266,6 +270,60 @@ def preview(value, lines, width, limit):
     return bounded.decode("utf-8", errors="ignore"), (len(selected) < len(rows) or narrow != raw or bounded != result)
 
 
+def grok_preview(report, evidence, lines, width, limit):
+    """Keep the end of a long Grok report, where the final reply is, and the verifier output."""
+    text = f"Provider report\n{report}\nIndependent verifier output\n{evidence}"
+    whole = preview(text, lines, width, limit)
+    rows = safe_text(f"{report}\n").splitlines()
+    proof = safe_text(evidence).splitlines()
+
+    def size(row):
+        count = len(row.encode("utf-8"))
+        return (min(count, width) if width else count) + 1
+
+    if (not lines or len(rows) + len(proof) + 2 <= lines) and (
+            not limit or sum(map(size, rows + proof)) + 50 <= limit):
+        return whole
+    def clip(row, budget):
+        return row.encode("utf-8")[:budget - 1].decode("utf-8", errors="ignore")
+
+    def head(count, budget):
+        kept, used = [], 0
+        for row in proof[:count]:
+            if used + size(row) > budget:
+                # A first line that alone exceeds the share is clipped, so some output shows.
+                if not kept and budget > 1:
+                    kept.append(clip(row, budget))
+                    used = size(kept[0])
+                break
+            kept.append(row)
+            used += size(row)
+        return kept, used
+
+    # The verifier output gets up to a third of the room. The report gets the rest.
+    room = max(lines - 3, 0) if lines else len(rows) + len(proof)
+    spare = max(limit - 80, 0) if limit else sum(map(size, rows + proof))
+    kept, used = head(max(room // 3, 1) if room else 0, spare // 3)
+    room, spare = room - len(kept), spare - used
+    start = len(rows)
+    while start and room and size(rows[start - 1]) <= spare:
+        start -= 1
+        room -= 1
+        spare -= size(rows[start])
+    tail = rows[start:]
+    if start and room and spare > 1 and not any(row.strip() for row in tail):
+        start -= 1
+        tail = [clip(rows[start], spare), *tail]
+        room -= 1
+        spare -= size(tail[0])
+    # Room that the report did not use goes back to the verifier output.
+    if room and spare > 1 and kept != proof:
+        kept, used = head(len(kept) + room, used + spare)
+    shown = ["Provider report", *([f"[ae: {start} earlier lines omitted]"] if start else []), *tail,
+             "Independent verifier output", *kept]
+    return preview("\n".join(shown), lines, width, limit)[0], True
+
+
 def report(args, endpoint, server):
     status = endpoint.script(server, args.id, "show")
     if status["state"] == "none":
@@ -273,11 +331,24 @@ def report(args, endpoint, server):
     identity = validate_identity(args, endpoint, status)
     print(f"Attempt {identity['attempt']} ({identity['provider']}, {identity['mode']}): {status['state']}")
     print(f"Base {identity['base_sha']}, allocation {identity['allocation']['job_id']}, restart {identity['allocation']['restart']}")
+    if identity.get("provider") == "grok" and identity.get("effort"):
+        used = status.get("relay") if isinstance(status.get("relay"), dict) else {}
+        calls = f", {used['calls']} API calls" if type(used.get("calls")) is int else ""
+        if used.get("sent_effort"):
+            calls += f", effort {used['sent_effort']} accepted by the API"
+        if type(used.get("stream_bytes")) is int:
+            calls += f", {used['stream_bytes']} event bytes"
+        print(safe_text(f"Model {identity.get('model')}, effort {identity['effort']}{calls}"))
     if "reason" in status:
         print(safe_text(status["reason"]))
+    if identity.get("provider") == "grok" and isinstance(status.get("verification_error"), str):
+        print(safe_text(status["verification_error"]))
     if "report" in status:
         text = f"Provider report\n{status['report']}\nIndependent verifier output\n{status['evidence']}"
-        visible, truncated = preview(text, args.lines, args.width, args.bytes)
+        if identity.get("provider") == "grok":
+            visible, truncated = grok_preview(status["report"], status["evidence"], args.lines, args.width, args.bytes)
+        else:
+            visible, truncated = preview(text, args.lines, args.width, args.bytes)
         print(visible)
         if truncated:
             print("[ae: truncated; use --full to read the bounded raw evidence]")
@@ -303,6 +374,7 @@ def main():
     parser.add_argument("--auth-file", default="")
     parser.add_argument("--provider-bin", default="")
     parser.add_argument("--model", default="")
+    parser.add_argument("--effort", default="")
     parser.add_argument("--account", default="")
     parser.add_argument("--node", default="")
     parser.add_argument("--job", type=int)

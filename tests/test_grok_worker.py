@@ -734,11 +734,15 @@ class RuntimeScopeTest(unittest.TestCase):
                     self.assertIn(provider.GROK_TOKEN_PATH, prefix)
                     self.assertEqual(tools, frozenset((*provider.GROK_INSPECT_TOOLS, *provider.GROK_EDIT_TOOLS)))
                     self.assertIn("search_replace,write", args[args.index("--tools") + 1])
-                    self.assertEqual(args[args.index("--permission-mode") + 1], "dontAsk")
+                    # Edit mode has a shell. The namespace confines it, so client prompts are off.
+                    self.assertEqual(args[args.index("--permission-mode") + 1], "bypassPermissions")
+                    self.assertIn("--unshare-net", prefix)
+                    self.assertIn("--seccomp", prefix)
                     self.assertEqual(args[args.index("--allow") + 1], "Write")
                     self.assertEqual(args[args.index("--allow", args.index("--allow") + 1) + 1], "Edit")
                     self.assertNotIn("acceptEdits", args)
-                    self.assertIn("run_terminal_cmd", args[args.index("--disallowed-tools") + 1])
+                    self.assertIn("run_terminal_cmd", args[args.index("--tools") + 1])
+                    self.assertNotIn("run_terminal_cmd", args[args.index("--disallowed-tools") + 1])
                     self.assertIn("web_search", args[args.index("--disallowed-tools") + 1])
                     self.assertEqual(probes[0][1], ["--version"])
                     self.assertTrue(alive())
@@ -760,7 +764,9 @@ class RuntimeScopeTest(unittest.TestCase):
     def test_inspect_scope_omits_edit_tools(self):
         self.assertEqual(provider.grok_tools("inspect"), list(provider.GROK_INSPECT_TOOLS))
         self.assertNotIn("write", provider.grok_tools("inspect"))
-        self.assertNotIn("run_terminal_cmd", provider.grok_tools("edit"))
+        self.assertNotIn("run_terminal_cmd", provider.grok_tools("inspect"))
+        self.assertNotIn("run_terminal_command", provider.grok_tools("inspect"))
+        self.assertIn("run_terminal_cmd", provider.grok_tools("edit"))
 
     def test_grok_model_defaults_and_rejects_unknown_names(self):
         self.assertEqual(provider.grok_model(), "grok-4.7")
@@ -791,6 +797,7 @@ class RuntimeScopeTest(unittest.TestCase):
                     self.assertEqual(args[args.index("--permission-mode") + 1], "dontAsk")
                     self.assertNotIn("--allow", args)
                     self.assertNotIn("write", args[args.index("--tools") + 1])
+                    self.assertIn("run_terminal_cmd", args[args.index("--disallowed-tools") + 1])
             self.assertIsNotNone(dummy.poll())
 
 

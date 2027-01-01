@@ -151,6 +151,67 @@ class GitFixture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "model is invalid"):
             self.launch_with("grok", model="grok-5")
 
+    def test_grok_launch_records_effort_and_ships_its_modules(self):
+        uploaded, _ = self.launch_with("grok", effort="xhigh")
+        self.assertEqual(json.loads(uploaded["manifest.json"])["effort"], "xhigh")
+        self.assertTrue({"relay.py", "grok.py", "grok_forward.py"} <= set(uploaded))
+        uploaded, _ = self.launch_with("grok")
+        self.assertEqual(json.loads(uploaded["manifest.json"])["effort"], "high")
+        with self.assertRaisesRegex(ValueError, "effort is invalid"):
+            self.launch_with("grok", effort="max")
+        for other in ("codex", "claude"):
+            uploaded, _ = self.launch_with(other, effort="xhigh")
+            self.assertNotIn("effort", json.loads(uploaded["manifest.json"]))
+            self.assertEqual(sorted(name for name in uploaded if name.endswith(".py")),
+                             ["attempt.py", "protocol.py", "provider.py", "runner.py"])
+
+    def test_report_shows_grok_reasons_and_leaves_others_unchanged(self):
+        endpoint = Mock(root="/fixture/root")
+        args = SimpleNamespace(id="one", branch=BRANCH, authoritative="main", lines=10, width=100, bytes=1000)
+        identity = {"schema": 2, "workspace": protocol.digest(b"/fixture/root"), "investigation": "one",
+                    "attempt": "a" * 32, "branch": BRANCH, "authoritative": "main", "base_sha": self.base,
+                    "mode": "edit", "allocation": {"job_id": 42, "restart": 0}}
+        status = {"state": "failed", "reason": "fixed reason", "verification_error": "detail",
+                  "relay": {"calls": 3, "effort": "low"}}
+
+        def show(**extra):
+            endpoint.script.side_effect = [dict(status, identity=dict(identity, **extra))]
+            out = StringIO()
+            with redirect_stdout(out):
+                workflow.report(args, endpoint, "/fixture/server")
+            return out.getvalue()
+
+        text = show(provider="grok", model="grok-4.7", effort="low")
+        self.assertIn("Model grok-4.7, effort low, 3 API calls\nfixed reason\ndetail\n", text)
+        status["relay"].update(sent_effort="low", stream_bytes=99)
+        self.assertIn("3 API calls, effort low accepted by the API, 99 event bytes\n",
+                      show(provider="grok", model="grok-4.7", effort="low"))
+        text = show(provider="codex")
+        self.assertTrue(text.endswith("restart 0\nfixed reason\n"))
+        status.clear()
+        status.update(state="complete", report="short\n", evidence="verified\n")
+        self.assertIn("Provider report\nshort\n\nIndependent verifier output\nverified\n", show(provider="grok"))
+        self.assertNotIn("truncated", show(provider="grok"))
+        status["report"] = "".join(f"note {i}\n\n" for i in range(80)) + "FINAL\n"
+        text = show(provider="grok")
+        self.assertIn("earlier lines omitted]", text)
+        self.assertIn("FINAL\n\nIndependent verifier output\nverified\n[ae: truncated", text)
+        self.assertNotIn("FINAL", show(provider="codex"))
+        self.assertEqual(workflow.grok_preview(status["report"], "v", 0, 0, 0)[1], False)
+        shown, cut = workflow.grok_preview("x" * 90 + "\n" + ("y" * 90 + "\n") * 50 + "FINAL\n", "v\n" * 500,
+                                           120, 400, 2000)
+        self.assertTrue(cut and "FINAL" in shown and shown.endswith("\nv") and len(shown) <= 2000)
+        self.assertIn("earlier lines omitted", shown)
+
+    def test_grok_preview_uses_spare_room_and_clips_oversized_lines(self):
+        shown, cut = workflow.grok_preview("a\nb\nc\nd\ne\n", "v\n" * 200, 120, 400, 24576)
+        self.assertTrue(cut and "a\nb\nc\nd\ne\n" in shown)
+        self.assertEqual(shown.splitlines().count("v"), 111)
+        shown, cut = workflow.grok_preview("FINAL\n", "v" * 30000, 120, 0, 24576)
+        self.assertTrue(cut and "FINAL" in shown and "v" * 20000 in shown and len(shown) <= 24576)
+        shown, cut = workflow.grok_preview("p" * 380 + "\n", "v\n", 120, 400, 400)
+        self.assertTrue(cut and "p" * 250 in shown and shown.endswith("\nv") and len(shown) <= 400)
+
     def test_snapshot_refuses_tracked_symlink_in_a_read_scope(self):
         (self.repo / "src/link").symlink_to("../outside.txt")
         git(self.repo, "add", "src/link")
