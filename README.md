@@ -37,11 +37,12 @@ git clone git@github.com:FlightVin/slurm-agentic-engineering.git && cd slurm-age
 codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user -c sandbox_workspace_write.network_access=false --add-dir "$(dirname "$PWD")"
 claude
 agy --add-dir "$(dirname "$PWD")"
-grok --permission-mode default --add-dir "$(dirname "$PWD")"
+grok --permission-mode default
 ```
 The four lines start OpenAI Codex, Claude Code, the Antigravity CLI and Grok Build. In Antigravity,
 press Shift+Tab until the status bar shows no mode name (`default` mode), so it asks before
-commands. Grok Build still auto-runs the `ae` commands that `.claude/settings.json` allows.
+commands. Grok Build auto-runs the `ae` commands that `.claude/settings.json` allows until you
+add the ask rules in [`docs/PLATFORMS.md`](docs/PLATFORMS.md#grok-build).
 
 Codex defaults to supervised execution with approval for Babel commands and workspace commits.
 For unattended CLI work in an isolated environment, see [Full access for one study](docs/PLATFORMS.md#full-access-for-one-study).
@@ -94,7 +95,7 @@ Codex, Antigravity or Grok Build, first install the host `AGENTS.md` (`docs/PLAT
 4. **Tools.** Laptop: bash, git, ssh, rsync, python3 ≥ 3.8, and one agent platform: the Codex
    CLI, Claude Code, Antigravity or Grok Build. Babel: git (≥ 2.35, for the sparse pinned worktrees; Babel
    has 2.52) and tmux are already installed. Install the compute-side client for the tinker
-   you select: Claude Code, Codex or Grok. The default tinker remains Claude Code.
+   you select: Claude Code, Codex or Grok. A new workspace has no default tinker.
 
 ## Permissions
 

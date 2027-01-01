@@ -6,7 +6,8 @@ monitoring, recovery, switching platforms, and what each platform cannot do yet.
 
 The [live compatibility record](LIVE-COMPATIBILITY-VALIDATION.md) documents the latest
 Codex CLI and Babel fixture qualification. A supervised synthetic Codex worker ran on
-Babel. Scoped tinkers can use Codex, Claude Code or Grok. The default remains Claude Code. Check the live record and
+Babel. Scoped tinkers can use Codex, Claude Code or Grok, by explicit selection. Only an
+existing `AE_AGENT_CMD` keeps the legacy Claude Code launcher. Check the live record and
 [offline acceptance checklist](OFFLINE-COMPATIBILITY-VALIDATION.md#8-manual-vendor-runtime-acceptance-checks)
 for the outstanding interactive and cross-vendor tests.
 
@@ -289,14 +290,15 @@ configuration or trusts a folder for you.
 
 ### Start
 
-Use the supervised start. Folder trust is required before project instructions, skills and
-allow rules load.
+Before the first study, add the ask rules in "Approvals" below. Without them, Grok runs `ae`
+commands with no prompt. Use the supervised start. Folder trust is required before project
+instructions, skills and allow rules load.
 
 CLI, in the harness directory (recommended):
 
 ```bash
 cd "/path/to/host/slurm-agentic-engineering"
-grok --permission-mode default --add-dir "$(dirname "$PWD")"
+grok --permission-mode default
 ```
 
 CLI, at the host root (only with the host `AGENTS.md` installed, see "Host-root start"):
@@ -306,25 +308,24 @@ cd "/path/to/host"
 grok --permission-mode default
 ```
 
-- `--add-dir` gives access to the host repository, where the research workspace lives.
-- `--permission-mode default` is ask mode. Read-only tools can still run without a prompt.
+- Do not add `--add-dir`. Grok 2.0.31 refuses to start when that folder is the host repository
+  or a sibling such as `<host>/research`. The agent can still read host files, and it asks
+  before it writes one.
+- `--permission-mode default` is ask mode. Grok's sandbox is off by default, so an approved
+  command runs with your full access.
 - Then say, for example: *"Resume the research workspace `research/<name>/`."*
 - Check once per new Grok version: run `grok inspect` in the harness. It must list
   `AGENTS.md`, the four skills and both reviewer agents.
 
 ### Instruction files
 
-Grok loads every matching instruction file in a directory. In this harness that is `AGENTS.md`,
-`CLAUDE.md` and, on this case-insensitive Mac, `agent.md`. On Babel Linux, trusted inspect
-loaded `AGENTS.md` and `CLAUDE.md` and did not load lowercase `agent.md`. `@agent.md` in
+Grok loads every matching instruction file in a directory, each once. In this harness that is
+`AGENTS.md`, `CLAUDE.md` and, on this case-insensitive Mac, `agent.md`. On Babel Linux, trusted
+inspect loaded `AGENTS.md` and `CLAUDE.md` and did not load lowercase `agent.md`. `@agent.md` in
 `CLAUDE.md` does not expand. Follow `AGENTS.md` for the role. If the full text of `agent.md`
 is not in context, read it.
 
 Do not change `CLAUDE.md` for Grok. Claude Code still needs that file.
-
-After a compaction, a resume or a platform switch, read `agent.md` if its full text is missing,
-then run `ae bootstrap` (`agent.md` section 6). Whether Grok restores project instructions after
-a compaction is unverified.
 
 ### Approvals
 
@@ -332,16 +333,27 @@ Grok reads `.claude/settings.json`. In this harness that file allows every `bin/
 including `submit`, and the named offline tests. `grok inspect` loaded 66 allow rules and
 skipped none.
 
-Even in ask mode, a command that matches an allow rule runs without a prompt. Supervised Grok
-therefore auto-runs those `ae` commands. Do not change `.claude/settings.json` to tighten Grok:
-that file is Claude Code's permission set.
+Even in ask mode, a command that matches an allow rule runs without a prompt. That conflicts
+with supervised execution ("Command classes"). For supervised Grok, add these ask rules to
+`~/.grok/config.toml`. If the file already has a `[permission]` table, add them to its `ask`
+list. An ask rule wins over an allow rule.
 
+```
+[permission]
+ask = ["Bash(ae:*)", "Bash(ae-watch:*)", "Bash(ae-capacity:*)", "Bash(ae-topup:*)"]
+```
+
+Grok then asks before each of these commands, in every path form and in every project. This
+includes `ae help` and `ae bootstrap`. A remembered grant for a command can satisfy the rule.
+Do not change `.claude/settings.json` to tighten Grok: that file is Claude Code's permission set.
+
+- In ask mode, file writes, `git commit` and `ssh` need approval. Read-only tools, `git status`
+  and bare `mkdir` and `touch` run without a prompt.
 - Auto is the TUI default. Auto may approve commands that the allow list does not name.
 - Always-approve (`--always-approve`, `--yolo`, or `bypassPermissions`) runs tools without
-  prompts. Deny rules still apply.
-- A project `.claude/settings.json` cannot turn always-approve on.
+  prompts. Deny rules and matching shell ask rules still apply.
 - After `/import-claude`, `.claude` allow rules and `defaultMode` stop loading. Deny and ask
-  rules remain.
+  rules remain. The import can copy allow rules into `~/.grok/config.toml`.
 - Folder trust gates project allow rules. Without trust, those allow rules do not load.
 
 For a study, start with `--permission-mode default`. Do not start a study in Auto or
@@ -352,25 +364,30 @@ Always-approve.
 Grok finds `.agents/skills/`. Invoke a skill as `/ae-session`, `/ae-monitor`, `/ae-handover` or
 `/harness-maintenance`. The harness ships no `.grok/skills/` copy.
 
-Grok finds the reviewer agents in `.claude/agents/`. The harness ships no `.grok/agents/` copy.
-Whether Grok also reads `.agents/agents/` is unverified. Reviewers still run only when the owner
-asks.
+Grok finds the reviewer agents in `.claude/agents/`. It does not read `.agents/agents/`. The
+harness ships no `.grok/agents/` copy. A reviewer gets Read, Grep and Glob. Grok 2.0.31 also
+gives it the MCP tools, so a reviewer can call any MCP server that you configured. Reviewers
+still run only when the owner asks.
 
 ### Compute worker
 
-`--provider grok` runs a scoped inspect or edit turn.
+`--provider grok` runs a scoped inspect or edit turn. A Grok orchestrator can start it: the
+worker has its own Grok home, credential and process on the compute node.
 The worker uses a relay. The relay reads a dedicated xAI API key from
 `AE_GROK_WORKER_AUTH_FILE`. Grok runs in bubblewrap with a temporary token.
 `AE_GROK_WORKER_MODEL` selects the model. The default is `grok-4.7`.
 Do not use `~/.grok/auth.json` or a subscription session token.
 Inspect allows read and search tools. Edit also allows file writes.
 Shell, web, MCP, subagents, plugins, hooks and memory stay off.
+The worker accepts only Grok builds that passed its canary test (`procedures/tinkers.md`).
 
 ### Context and recovery
 
 Start from the documents, not from chat history. After a compaction, a crash, a laptop restart
-or a switch from another platform, read `agent.md` if needed, run `ae bootstrap`, and read the
-handover, STATE and CHECKLIST.
+or a switch from another platform, read `agent.md` if its full text is missing. Then run
+`ae bootstrap` (`agent.md` section 6) and read the handover, STATE and CHECKLIST. In one Grok
+2.0.31 session, the instruction files stayed in context after compaction. The `AGENTS.md` copy
+was the text loaded at session start. Read that file again if it changed during the session.
 
 ## Monitoring
 
@@ -383,11 +400,15 @@ needed (`procedures/monitoring.md`). What wakes the agent differs per platform:
 | Codex | attended mode: the owner runs the command in a terminal and relays its line | Codex background terminals exist, but no documentation says that their exit starts a turn |
 | Antigravity CLI | background task, after the check below | the CLI changelog (v1.5.10) says a finished background task wakes the agent; not verified here |
 | Antigravity App, IDE | attended mode | wake on exit not documented |
-| Grok Build | attended mode | official docs say a finished background command wakes the parent; a local `sleep 20; echo done` check did not observe a mid-turn wake |
+| Grok Build | `ae-watch`: background task, after the check below. Run `ae-topup` in an attended terminal | a finished background command woke an idle Grok 2.0.31 session; the wake waits until the current turn ends |
 
 Check the Antigravity CLI once, offline, before you rely on it: ask the agent to run
 `sleep 20; echo done` as a background command and to wait. If it reports `done` without a new
 prompt from you, background mode works on your version.
+
+Check Grok Build the same way, but ask the agent to end its turn after it starts the command.
+Grok delivers the wake only after that. Keep `features.auto_wake` on (the default). Use attended
+mode if the check fails or if you close the session.
 
 Attended mode, step by step:
 1. The agent prints the exact command, for example
@@ -493,8 +514,9 @@ owner names it.
 
 - Antigravity as the compute tinker
   (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, item D3).
-- A qualified automatic wake-up of a Codex session, a Grok Build session, or an Antigravity App
-  or IDE session, when a watcher exits. Attended mode replaces it (item D9).
+- A qualified automatic wake-up of a Codex session, or of an Antigravity App or IDE session, when
+  a watcher exits. Attended mode replaces it (item D9).
+- Grok 5 as the compute worker model (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, item D24).
 - Hooks, MCP servers, Codex rules and project configuration files: none is needed, and none is
   shipped.
 
@@ -505,17 +527,18 @@ owner names it.
 | Codex does not mention the contract | wrong working directory, the project is untrusted, or Codex was not restarted | start in the harness; check the trust prompt; restart |
 | Codex started in the host root although you typed the harness command | `$(cd .. && pwd)` in fish | use `"$(dirname "$PWD")"` |
 | `/skills` lacks the `ae-*` skills | started at the host root | start in the harness, or read the skill file the host `AGENTS.md` names |
-| a command ran without asking you | Explicit full access, Codex Auto-review; Antigravity CLI `auto` or `accept-edits` mode; Antigravity App Auto or Turbo preset; Grok Auto, Always-approve, or a `.claude/settings.json` allow rule | `-c approvals_reviewer=user` or "Ask for approval"; Antigravity `default` mode or Request Review; Grok `--permission-mode default` |
+| a command ran without asking you | Explicit full access, Codex Auto-review; Antigravity CLI `auto` or `accept-edits` mode; Antigravity App Auto or Turbo preset; Grok Auto, Always-approve, or a `.claude/settings.json` allow rule | `-c approvals_reviewer=user` or "Ask for approval"; Antigravity `default` mode or Request Review; Grok `--permission-mode default` and the ask rules of the Grok Build section |
+| Grok stops with "overlaps" or "every folder of the session sits directly in" | `--add-dir` names the host or a sibling folder | remove `--add-dir` |
 | Grok at the host root loads no harness instructions | no host `AGENTS.md` | install the host router ("Host-root start") |
 | `ssh: ... Operation not permitted`, `Could not resolve hostname` | the sandbox blocked the network | approve the command outside the sandbox (`procedures/troubleshooting.md`) |
 | `git commit` fails on `.git/index.lock` | `.git` is read-only in the sandbox | approve the commit outside the sandbox |
 | no wake-up after a job ended | the platform does not wake on exit | attended mode |
 | a watcher never fires though jobs ended | a second watcher consumed the events | keep one watcher; run `ae status --brief` |
-| the reviewer agents are missing | the project is not trusted (Codex, Antigravity App, Grok Build) | trust the harness directory |
+| the reviewer agents are missing | the project is not trusted (Codex, Antigravity App) | trust the harness directory |
 
 ## Sources
 
-Official documentation read on 2026-12-21. Grok Build documentation read on 2026-12-31 from the
+Official documentation read on 2026-12-21. Grok Build documentation read on 2027-01-01 from the
 installed user guide. Recheck after each platform upgrade.
 
 - Codex: [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md),

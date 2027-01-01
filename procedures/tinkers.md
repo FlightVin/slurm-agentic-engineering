@@ -38,14 +38,10 @@ acceptance.
    experiments.
 4. In the workspace config, set `AE_CODEX_WORKER_AUTH_FILE` or
    `AE_CLAUDE_WORKER_AUTH_FILE` to the private absolute file path on compute.
-   `AE_WORKER_AUTH_FILE` is a common fallback. `AE_GROK_WORKER_AUTH_FILE` must
-   name a dedicated xAI API key file. Do not use `~/.grok/auth.json` or a
-   session token. The Grok relay reads that key outside the namespace.
-   `AE_GROK_WORKER_MODEL` selects the Grok worker model. The default is
-   `grok-4.7`.
-   Codex and Claude mount only their own file.
-   Use dedicated provider credentials when available. Avoid placing credentials
-   in the repository or brief.
+   `AE_WORKER_AUTH_FILE` is a common fallback. The scoped worker mounts only
+   that file into its provider namespace. Use dedicated provider credentials
+   when available. Avoid placing credentials in the repository or brief.
+   For Grok, follow "Grok workers" below.
 
 ## Launch and verify
 
@@ -94,6 +90,26 @@ policy still applies. The worker and broker share the owner's Unix UID outside
 their process namespaces. A process already running under that UID has the
 owner's filesystem authority. See the [qualification record](../docs/LIVE-COMPATIBILITY-VALIDATION.md)
 for the tested clients, any remaining gates and availability.
+
+## Grok workers
+
+- Set `AE_GROK_WORKER_AUTH_FILE` in the workspace config. It names a private
+  absolute file on compute that holds one dedicated xAI API key (`xai-...`).
+  Grok never uses `AE_WORKER_AUTH_FILE`. Do not use `~/.grok/auth.json` or a
+  session token. A relay reads the key outside the namespace.
+- `AE_GROK_WORKER_MODEL` selects `grok-4.7` (default), `grok-4.7-latest` or
+  `grok-4.5`. Grok 5 is not supported.
+- Put `grok` on the compute `PATH` or in `~/.local/bin`, or set `AE_WORKER_BIN`.
+- The worker has file tools only. Put every command or test in the verifier.
+- The snapshot also omits `agent.md`, `.cursorrules`, `.envrc`, `.lsp.json`, and
+  the `.grok`, `.grok-plugin`, `.claude-plugin` and `.cursor` directories.
+- A denied read outside the tree does not fail the attempt. A call to a tool
+  that is not allowed, such as a shell, fails it.
+- Only Grok builds in `GROK_VERSIONS` (`lib/worker/provider.py`) run. Another
+  build stops with "Grok version has not passed the worker canary test". To
+  qualify a build, get approval for a live check (`procedures/harness.md`). Run
+  `tests/integration/grok_canary.py` in that allocation. Add the build only
+  after every check passes.
 
 ## Legacy Claude workspaces
 

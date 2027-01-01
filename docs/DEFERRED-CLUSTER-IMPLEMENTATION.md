@@ -23,7 +23,8 @@ original design and work history.
 | D19–D20 | The exact release passed the four-job General fleet and the three shipped first-run self-tests. Guarded standby and worker runs also reached terminal accounting and disposal. Ordinary site placement and natural scheduler preemption retain separate evidence requirements. |
 | D3 | Antigravity worker implementation is intentionally deferred. |
 | D13–D14, D21–D22 | Prior host initialization, bootstrap JSON and capacity evidence remain in the validation records. |
-| D23 | `--provider grok` runs inspect and edit turns. A relay keeps the real API key outside the namespace. CPU and GPU live checks passed. |
+| D23 | `--provider grok` runs inspect and edit turns on canary-tested Grok builds. A relay keeps the real API key outside the namespace. The qualification record holds the live results. |
+| D24 | Grok 5 worker support is deferred. It needs the Responses API. |
 
 ## Why these items wait
 
@@ -74,6 +75,7 @@ self-tests of that step before real use. Mocked tests do not prove such a change
 | 21 | D21 | Configuration loading and query side effects | P3 | — |
 | 22 | D22 | `ae-capacity` failure reporting | P3 | — |
 | 23 | D23 | Grok Build as a scoped compute worker | P2 | D6, D8 |
+| 24 | D24 | Grok 5 as a worker model through the Responses API | P3 | D23 |
 
 ---
 
@@ -582,7 +584,7 @@ self-tests of that step before real use. Mocked tests do not prove such a change
 1. **Current behaviour.** `--provider grok` runs a scoped inspect or edit turn.
    Codex and Claude workers are unchanged. The default tinker is unchanged.
    A loopback relay holds the real API key outside bubblewrap. Grok receives a
-   temporary token. Live CPU and GPU checks proved inspect, edit and isolation.
+   temporary token. Only builds in `GROK_VERSIONS` run.
 2. **Desired behaviour.** A Grok worker runs inspect and edit turns inside the same isolation as
    Codex and Claude. The outer bubblewrap namespace isolates files. A relay holds the real
    credential outside that namespace. Tools stay restricted. Event validation stays strict.
@@ -591,24 +593,58 @@ self-tests of that step before real use. Mocked tests do not prove such a change
    stops sign-in. The worker needs a dedicated API key and a relay.
 4. **Affected files and symbols.** `bin/ae` provider selection, `lib/worker/provider.py`,
    `lib/worker/relay.py`, `lib/worker/workflow.py`, `lib/worker/protocol.py`,
-   `config.example.sh`.
+   `lib/worker/attempt.py`, `config.example.sh`, `tests/integration/grok_canary.py`.
 5. **Proposed implementation.** The supervisor starts a loopback relay outside bubblewrap.
    The relay reads a dedicated xAI API key. Grok talks to the relay with a temporary token.
    The real key never enters the namespace. Native `grok -p` ignores `acceptEdits`, so edit
-   mode keeps `dontAsk` and pre-approves `Write` and `Edit`.
+   mode keeps `dontAsk` and pre-approves `Write` and `Edit`. Deny rules cover every path
+   outside `/workspace`. The trust store marks the tree untrusted. `grok inspect` once
+   reported a tree untrusted while the turn loaded its instructions, so a version allowlist
+   replaces reliance on that check.
 6. **Dependencies.** D6 and D8.
 7. **Risks.** A weaker sandbox would expose credentials or host files to the worker.
+   The namespace shares the host network. Only Grok's tool limits keep the model off it.
+   A Grok upgrade on the cluster stops the worker until that build is qualified.
 8. **Required local tests.** Fake-client and fake-upstream success, wrong token, blocked path,
    blocked model, malformed events, nonzero exit, timeout, cancellation, relay crash, relay
    cleanup, and a planted-key leak check.
-9. **Required real-cluster tests.** One inspect and one edit on an approved CPU fixture, with
-   credential and outside-worktree reads. Repeat inspect and edit inside one `general` GPU
-   allocation. Release the allocation at once. These checks passed.
+9. **Required real-cluster tests.** The canary test, one inspect and one edit through `ae`
+   on an approved CPU fixture, and the three self-tests.
 10. **Acceptance criteria.** Tools cannot read the credential or files outside the worktree.
     Shell and web tools are unavailable. Uncertain checks fail the attempt. Codex and Claude
     behaviour stays the same.
-11. **Rollback.** Restore the three Grok stops in `bin/ae`, `workflow.py` and `provider.py`.
-12. **Priority and order.** P2. Shipped after the live checks.
+11. **Rollback.** Remove `grok` from provider selection in `bin/ae`, `workflow.py` and
+    `provider.py`.
+12. **Priority and order.** P2. Implemented. See the qualification record for live results.
+
+## D24. Grok 5 as a worker model through the Responses API
+
+1. **Current behaviour.** The Grok worker defaults to `grok-4.7`. The relay forwards only
+   `POST /v1/chat/completions` and `GET /v1/models`. Launch refuses a Grok 5 model.
+2. **Desired behaviour.** The worker can use Grok 5 with the same isolation and limits.
+3. **Reason for deferral.** Grok 5 is a limited beta on the API. It uses only the Responses
+   API. The owner deferred this support.
+4. **Affected files and symbols.** `lib/worker/relay.py` (`ALLOWED`, `FIELDS`,
+   `safe_request`), `lib/worker/provider.py` (`GROK_CONTEXT`, `GROK_CONFIG`,
+   `GROK_VERSIONS`), `cmd_launch` in `bin/ae`, `tests/integration/grok_canary.py`.
+5. **Proposed implementation.** Confirm the exact model ID, context window and API access.
+   Bind each model to one API. For a Responses model, allow only `POST /v1/responses` and set
+   `api_backend = "responses"`. Write a separate allowlist for Responses fields and input
+   items. Allow only function tools. Refuse server-side tools (web search, X search, code
+   execution, remote MCP, collections), remote file and image URLs, and references to stored
+   responses. Force `store` off. Keep streaming, size limits, key redaction and fixed errors.
+6. **Dependencies.** D23 and API access to Grok 5.
+7. **Risks.** Responses server-side tools would give the worker network access. Stored
+   responses could expose other sessions of the same API account. Beta behaviour can change.
+8. **Required local tests.** Repeat the relay tests for the Responses path. Refuse each
+   server-side tool, stored-response reference and cross-API call. Keep Chat Completions
+   behaviour for the current models.
+9. **Required real-cluster tests.** Extend the canary test to the Responses format. Run one
+   inspect and one edit through `ae` on a CPU fixture, and the self-tests.
+10. **Acceptance criteria.** The D23 criteria hold for Grok 5. `grok-4.7` stays the default
+    until the owner changes it.
+11. **Rollback.** Remove the Grok 5 model from the allowlists.
+12. **Priority and order.** P3. After D23, when the owner approves it.
 
 ## Audit recommendations not deferred
 

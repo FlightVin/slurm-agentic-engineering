@@ -331,6 +331,38 @@ class GrokCompatibility(unittest.TestCase):
             self.assertIn(phrase, plat)
         self.assertIn("Grok Build", read("procedures/monitoring.md"))
 
+    def test_grok_approvals_and_reviewers(self):
+        grok = " ".join(platforms_section("Grok Build").split())
+        for tool in ("ae", "ae-watch", "ae-capacity", "ae-topup"):
+            self.assertIn(f'"Bash({tool}:*)"', grok)
+        self.assertIn("It does not read `.agents/agents/`", grok)
+        self.assertIn("MCP tools", grok)
+        self.assertIn("read `agent.md` if its full text is missing. Then run `ae bootstrap`", grok)
+        plat = read("docs/PLATFORMS.md")
+        self.assertIn("(Codex, Antigravity App) |", plat)
+        self.assertNotIn("Grok `--permission-mode default` |", plat)
+
+    def test_grok_wake_and_host_router(self):
+        mon = " ".join(read("procedures/monitoring.md").split())
+        self.assertIn("does not wake you (Codex; see", mon)
+        self.assertIn("Grok Build wakes you when a background command exits, after your turn ends", mon)
+        self.assertIn("| Grok Build | `ae-watch`: background task", read("docs/PLATFORMS.md"))
+        self.assertIn("Codex or Grok Build at the host root", read("procedures/first-run.md"))
+
+    def test_no_false_default_tinker(self):
+        for rel in ("README.md", "docs/PLATFORMS.md", "docs/OPERATOR.md", "docs/REFERENCE.md"):
+            self.assertNotRegex(" ".join(read(rel).split()), r"default (tinker )?remains Claude Code", rel)
+
+    def test_grok_worker_docs(self):
+        tinkers = " ".join(read("procedures/tinkers.md").split())
+        for phrase in ("Grok never uses `AE_WORKER_AUTH_FILE`", "has not passed the worker canary test",
+                       "tests/integration/grok_canary.py"):
+            self.assertIn(phrase, tinkers)
+        self.assertTrue(os.path.isfile(os.path.join(H, "tests/integration/grok_canary.py")))
+        plan = " ".join(read("docs/DEFERRED-CLUSTER-IMPLEMENTATION.md").split())
+        for phrase in ("## D24. Grok 5", "`POST /v1/responses`", '`api_backend = "responses"`'):
+            self.assertIn(phrase, plan)
+
 
 class Contract(unittest.TestCase):
     TITLES = ["Role", "Workspace selection and isolation", "Owner authority and sources of truth",
@@ -619,13 +651,14 @@ class PlatformDocs(unittest.TestCase):
         grok_base = "grok --permission-mode default"
         self.assertCountEqual(codex, [base, base + host_dir, base + host_dir])
         self.assertCountEqual(agy, ["agy" + host_dir] * 2)
-        self.assertCountEqual(grok, [grok_base, grok_base + host_dir, grok_base + host_dir])
+        # Grok 2.0.31 refuses --add-dir for the host or a sibling folder.
+        self.assertCountEqual(grok, [grok_base] * 3)
         for c in codex + agy:
             for bad in ("--yolo", "--dangerously", "danger-full-access", "never", "--full-auto", "--mode", "auto_review"):
                 self.assertNotIn(bad, c)
             self.assertNotRegex(c, r"\$\([^)]*\bcd\b", "fish runs a cd inside $( ) in the calling shell")
         for c in grok:
-            for bad in ("--yolo", "--always-approve", "bypassPermissions", "--sandbox", "auto"):
+            for bad in ("--yolo", "--always-approve", "bypassPermissions", "--sandbox", "auto", "--add-dir"):
                 self.assertNotIn(bad, c)
             self.assertIn("--permission-mode default", c)
             self.assertNotRegex(c, r"\$\([^)]*\bcd\b", "fish runs a cd inside $( ) in the calling shell")

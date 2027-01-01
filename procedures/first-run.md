@@ -103,7 +103,7 @@ Step 1 gets no line.
      host file. Claude Code: may you install `templates/host-settings.local.json` as
      `<host repo>/.claude/settings.local.json` (it pre-approves `ae` and the harness tests; only
      when that file does not exist) and add `.claude/settings.local.json` to `.git/info/exclude`?
-     Codex at the host root, or Antigravity opened on the host folder alone (not the two-folder
+     Codex or Grok Build at the host root, or Antigravity opened on the host folder alone (not the two-folder
      layout of `docs/PLATFORMS.md`): may you install `templates/AGENTS.md` as
      `<host repo>/AGENTS.md` (only when that file does not exist) and add `/AGENTS.md` to
      `.git/info/exclude` (`docs/PLATFORMS.md`, "Host-root start")? Default: yes. Install it only

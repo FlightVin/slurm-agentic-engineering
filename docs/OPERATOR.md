@@ -79,7 +79,8 @@ ae tinker <id> --gpu < brief.md    # only if the work truly needs a GPU
 ```
 The brief (from `templates/inv.md`, saved in `artifacts/inv/<id>/brief.md`) states the Objective, the Scope, a **Do NOT** section, a
 Success criterion as an exact command, and the report format. Select the compute client with
-`--provider codex`, `--provider claude` or `--provider grok`. The default remains Claude Code.
+`--provider codex`, `--provider claude` or `--provider grok`, or set `AE_WORKER_PROVIDER`. A new
+workspace has no default.
 A scoped tinker receives the brief and a private snapshot. It cannot submit jobs, push to the
 authoritative branch, force-push, or ssh out. An existing `AE_AGENT_CMD` keeps the legacy
 Claude Code launcher, its allowlist and its git commands.

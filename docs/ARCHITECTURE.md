@@ -189,6 +189,14 @@ index. The configured investigation ref receives a fast-forward. The authoritati
 changes through explicit exact-SHA acceptance. Each attempt keeps its private worktree
 for recovery. A standby signal reaches only supervisors of its own batch generation.
 
+Grok and its tools share one namespace, so a mounted credential would be within reach. The
+supervisor therefore starts a loopback relay (`lib/worker/relay.py`) outside the namespace.
+The relay holds a dedicated xAI key. Grok gets a random token for one attempt. The relay
+forwards only Chat Completions for one model to `https://api.x.ai`, and only allowlisted
+fields. It exits with the attempt. Deny rules confine Grok's file tools to the tree, and the
+supervisor fails a turn in which a tool call outside the tree completes. `grok inspect` can
+disagree with a real turn about folder trust, so only canary-tested builds run.
+
 ## Standby capacity — the tradeoff, stated
 
 Warm standby removes queue latency but consumes quota. The time each tier takes to start is not

@@ -14,7 +14,7 @@ The agent's rules are in `agent.md` and `procedures/`; the design is in `ARCHITE
   Build) or `CLAUDE.md` (Claude Code). Both lead to `agent.md`. Grok Build also loads
   `CLAUDE.md`.
 - **tinker**: a compute-side agent that changes code on its own branch (`inv-<name>/<id>` by default).
-  Select Codex, Claude Code or Grok with `--provider`. The default remains Claude Code.
+  Select Codex, Claude Code or Grok with `--provider`. A new workspace has no default.
 - **standby**: a long-running placeholder job that holds a node, so a tinker or check can start at
   once (`AE_DBG_*` settings).
 - **pool**: a partition + QOS pair: `preempt`/`preempt_qos`, `general`/`normal`, and CPU-only
@@ -153,7 +153,7 @@ the harness, so a pull never touches research state.
 
 **Code changes on compute go through tinkers.** Start a tinker with
 `ae tinker <id> --provider codex < brief.md`, `--provider claude`, or `--provider grok`.
-The default remains Claude Code. The tinker works on a standby node, on branch
+A new workspace has no default. The tinker works on a standby node, on branch
 `<AE_INV_PREFIX>/<id>`. A scoped tinker cannot submit jobs, push to `AE_BRANCH`,
 force-push, or use ssh. Read its result with `ae report <id>`. Merge it with
 `ae accept <id>`. A tinker needs a RUNNING standby: start one with `ae pool <tier>`, pass
@@ -207,8 +207,8 @@ checkpoints there.
 | `AE_MAX_GPUS_PER_USER`, `AE_MAX_SUBMIT` | no | 24, 100 (`preempt_qos`) |
 | `AE_HARVEST_MAX_KB` | no | per-experiment harvest cap, 20480 (20 MB) |
 | `AE_AGENT_CMD` | no | tinker agent command (default `claude --permission-mode acceptEdits`) |
-| `AE_GROK_WORKER_AUTH_FILE` | for Grok | dedicated xAI API key file on compute; do not use `~/.grok/auth.json` |
-| `AE_GROK_WORKER_MODEL` | no | Grok worker model (default `grok-4.7`) |
+| `AE_GROK_WORKER_AUTH_FILE` | for Grok | dedicated xAI API key file on compute; no fallback to `AE_WORKER_AUTH_FILE`; do not use `~/.grok/auth.json` |
+| `AE_GROK_WORKER_MODEL` | no | `grok-4.7` (default), `grok-4.7-latest` or `grok-4.5` |
 
 `<name>` is the workspace path inside the host repository without `research/` (`/` becomes
 `-`); `<hash>` is 6 hex digits of its absolute path. When the name loses characters (spaces,
@@ -266,6 +266,8 @@ Run them after any change to the engine (`procedures/harness.md`, step 4).
 After separate live qualification approval, the opt-in Babel fixture exercises two throwaway
 workspaces, a general GPU parent and dependency, harvest and phase reuse. Supply the private
 policy file described in `procedures/harness.md`. The validation record tracks pool qualification.
+`tests/test_worker_provider.py` also runs `tests/test_grok_worker.py`. On an approved compute
+allocation, `tests/integration/grok_canary.py` qualifies one Grok build for the worker.
 
 ## Instruction files
 
@@ -297,3 +299,5 @@ condition and procedure before acting. When `owner_intent_required` is true or a
 - Codex has no documented wake-up when a background command exits: watch in attended
   mode. Antigravity still runs the orchestrator only. Its compute tinker remains deferred
   (`docs/PLATFORMS.md`, "Not supported yet"). Scoped tinkers can use Codex, Claude Code or Grok.
+- The Grok worker accepts only qualified Grok builds and three models. It has no shell, so the
+  pinned verifier runs the tests. Grok 5 is not supported (item D24 of the deferred plan).
