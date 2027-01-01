@@ -5,12 +5,14 @@ import hmac
 import http.client
 import json
 import os
+import re
 import signal
 import socket
 import ssl
 import stat
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,10 +21,20 @@ UPSTREAM_HOST = "api.x.ai"
 UPSTREAM_PORT = 443
 ALLOWED = {("GET", "/v1/models"), ("POST", "/v1/chat/completions")}
 REQUEST_LIMIT = 8 * 1024 * 1024
+RESPONSE_LIMIT = 64 * 1024 * 1024
 IDLE_TIMEOUT = 30
-HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-       "te", "trailers", "transfer-encoding", "upgrade", "host", "authorization",
-       "content-length"}
+UPSTREAM_TIMEOUT = 300
+LIFETIME_LIMIT = 3900
+CONCURRENCY_LIMIT = 8
+KEY_FORMAT = re.compile(r"xai-[A-Za-z0-9_-]{8,256}", re.ASCII)
+LENGTH_FORMAT = re.compile(r"[0-9]{1,12}", re.ASCII)
+# Only these Chat Completions fields reach the upstream. Server-side search
+# and tool fields stay out, because they would give the worker web access.
+FIELDS = {"model", "messages", "stream", "stream_options", "tools", "tool_choice",
+          "parallel_tool_calls", "max_tokens", "max_completion_tokens", "temperature",
+          "top_p", "stop", "seed", "reasoning_effort", "response_format",
+          "frequency_penalty", "presence_penalty"}
+ROLES = {"system", "developer", "user", "assistant", "tool"}
 
 
 class RelayError(ValueError):
@@ -52,8 +64,7 @@ def read_key(path):
     except UnicodeError as error:
         raise RelayError("Grok worker credential must be a dedicated API key") from error
     key = text.strip()
-    if (not key or any(char.isspace() for char in key) or key[0] in "{["
-            or "auth.json" in Path(path).name):
+    if not KEY_FORMAT.fullmatch(key) or "auth.json" in Path(path).name:
         raise RelayError("Grok worker credential must be a dedicated API key")
     return key
 
@@ -67,6 +78,78 @@ def read_token(fd):
     return token
 
 
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
+def refuse_constant(_name):
+    raise ValueError("non-finite JSON number")
+
+
+def function_tool(tool):
+    return (isinstance(tool, dict) and tool.get("type") == "function"
+            and set(tool) <= {"type", "function"} and isinstance(tool.get("function"), dict))
+
+
+def local_part(part):
+    """Accept text and inline images. A remote URL would let the upstream fetch it."""
+    if not isinstance(part, dict):
+        return False
+    if part.get("type") == "text":
+        return isinstance(part.get("text"), str)
+    if part.get("type") == "image_url" and isinstance(part.get("image_url"), dict):
+        url = part["image_url"].get("url")
+        return isinstance(url, str) and url.startswith("data:image/")
+    return False
+
+
+def safe_message(message):
+    if not isinstance(message, dict) or message.get("role") not in ROLES:
+        return False
+    content = message.get("content")
+    if isinstance(content, list):
+        if not all(local_part(part) for part in content):
+            return False
+    elif content is not None and not isinstance(content, str):
+        return False
+    calls = message.get("tool_calls")
+    return calls is None or (isinstance(calls, list) and all(
+        isinstance(call, dict) and call.get("type", "function") == "function" for call in calls))
+
+
+def safe_request(payload):
+    tools = payload.get("tools")
+    choice = payload.get("tool_choice")
+    messages = payload.get("messages")
+    return (set(payload) <= FIELDS
+            and isinstance(messages, list) and all(safe_message(item) for item in messages)
+            and (tools is None or (isinstance(tools, list) and all(map(function_tool, tools))))
+            and (choice is None or choice in ("none", "auto", "required") or function_tool(choice)))
+
+
+class Redactor:
+    """Stop a response that echoes the key, also across chunk boundaries."""
+
+    def __init__(self, key):
+        self.key = key.encode("ascii")
+        self.held = b""
+
+    def feed(self, chunk):
+        data = self.held + chunk
+        if self.key in data:
+            raise RelayError("upstream response contained the credential")
+        keep = 0
+        for size in range(min(len(self.key) - 1, len(data)), 0, -1):
+            if data.endswith(self.key[:size]):
+                keep = size
+                break
+        self.held = data[len(data) - keep:]
+        return data[:len(data) - keep]
+
+
 class Relay(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
@@ -77,6 +160,10 @@ class Relay(ThreadingHTTPServer):
         self.token = token
         self.model = model
         self.upstream = upstream
+        self.slots = threading.BoundedSemaphore(CONCURRENCY_LIMIT)
+
+    def handle_error(self, _request, _client_address):
+        return
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -111,10 +198,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def relay(self):
+        if not self.server.slots.acquire(blocking=False):
+            try:
+                self.refuse(429)
+            except OSError:
+                pass
+            return
         try:
             self._relay()
         except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
             return
+        finally:
+            self.server.slots.release()
 
     def _relay(self):
         peer = self.client_address[0]
@@ -132,18 +227,22 @@ class Handler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(offered_bytes, expected_bytes):
             self.refuse(401)
             return
-        path = urlsplit(self.path).path
-        if urlsplit(self.path).query or (self.command, path) not in ALLOWED:
+        path = self.path
+        if (self.command, path) not in ALLOWED:
             self.refuse(404)
             return
-        length = self.headers.get("Content-Length")
+        lengths = self.headers.get_all("Content-Length") or []
+        if self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1:
+            self.refuse(400)
+            return
+        length = lengths[0] if lengths else None
         if self.command == "GET":
             if length not in (None, "0"):
                 self.refuse(413)
                 return
             body = b""
         else:
-            if length is None or not length.isdigit():
+            if length is None or not LENGTH_FORMAT.fullmatch(length):
                 self.refuse(411)
                 return
             size = int(length)
@@ -155,30 +254,47 @@ class Handler(BaseHTTPRequestHandler):
                 self.refuse(400)
                 return
             try:
-                payload = json.loads(body.decode("utf-8"))
-            except (ValueError, UnicodeError):
+                payload = json.loads(body.decode("utf-8"), object_pairs_hook=unique,
+                                     parse_constant=refuse_constant)
+            except (ValueError, UnicodeError, RecursionError):
                 self.refuse(400)
                 return
             if not isinstance(payload, dict) or payload.get("model") != self.server.model:
                 self.refuse(403)
                 return
+            try:
+                allowed = safe_request(payload)
+                # Forward the checked object, so the upstream parses the same request.
+                body = json.dumps(payload, allow_nan=False).encode("ascii")
+            except (TypeError, ValueError, RecursionError):
+                allowed = False
+            if not allowed:
+                self.refuse(403)
+                return
         self.forward(path, body)
+
+    def chunk(self, data):
+        if data:
+            self.wfile.write(b"%x\r\n" % len(data) + data + b"\r\n")
+            self.wfile.flush()
 
     def forward(self, path, body):
         parsed = urlsplit(self.server.upstream)
-        headers = {key: value for key, value in self.headers.items()
-                   if key.lower() not in HOP}
-        headers["Host"] = parsed.hostname
-        headers["Authorization"] = "Bearer " + self.server.key
-        headers["Connection"] = "close"
+        # Client headers never reach the upstream: some of them select a model.
+        headers = {"Host": parsed.hostname, "Authorization": "Bearer " + self.server.key,
+                   "Accept": "text/event-stream, application/json",
+                   "Accept-Encoding": "identity", "User-Agent": "ae-grok-relay",
+                   "Connection": "close"}
         if body:
+            headers["Content-Type"] = "application/json"
             headers["Content-Length"] = str(len(body))
         if parsed.scheme == "https":
             connection = http.client.HTTPSConnection(
-                parsed.hostname, parsed.port or 443, timeout=120,
+                parsed.hostname, parsed.port or 443, timeout=UPSTREAM_TIMEOUT,
                 context=ssl.create_default_context())
         elif parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost"):
-            connection = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=120)
+            connection = http.client.HTTPConnection(parsed.hostname, parsed.port or 80,
+                                                    timeout=UPSTREAM_TIMEOUT)
         else:
             self.refuse(502)
             return
@@ -186,20 +302,45 @@ class Handler(BaseHTTPRequestHandler):
         try:
             connection.request(self.command, path, body=body or None, headers=headers)
             response = connection.getresponse()
+            if not 200 <= response.status < 300:
+                # Upstream error text can quote the credential. Send a fixed one.
+                status = response.status if 400 <= response.status < 600 else 502
+                message = json.dumps({"error": f"upstream returned HTTP {status}"}).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(message)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(message)
+                return
+            if response.getheader("Content-Encoding", "identity").lower() != "identity":
+                self.refuse(502)
+                return
+            kind = response.getheader("Content-Type", "").split(";")[0].strip().lower()
             self.send_response(response.status)
-            for key, value in response.getheaders():
-                if key.lower() not in HOP:
-                    self.send_header(key, value)
+            self.send_header("Content-Type", "text/event-stream" if kind == "text/event-stream"
+                             else "application/json")
+            # Chunked framing lets the client see a response that ended early.
+            self.send_header("Transfer-Encoding", "chunked")
             self.send_header("Connection", "close")
             self.end_headers()
             headers_sent = True
+            redactor = Redactor(self.server.key)
+            total = 0
             while True:
                 chunk = response.read1(65_536)
                 if not chunk:
                     break
-                self.wfile.write(chunk)
-                self.wfile.flush()
-        except (OSError, http.client.HTTPException, ssl.SSLError):
+                total += len(chunk)
+                if total > RESPONSE_LIMIT:
+                    raise RelayError("upstream response exceeds the size limit")
+                self.chunk(redactor.feed(chunk))
+            if response.length:
+                raise RelayError("upstream response ended early")
+            self.chunk(redactor.held)
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (OSError, http.client.HTTPException, ssl.SSLError, RelayError):
             if headers_sent:
                 # A second status line would land in the body. Close instead.
                 self.close_connection = True
@@ -217,7 +358,16 @@ class Handler(BaseHTTPRequestHandler):
             connection.close()
 
 
+def watch_parent(server, parent):
+    """Stop when the supervisor dies without cleanup, or after the longest attempt."""
+    deadline = time.monotonic() + LIFETIME_LIMIT
+    while os.getppid() == parent and time.monotonic() < deadline:
+        time.sleep(0.5)
+    server.shutdown()
+
+
 def serve(auth_file, token, model, ready_fd, upstream):
+    parent = os.getppid()
     key = read_key(auth_file)
     server = Relay(key, token, model, upstream)
     host, port = server.server_address
@@ -229,6 +379,7 @@ def serve(auth_file, token, model, ready_fd, upstream):
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    threading.Thread(target=watch_parent, args=(server, parent), daemon=True).start()
     os.write(ready_fd, json.dumps({"port": port}).encode("ascii") + b"\n")
     os.close(ready_fd)
     try:

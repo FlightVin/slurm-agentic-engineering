@@ -370,6 +370,210 @@ class RelayTest(unittest.TestCase):
         self.assertNotIn("stderr=subprocess.PIPE", source.split("def start_relay", 1)[1].split("def grok_runtime", 1)[0])
 
 
+def raw_request(port, data):
+    import socket
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        sock.sendall(data)
+        received = b""
+        while True:
+            try:
+                chunk = sock.recv(4096)
+            except ConnectionResetError:
+                break
+            if not chunk:
+                break
+            received += chunk
+    return received
+
+
+def raw_post(port, body, headers=None, path="/v1/chat/completions"):
+    head = f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\n".encode()
+    head += headers if headers is not None else f"Content-Length: {len(body)}\r\n".encode()
+    return raw_request(port, head + b"\r\n" + body)
+
+
+class ScriptedUpstream(FakeUpstream):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.server.calls.append((dict(self.headers), body))
+        status, headers, payload, extra = self.server.reply
+        self.send_response(status)
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(payload) + extra))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+class RelayHardeningTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.upstream = ThreadingHTTPServer(("127.0.0.1", 0), ScriptedUpstream)
+        threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
+        cls.relay = start_relay(None, upstream=f"http://127.0.0.1:{cls.upstream.server_address[1]}")
+        cls.port = cls.relay.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        for server in (cls.relay, cls.upstream):
+            server.shutdown()
+            server.server_close()
+
+    def setUp(self):
+        self.upstream.calls = []
+        self.reply()
+
+    def reply(self, payload=b"data: {}\n\n", status=200, headers=None, extra=0):
+        self.upstream.reply = (status, headers or {"Content-Type": "text/event-stream"}, payload, extra)
+
+    def post(self, **fields):
+        return request(self.port, "POST", "/v1/chat/completions", body={"model": MODEL, "messages": [], **fields})
+
+    def test_only_a_dedicated_xai_key_is_accepted(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / "key"
+            for value in ("sk-ant-0123456789abcdef", "session-token-value", "xai-short"):
+                path.write_text(value)
+                path.chmod(0o600)
+                with self.subTest(value=value), self.assertRaises(relay.RelayError):
+                    relay.read_key(str(path))
+
+    def test_path_must_match_exactly(self):
+        for path in ("/v1/models?x=1", "http://example.com/v1/models"):
+            data = raw_request(self.port, f"GET {path} HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode())
+            self.assertTrue(data.startswith(b"HTTP/1.1 404"), data)
+
+    def test_ambiguous_framing_is_rejected(self):
+        body = json.dumps({"model": MODEL, "messages": []}).encode()
+        size = f"Content-Length: {len(body)}\r\n".encode()
+        for headers, status in ((size + size, b"400"), (size + b"Transfer-Encoding: chunked\r\n", b"400"),
+                                (b"Content-Length: \xb2\r\n", b"411")):
+            self.assertTrue(raw_post(self.port, body, headers).startswith(b"HTTP/1.1 " + status))
+        self.assertEqual(self.upstream.calls, [])
+
+    def test_ambiguous_json_is_rejected_and_the_checked_body_is_forwarded(self):
+        for body in (b'{"model":"other","model":"grok-4.7","messages":[]}',
+                     b'{"model":"grok-4.7","messages":[],"temperature":NaN}'):
+            self.assertTrue(raw_post(self.port, body).startswith(b"HTTP/1.1 400"))
+        self.assertEqual(self.upstream.calls, [])
+        raw_post(self.port, b'{ "model" : "grok-4.7" ,"messages":[] }')
+        self.assertEqual(self.upstream.calls[0][1], b'{"model": "grok-4.7", "messages": []}')
+
+    def test_server_side_tools_and_remote_content_are_rejected(self):
+        image = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+        for fields in ({"search_parameters": {"mode": "on"}}, {"tools": [{"type": "web_search"}]},
+                       {"tool_choice": {"type": "web_search"}}, {"messages": [{"role": "user", "content": [image]}]},
+                       {"messages": [{"role": ["user"]}]}, {"messages": "text"}):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.post(**fields)[0], 403)
+        self.assertEqual(self.upstream.calls, [])
+        tool = {"type": "function", "function": {"name": "read_file"}}
+        inline = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        self.assertEqual(self.post(tools=[tool], tool_choice="auto", stream=True, max_tokens=5,
+                                   messages=[{"role": "user", "content": [{"type": "text", "text": "x"}, inline]},
+                                             {"role": "assistant", "content": "", "model_id": MODEL,
+                                              "tool_calls": [dict(tool, id="1")]}])[0], 200)
+
+    def test_client_and_upstream_headers_are_not_forwarded(self):
+        self.reply(headers={"Content-Type": "text/event-stream", "Set-Cookie": "a=b", "X-Echo": PLANTED})
+        body = json.dumps({"model": MODEL, "messages": []}).encode()
+        data = raw_post(self.port, body, f"Content-Length: {len(body)}\r\nx-grok-model-override: other\r\n"
+                                         "Accept-Encoding: gzip\r\n".encode())
+        sent = {name.lower(): value for name, value in self.upstream.calls[0][0].items()}
+        self.assertNotIn("x-grok-model-override", sent)
+        self.assertEqual(sent["accept-encoding"], "identity")
+        self.assertNotIn(b"Set-Cookie", data)
+        self.assertNotIn(PLANTED.encode(), data)
+
+    def test_upstream_errors_do_not_reach_the_client(self):
+        self.reply(b"Incorrect API key provided: " + PLANTED.encode(), status=400)
+        status, payload = self.post()
+        self.assertEqual((status, json.loads(payload)), (400, {"error": "upstream returned HTTP 400"}))
+        self.reply(b"", status=302, headers={"Location": "https://example.com"})
+        self.assertEqual(self.post()[0], 502)
+
+    def assert_aborted(self):
+        import http.client
+        with self.assertRaises((http.client.IncompleteRead, ConnectionResetError)):
+            self.post()
+
+    def test_truncated_oversized_or_leaking_responses_abort(self):
+        self.reply(b"data: partial\n\n", extra=50)
+        self.assert_aborted()
+        self.reply(b"data: " + PLANTED.encode() + b"\n\n")
+        self.assert_aborted()
+        self.reply(b"x" * 100)
+        with patch.object(relay, "RESPONSE_LIMIT", 50):
+            self.assert_aborted()
+
+    def test_key_split_across_chunks_is_caught(self):
+        redactor = relay.Redactor(PLANTED)
+        self.assertEqual(redactor.feed(b"abc" + PLANTED[:6].encode()), b"abc")
+        with self.assertRaises(relay.RelayError):
+            redactor.feed(PLANTED[6:].encode())
+
+    def test_concurrency_is_bounded(self):
+        for _ in range(relay.CONCURRENCY_LIMIT):
+            self.relay.slots.acquire()
+        try:
+            self.assertEqual(self.post()[0], 429)
+        finally:
+            for _ in range(relay.CONCURRENCY_LIMIT):
+                self.relay.slots.release()
+
+    def test_https_upstream_verifies_certificates(self):
+        import ssl
+        from unittest.mock import Mock
+        connection = Mock()
+        connection.request.side_effect = OSError()
+        factory = Mock(return_value=connection)
+        with patch.object(self.relay, "upstream", "https://api.x.ai"), \
+                patch.object(relay.http.client, "HTTPSConnection", factory):
+            self.assertEqual(self.post()[0], 502)
+        (host, port), seen = factory.call_args
+        seen.update(host=host, port=port)
+        self.assertEqual((seen["host"], seen["port"], seen["timeout"]), ("api.x.ai", 443, relay.UPSTREAM_TIMEOUT))
+        self.assertEqual(seen["context"].verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(seen["context"].check_hostname)
+
+
+class RelayLifetimeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.key = self.root / "grok-api-key"
+        self.key.write_text(PLANTED + "\n")
+        self.key.chmod(0o600)
+
+    def test_relay_exits_when_its_supervisor_is_killed(self):
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import provider; "
+                "proc, port = provider.start_relay(sys.argv[2], 'tok', 'grok-4.7'); "
+                "print(proc.pid, port, flush=True); time.sleep(60)")
+        parent = subprocess.Popen([sys.executable, "-B", "-c", code, str(ROOT / "lib" / "worker"), str(self.key)],
+                                  stdout=subprocess.PIPE)
+        pid, port = map(int, parent.stdout.read1(100).split())
+        self.addCleanup(lambda: subprocess.run(["kill", "-9", str(pid)], stderr=subprocess.DEVNULL))
+        self.assertEqual(request(port, "GET", "/v1/models", token="wrong")[0], 401)
+        parent.kill()
+        parent.wait()
+        parent.stdout.close()
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            try:
+                request(port, "GET", "/v1/models", token="wrong")
+            except OSError:
+                return
+            time.sleep(0.2)
+        self.fail("relay outlived its supervisor")
+
+    def test_relay_lifetime_is_bounded(self):
+        from unittest.mock import Mock
+        server = Mock()
+        with patch.object(relay, "LIFETIME_LIMIT", 0):
+            relay.watch_parent(server, os.getppid())
+
 class FakeClientTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
