@@ -35,8 +35,8 @@ bin/ae-watch -w <workspace> [--suppress-done REGEX] [--when-complete REGEX:N:LAB
 - Run it as a **background task** whose exit wakes you. Claude Code does this (unchanged). Never
   `& disown` it: the events of a detached watcher never reach you. Re-arm it after each event.
 - Unlike Codex, Grok Build wakes you when a background command exits, after your turn ends. Use
-  a background task there only after the owner confirms the wake check (`docs/PLATFORMS.md`,
-  "Monitoring"). Otherwise use attended mode.
+  a background task there and end your turn. Use attended mode if the owner closes the session
+  or reports that the wake check failed (`docs/PLATFORMS.md`, "Monitoring").
 - On a platform where the exit of a background command does not wake you (Codex; see
   `docs/PLATFORMS.md`, "Monitoring"), use **attended mode**. Give the owner the exact `ae-watch`
   command, with `-w`, to run in a terminal. The owner relays its line to you when it exits. Never

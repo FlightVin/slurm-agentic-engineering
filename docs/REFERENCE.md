@@ -209,6 +209,8 @@ checkpoints there.
 | `AE_AGENT_CMD` | no | tinker agent command (default `claude --permission-mode acceptEdits`) |
 | `AE_GROK_WORKER_AUTH_FILE` | for Grok | dedicated xAI API key file on compute; no fallback to `AE_WORKER_AUTH_FILE`; do not use `~/.grok/auth.json` |
 | `AE_GROK_WORKER_MODEL` | no | `grok-4.7` (default), `grok-4.7-latest` or `grok-4.5` |
+| `AE_GROK_WORKER_EFFORT` | no | reasoning effort: `low`, `medium`, `high` (default) or `xhigh` |
+| `AE_GROK_WORKER_BIN` | no | absolute path of a pinned Grok binary on compute; falls back to `AE_WORKER_BIN`, then `PATH` |
 
 `<name>` is the workspace path inside the host repository without `research/` (`/` becomes
 `-`); `<hash>` is 6 hex digits of its absolute path. When the name loses characters (spaces,
@@ -240,7 +242,7 @@ ae-capacity -w <ws> [hours] | ae-topup -w <ws> <queue-file> [interval]
 2 GPU standby in each GPU pool, which is 4 GPUs of quota with the default sizes.
 
 Bounded output: `ae logs` shows the last 60 lines, each cut at 400 bytes, 16 KB in all;
-`ae report` the first 120 lines; the harvested `tail.log` 40 lines of at most 1000 bytes, 16 KB. Each
+`ae report` the first 120 lines (for a Grok worker, the end of the report and the verifier output); the harvested `tail.log` 40 lines of at most 1000 bytes, 16 KB. Each
 ends with an `[ae: truncated ...]` line when it left anything out; `--full`, `--width` and
 `--bytes` give more.
 
@@ -266,8 +268,39 @@ Run them after any change to the engine (`procedures/harness.md`, step 4).
 After separate live qualification approval, the opt-in Babel fixture exercises two throwaway
 workspaces, a general GPU parent and dependency, harvest and phase reuse. Supply the private
 policy file described in `procedures/harness.md`. The validation record tracks pool qualification.
-`tests/test_worker_provider.py` also runs `tests/test_grok_worker.py`. On an approved compute
-allocation, `tests/integration/grok_canary.py` qualifies one Grok build for the worker.
+`tests/test_worker_provider.py` also runs `tests/test_grok_worker.py` and
+`tests/test_grok_isolation.py`. On an approved compute allocation,
+`tests/integration/grok_canary.py` qualifies one Grok build for the worker
+(`procedures/tinkers.md`).
+
+## Scoped workers
+
+| capability | Codex | Claude Code | Grok |
+|---|---|---|---|
+| inspect | read-only tree, shell commands | read and search tools | read-only tree, read and search tools |
+| edit | shell commands | file tools | file tools and shell commands |
+| scratch space for commands | none (`/tmp` denied) | no commands | private `/tmp` |
+| network for commands | none | no commands | none; a relay to one API |
+| credential | mounted for the client, denied to commands | mounted for the client | held by a relay outside the namespace |
+| model and effort choice | client default | client default | `AE_GROK_WORKER_MODEL`, `AE_GROK_WORKER_EFFORT` |
+| accepted client builds | any that passes the startup probes | any that passes the startup probe | qualified builds only |
+| event stream | 2 MiB, then failure | 2 MiB, then failure | 512 MiB; log is a 2 MiB digest |
+| report | last message | final result | all text of the turn, earliest dropped first |
+| `ae doctor` check | no | no | yes, when configured |
+| GPU in the sandbox | no | no | no |
+
+All three share the snapshot limits (4 MiB per file, 32 MiB in all), the 24 KiB report limit,
+the 1–3600 s time limit, the change check and the verifier. Limits of one Grok attempt:
+
+| limit | value |
+|---|---|
+| event line, events, tool calls | 32 MiB, 2,000,000, 20,000 |
+| API calls, API transfer, API responses in total | 1,000, 512 MiB, 128 MiB |
+| one API request, one API response | 8 MiB and 200,000 JSON values, 64 MiB |
+| `max_tokens` in one request | 131,072 |
+| rate limits or server errors in a row | 6; `Retry-After` is passed as 1–300 s |
+| tree during the turn | 512 MiB, 20,000 entries, 64 levels; 512 MiB per file between checks. The supervisor empties a tree that breaks these limits |
+| processes, memory | 1,024 processes; 90% of the job's memory, shared pages counted once |
 
 ## Instruction files
 
@@ -299,5 +332,6 @@ condition and procedure before acting. When `owner_intent_required` is true or a
 - Codex has no documented wake-up when a background command exits: watch in attended
   mode. Antigravity still runs the orchestrator only. Its compute tinker remains deferred
   (`docs/PLATFORMS.md`, "Not supported yet"). Scoped tinkers can use Codex, Claude Code or Grok.
-- The Grok worker accepts only qualified Grok builds and three models. It has no shell, so the
-  pinned verifier runs the tests. Grok 5 is not supported (item D24 of the deferred plan).
+- The Grok worker accepts only qualified Grok builds and three models. Its commands have only
+  the tools in `/usr`. Grok 5 is not supported (item D24 of the deferred plan).
+- No scoped worker can use a GPU. Run GPU work as an experiment.

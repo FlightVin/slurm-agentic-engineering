@@ -47,10 +47,11 @@ directory as a separate project. Two working directories are supported:
 | start in | entry point | skills and reviewer agents | host files needed | use it for |
 |---|---|---|---|---|
 | the harness, `<host>/slurm-agentic-engineering` (recommended) | harness `AGENTS.md` | discovered | none | studies and harness maintenance |
-| the host root, `<host>` | host `AGENTS.md` from `templates/AGENTS.md` | not discovered; the host `AGENTS.md` names the skill files | `AGENTS.md`, kept out of git | studies only |
+| the host root, `<host>` | host `AGENTS.md` from `templates/AGENTS.md` | not discovered; the host `AGENTS.md` names the skill files | `AGENTS.md`, and for Grok Build `.grok/config.toml`, kept out of git | studies only |
 
 A Grok Build start at the host root without that host `AGENTS.md` loads no harness instruction,
-skill or reviewer agent. Install the host router first.
+skill or reviewer agent. Without the host copy of the ask rules it can run `ae` commands with
+no prompt. Install both first.
 
 Never start the orchestrator in a copy of the host repository: not in a Codex worktree, not in a
 Codex cloud task, not in an Antigravity `branch` worktree. Those copies hold neither the harness
@@ -285,13 +286,12 @@ always-loaded contract already routes every activity.
 ## Grok Build
 
 Grok Build is the `grok` CLI. Install it as its documentation says. This harness was checked
-against Grok 2.0.31. Recheck after each upgrade. Nothing in this harness installs Grok
-configuration or trusts a folder for you.
+against Grok 2.0.31. Recheck after each upgrade. The harness ships ask rules in
+`.grok/config.toml`. It changes no personal Grok setting and trusts no folder for you.
 
 ### Start
 
-Before the first study, add the ask rules in "Approvals" below. Without them, Grok runs `ae`
-commands with no prompt. Use the supervised start. Folder trust is required before project
+Use the supervised start. Folder trust is required before project
 instructions, skills and allow rules load.
 
 CLI, in the harness directory (recommended):
@@ -301,7 +301,7 @@ cd "/path/to/host/slurm-agentic-engineering"
 grok --permission-mode default
 ```
 
-CLI, at the host root (only with the host `AGENTS.md` installed, see "Host-root start"):
+CLI, at the host root (only with the host `AGENTS.md` and the host copy of the ask rules installed, see "Host-root start"):
 
 ```bash
 cd "/path/to/host"
@@ -315,7 +315,8 @@ grok --permission-mode default
   command runs with your full access.
 - Then say, for example: *"Resume the research workspace `research/<name>/`."*
 - Check once per new Grok version: run `grok inspect` in the harness. It must list
-  `AGENTS.md`, the four skills and both reviewer agents.
+  `AGENTS.md`, the four skills, both reviewer agents and, under "Permissions",
+  `.grok/config.toml` with 0 skipped rules.
 
 ### Instruction files
 
@@ -329,32 +330,42 @@ Do not change `CLAUDE.md` for Grok. Claude Code still needs that file.
 
 ### Approvals
 
-Grok reads `.claude/settings.json`. In this harness that file allows every `bin/ae` command,
-including `submit`, and the named offline tests. `grok inspect` loaded 66 allow rules and
-skipped none.
+`.grok/config.toml` makes Grok ask before every harness command, remote access command and
+Slurm command. You install nothing for a start in the harness. Only Grok reads this file.
 
-Even in ask mode, a command that matches an allow rule runs without a prompt. That conflicts
-with supervised execution ("Command classes"). For supervised Grok, add these ask rules to
-`~/.grok/config.toml`. If the file already has a `[permission]` table, add them to its `ask`
-list. An ask rule wins over an allow rule.
+Grok also reads `.claude/settings.json`. In this harness that file allows every `bin/ae`
+command, including `submit`, and the named offline tests. `grok inspect` loaded 66 allow rules
+and skipped none. An ask rule wins over an allow rule, so `ae submit` still asks. The offline
+tests keep their allow rules. Do not change `.claude/settings.json` to tighten Grok: that file
+is Claude Code's permission set.
 
-```
-[permission]
-ask = ["Bash(ae:*)", "Bash(ae-watch:*)", "Bash(ae-capacity:*)", "Bash(ae-topup:*)"]
-```
+The rules cover:
 
-Grok then asks before each of these commands, in every path form and in every project. This
-includes `ae help` and `ae bootstrap`. A remembered grant for a command can satisfy the rule.
-Do not change `.claude/settings.json` to tighten Grok: that file is Claude Code's permission set.
+- every program in `bin/`: `"Bash(ae:*)"`, `"Bash(ae-watch:*)"`, `"Bash(ae-capacity:*)"`,
+  `"Bash(ae-topup:*)"` and `"Bash(ae-relay:*)"`. This includes `ae help` and `ae bootstrap`.
+- `ssh`, `scp`, `sftp`, `rsync`, the Slurm commands and `tests/test-babel-integration.sh`.
+- each path form: bare, relative, absolute, quoted, and with `//`, `./` or `../`.
+- the same commands in a chain, a pipe or a subshell, and behind launchers that Grok looks
+  through, such as `env`, `nohup`, `exec`, `command`, `time` and `bash -c`.
+- the harness commands behind `bash`, `sh`, `zsh`, `source`, `eval`, `caffeinate` and `watch`.
+- remote access and Slurm commands behind `eval`, `caffeinate` and `watch`.
 
-- In ask mode, file writes, `git commit` and `ssh` need approval. Read-only tools, `git status`
-  and bare `mkdir` and `touch` run without a prompt.
-- Auto is the TUI default. Auto may approve commands that the allow list does not name.
-- Always-approve (`--always-approve`, `--yolo`, or `bypassPermissions`) runs tools without
-  prompts. Deny rules and matching shell ask rules still apply.
-- After `/import-claude`, `.claude` allow rules and `defaultMode` stop loading. Deny and ask
-  rules remain. The import can copy allow rules into `~/.grok/config.toml`.
-- Folder trust gates project allow rules. Without trust, those allow rules do not load.
+| mode | what Grok 2.0.31 did with `ae submit` |
+|---|---|
+| ask (`--permission-mode default`) | asked before each call. "Yes, proceed" ran one call. "No, reject" ran nothing |
+| Auto, the TUI default | asked before each call, with "A permission rule asks before this action." |
+| Always-approve | refused the call in a headless run. Commands that no rule certainly matches run freely |
+
+- Answer with "Yes, proceed" or "No, reject". "Always allow" remembers the prefix `bin/ae -w`
+  and stops the prompts for every later `ae` command in that project. To remove that choice,
+  set `remember_tool_approvals = false` under `[ui]` in `~/.grok/config.toml`.
+- The ask rules also apply in an untrusted folder. Folder trust gates only the allow rules.
+- In ask mode, file writes and `git commit` need approval. Read-only tools, `git status` and
+  bare `mkdir` and `touch` run without a prompt.
+- Rules match the command text. A command hidden in a script file, built at run time or run
+  behind an uncommon launcher, such as `lockf`, is not matched. Ask mode prompts for it anyway. Auto and Always-approve may run it.
+- After `/import-claude`, `.claude` allow rules and `defaultMode` stop loading. The ask rules
+  remain.
 
 For a study, start with `--permission-mode default`. Do not start a study in Auto or
 Always-approve.
@@ -372,14 +383,9 @@ still run only when the owner asks.
 ### Compute worker
 
 `--provider grok` runs a scoped inspect or edit turn. A Grok orchestrator can start it: the
-worker has its own Grok home, credential and process on the compute node.
-The worker uses a relay. The relay reads a dedicated xAI API key from
-`AE_GROK_WORKER_AUTH_FILE`. Grok runs in bubblewrap with a temporary token.
-`AE_GROK_WORKER_MODEL` selects the model. The default is `grok-4.7`.
-Do not use `~/.grok/auth.json` or a subscription session token.
-Inspect allows read and search tools. Edit also allows file writes.
-Shell, web, MCP, subagents, plugins, hooks and memory stay off.
-The worker accepts only Grok builds that passed its canary test (`procedures/tinkers.md`).
+worker has its own Grok home, credential and process on the compute node. Edit turns can run
+commands and tests in a sandbox without network. `procedures/tinkers.md` gives the setup and
+use. `docs/REFERENCE.md`, "Scoped workers", compares the workers and lists the limits.
 
 ### Context and recovery
 
@@ -400,15 +406,15 @@ needed (`procedures/monitoring.md`). What wakes the agent differs per platform:
 | Codex | attended mode: the owner runs the command in a terminal and relays its line | Codex background terminals exist, but no documentation says that their exit starts a turn |
 | Antigravity CLI | background task, after the check below | the CLI changelog (v1.5.10) says a finished background task wakes the agent; not verified here |
 | Antigravity App, IDE | attended mode | wake on exit not documented |
-| Grok Build | `ae-watch`: background task, after the check below. Run `ae-topup` in an attended terminal | a finished background command woke an idle Grok 2.0.31 session; the wake waits until the current turn ends |
+| Grok Build | `ae-watch`: background task. Run `ae-topup` in an attended terminal | `ae-watch` woke an idle Grok 2.0.31 session when a job ended; the wake waits until the current turn ends |
 
 Check the Antigravity CLI once, offline, before you rely on it: ask the agent to run
 `sleep 20; echo done` as a background command and to wait. If it reports `done` without a new
 prompt from you, background mode works on your version.
 
-Check Grok Build the same way, but ask the agent to end its turn after it starts the command.
-Grok delivers the wake only after that. Keep `features.auto_wake` on (the default). Use attended
-mode if the check fails or if you close the session.
+Grok delivers the wake only after the agent ends its turn. Keep `features.auto_wake` on (the
+default). After a Grok upgrade, check it the same way and ask the agent to end its turn. Use
+attended mode if the check fails or if you close the session.
 
 Attended mode, step by step:
 1. The agent prints the exact command, for example
@@ -510,6 +516,58 @@ At the host root, Codex, Antigravity and Grok Build do not discover the harness 
 reviewer agents. The host `AGENTS.md` names the skill files, so the agent can read one when the
 owner names it.
 
+Grok Build at the host root does not read the harness `.grok/config.toml`. Install a copy of
+it at the host root, with the same safeguards, before the first start there. `ae init` does
+not install it. The rules do not depend on the name of the harness directory. Run this from
+the host root with bash:
+
+<!-- host-grok-install: tests/test_platforms.py runs this block -->
+```bash
+(
+  template=slurm-agentic-engineering/.grok/config.toml
+  if [ -L .grok ] || { [ -e .grok ] && [ ! -d .grok ]; }; then
+    echo "not installed: .grok must be a local directory" >&2
+    exit 1
+  fi
+  if [ -e .grok/config.toml ] || [ -L .grok/config.toml ]; then
+    echo ".grok/config.toml exists: left unchanged. Add the ask rules from $template yourself."
+    exit 0
+  fi
+  if [ ! -r "$template" ]; then
+    echo "not installed: no readable $template here (run this from the host root)" >&2
+    exit 1
+  fi
+  for key in $(compgen -e); do
+    case "$key" in GIT_CONFIG_NOSYSTEM|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM) ;; GIT_*) unset "$key";; esac
+  done
+  root="$(git rev-parse --show-toplevel)" && [ "$(cd "$root" && pwd -P)" = "$(pwd -P)" ] || {
+    echo "not installed: run from the host Git root" >&2
+    exit 1
+  }
+  common="$(git rev-parse --git-common-dir)" && [ -n "$common" ] || exit 1
+  info="$(cd "$common" && pwd -P)/info" || exit 1
+  exclude="$info/exclude"
+  if [ -L "$info" ] || [ -L "$exclude" ] || { [ -e "$exclude" ] && [ ! -f "$exclude" ]; }; then
+    echo "not installed: host Git info and exclude must be local, regular paths" >&2
+    exit 1
+  fi
+  mkdir -p "$info" || exit 1
+  if ! grep -qxF '/.grok/config.toml' "$exclude" 2>/dev/null; then
+    printf '\n%s\n' '/.grok/config.toml' >> "$exclude" || exit 1
+  fi
+  git check-ignore -q -- .grok/config.toml || {
+    echo "not installed: Git does not exclude .grok/config.toml" >&2
+    exit 1
+  }
+  mkdir -p .grok || exit 1
+  (set -C; cat "$template" > .grok/config.toml) || exit 1
+  echo "installed .grok/config.toml (git-excluded)"
+)
+```
+
+Then `grok inspect` at the host root must list that file under "Permissions". Install it again
+after a harness update changes the rules: delete the copy and rerun the block.
+
 ## Not supported yet
 
 - Antigravity as the compute tinker
@@ -517,8 +575,8 @@ owner names it.
 - A qualified automatic wake-up of a Codex session, or of an Antigravity App or IDE session, when
   a watcher exits. Attended mode replaces it (item D9).
 - Grok 5 as the compute worker model (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, item D24).
-- Hooks, MCP servers, Codex rules and project configuration files: none is needed, and none is
-  shipped.
+- Hooks, MCP servers, Codex rules and other project configuration files: none is needed, and
+  none is shipped. The one project configuration file is `.grok/config.toml`.
 
 ## Troubleshooting
 
@@ -527,7 +585,8 @@ owner names it.
 | Codex does not mention the contract | wrong working directory, the project is untrusted, or Codex was not restarted | start in the harness; check the trust prompt; restart |
 | Codex started in the host root although you typed the harness command | `$(cd .. && pwd)` in fish | use `"$(dirname "$PWD")"` |
 | `/skills` lacks the `ae-*` skills | started at the host root | start in the harness, or read the skill file the host `AGENTS.md` names |
-| a command ran without asking you | Explicit full access, Codex Auto-review; Antigravity CLI `auto` or `accept-edits` mode; Antigravity App Auto or Turbo preset; Grok Auto, Always-approve, or a `.claude/settings.json` allow rule | `-c approvals_reviewer=user` or "Ask for approval"; Antigravity `default` mode or Request Review; Grok `--permission-mode default` and the ask rules of the Grok Build section |
+| a command ran without asking you | Explicit full access, Codex Auto-review; Antigravity CLI `auto` or `accept-edits` mode; Antigravity App Auto or Turbo preset; Grok without the ask rules at the host root, or with a remembered "Always allow" | `-c approvals_reviewer=user` or "Ask for approval"; Antigravity `default` mode or Request Review; Grok `--permission-mode default` and the ask rules of the Grok Build section |
+| Grok runs `ae` without a prompt | no host copy of `.grok/config.toml`, or a remembered grant | check "Permissions" in `grok inspect`; install the host copy; delete the project's `permission*.toml` under `~/.grok/sessions/` |
 | Grok stops with "overlaps" or "every folder of the session sits directly in" | `--add-dir` names the host or a sibling folder | remove `--add-dir` |
 | Grok at the host root loads no harness instructions | no host `AGENTS.md` | install the host router ("Host-root start") |
 | `ssh: ... Operation not permitted`, `Could not resolve hostname` | the sandbox blocked the network | approve the command outside the sandbox (`procedures/troubleshooting.md`) |

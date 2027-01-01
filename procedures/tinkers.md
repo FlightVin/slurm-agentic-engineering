@@ -83,33 +83,88 @@ acceptance.
 Scoped workers require Linux bubblewrap and supported provider CLIs. Each attempt
 gets a private snapshot without Git metadata, research workspaces, nested platform
 instructions, project hooks or credentials. Codex commands run with a named
-filesystem and network policy. Claude exposes scoped file tools. The verifier
+filesystem and network policy. Claude exposes scoped file tools. Grok runs in a
+namespace without network and reaches its API through a relay. The verifier
 gets a read-only tree, minimal device mounts and a separate network namespace.
-The provider client itself needs its service connection. Site-managed system
-policy still applies. The worker and broker share the owner's Unix UID outside
+The Codex and Claude clients need their service connection. Site-managed system
+policy still applies to them. The worker and broker share the owner's Unix UID outside
 their process namespaces. A process already running under that UID has the
 owner's filesystem authority. See the [qualification record](../docs/LIVE-COMPATIBILITY-VALIDATION.md)
 for the tested clients, any remaining gates and availability.
 
 ## Grok workers
 
-- Set `AE_GROK_WORKER_AUTH_FILE` in the workspace config. It names a private
-  absolute file on compute that holds one dedicated xAI API key (`xai-...`).
-  Grok never uses `AE_WORKER_AUTH_FILE`. Do not use `~/.grok/auth.json` or a
-  session token. A relay reads the key outside the namespace.
-- `AE_GROK_WORKER_MODEL` selects `grok-4.7` (default), `grok-4.7-latest` or
-  `grok-4.5`. Grok 5 is not supported.
-- Put `grok` on the compute `PATH` or in `~/.local/bin`, or set `AE_WORKER_BIN`.
-- The worker has file tools only. Put every command or test in the verifier.
+### Set up
+
+1. Put one dedicated xAI API key (`xai-...`) in a file on compute, outside every repository.
+   Make the file private (mode 0600). Set `AE_GROK_WORKER_AUTH_FILE` in the workspace config
+   to its absolute path. Grok never uses `AE_WORKER_AUTH_FILE`. Do not use `~/.grok/auth.json`
+   or a session token.
+2. Keep a copy of a qualified Grok build on compute. Set `AE_GROK_WORKER_BIN` to its absolute
+   path. Without it the worker uses `AE_WORKER_BIN`, then `grok` on the compute `PATH` or in
+   `~/.local/bin`. A pinned copy keeps working when the installed Grok updates itself.
+3. Optionally set `AE_GROK_WORKER_MODEL` and `AE_GROK_WORKER_EFFORT`. `docs/REFERENCE.md`
+   lists the accepted values. Grok 5 is not supported (D24).
+4. Start a standby and run `ae doctor`. Its `grok worker` section must end with `ready`.
+   Without a standby the check runs on the login node, which can differ from compute.
+
+The manifest of each attempt records the model and the effort. The relay applies that effort
+to every API call.
+
+### Write the brief
+
+- Inspect mode mounts the tree read-only and gives read and search tools only. A denied read
+  outside the tree does not fail the attempt. A call to another tool, such as a shell, fails it.
+- Edit mode adds file writes and a shell. Name the exact test command in the brief. To run
+  commands without changing code, use edit mode with one unused write path. An attempt that
+  changes nothing cannot be checkpointed.
+- Commands see the snapshot and the system tools in `/usr`. They have no network, Slurm,
+  conda environment, data mount or GPU, also on a GPU standby. Run GPU work as an experiment.
+- Any change outside the write scope fails the attempt, including test output and caches.
+  Tell the worker to put scratch files in `/tmp`. The harness turns off Python bytecode and
+  the pytest cache.
+- Ask for the final report in the last reply. Remove the template's request to write
+  `.ae-report.md`, which only the legacy launcher uses. The harness also tells an edit turn to
+  write no report file. The report holds all text of the turn. When that exceeds 24 KiB, the
+  harness drops the earliest text and marks the gap. A shortened `ae report` keeps the end of
+  the report and the verifier output.
 - The snapshot also omits `agent.md`, `.cursorrules`, `.envrc`, `.lsp.json`, and
   the `.grok`, `.grok-plugin`, `.claude-plugin` and `.cursor` directories.
-- A denied read outside the tree does not fail the attempt. A call to a tool
-  that is not allowed, such as a shell, fails it.
-- Only Grok builds in `GROK_VERSIONS` (`lib/worker/provider.py`) run. Another
-  build stops with "Grok version has not passed the worker canary test". To
-  qualify a build, get approval for a live check (`procedures/harness.md`). Run
-  `tests/integration/grok_canary.py` in that allocation. Add the build only
-  after every check passes.
+
+### Read the result
+
+`ae report` shows the model, the effort, the number of API calls, whether the API accepted
+that effort, and the size of the event stream. A failed, stopped or timed-out attempt shows a
+fixed reason. The harness never shows raw API error text.
+
+| reason mentions | action |
+|---|---|
+| rejected the Grok worker API key | ask the owner to replace the key |
+| no credits left | ask the owner to check the xAI team's credits and spending limit |
+| no access to this model | choose another accepted model |
+| rate limit, server error, could not reach | retry later, after the `Retry-After` seconds if shown |
+| context window | narrow the read scope or split the task |
+| API budget, stream, tree, memory or process limit | split the task or fix the command that used it |
+| time limit | raise `timeout_seconds` or split the task |
+| relay stopped | check the standby, then retry |
+| outside its write scope | add the path to `write` or correct the brief |
+
+`events.jsonl` in the attempt directory is a digest of at most 2 MiB: the start and the end of
+the turn, tool calls with clipped input and output, and totals. Treat it as the worker's own
+account. Only the verifier result is independent.
+
+### Qualify a build
+
+Only Grok builds in `GROK_VERSIONS` (`lib/worker/provider.py`) run. Another
+build stops with "Grok version has not passed the worker canary test".
+
+1. Get approval for a live check (`procedures/harness.md`, "Live qualification").
+2. Copy `lib/worker/` and `tests/integration/grok_canary.py` to the cluster, in the same layout.
+3. In a CPU allocation with at least 4 GB of memory, run
+   `python3 -E -s -B tests/integration/grok_canary.py --grok /absolute/path/to/grok`.
+   It needs no key and takes a few minutes.
+4. When every check passes, the last line is the entry for `GROK_VERSIONS`. A person adds it
+   as a harness change. Never add an entry for a build that failed a check.
 
 ## Legacy Claude workspaces
 

@@ -5,7 +5,8 @@ Claude Code reads `CLAUDE.md` instead. Both lead to one operating contract, `age
 Platform setup, sandbox approvals and known limits: `docs/PLATFORMS.md`.
 
 Grok Build also loads `CLAUDE.md`, and it may load `agent.md`. Follow this file for the role.
-`@agent.md` does not expand. If the full text of `agent.md` is not in your context, read it.
+`@agent.md` does not expand. If the full text of `agent.md` is not in your context, read it
+(Grok Build only; other platforms follow their role below).
 
 ## Find your role
 

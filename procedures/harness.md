@@ -2,7 +2,7 @@
 
 Read this before you change the harness (`bin/`, `lib/`, `scripts/`, `templates/`, `selftest/`,
 `docs/`, `procedures/`, `agent.md`, `README.md`, the entry points `AGENTS.md` and `CLAUDE.md`,
-the skills and reviewer agents in `.agents/`, `.codex/` and `.claude/`). You may adapt or fix the
+the skills and reviewer agents in `.agents/`, `.codex/` and `.claude/`, the Grok ask rules in `.grok/`). You may adapt or fix the
 harness locally when the research needs it or when it has a defect, after the owner confirms the
 change.
 

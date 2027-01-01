@@ -51,7 +51,8 @@ explains their approvals and limits. Then say *"Resume the research workspace `r
 one). There is no server. The harness's `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex,
 Antigravity, Grok Build) leads to `agent.md`, the short operating contract; the agent reads the
 procedures in `procedures/` only when an action needs them. Codex, Antigravity or Grok Build
-started in the project root needs the host `AGENTS.md` (`docs/PLATFORMS.md`, "Host-root start").
+started in the project root needs the host `AGENTS.md`, and Grok Build also a copy of its ask
+rules (`docs/PLATFORMS.md`, "Host-root start").
 If you start Claude in the project root instead, either say "Read and follow
 `slurm-agentic-engineering/agent.md`" first, or give the project a `CLAUDE.md` that imports
 `agent.md`: `ae init` without `--no-claude-md` writes one. Commit it in the host repository: an
@@ -75,12 +76,13 @@ finished phase must be skippable in seconds.
 ## 5. How does it start and brief a tinker?
 ```
 ae tinker <id> < brief.md          # branch + brief + launch, one step
-ae tinker <id> --gpu < brief.md    # only if the work truly needs a GPU
+ae tinker <id> --gpu < brief.md    # GPU standby; scoped workers still see no GPU
 ```
 The brief (from `templates/inv.md`, saved in `artifacts/inv/<id>/brief.md`) states the Objective, the Scope, a **Do NOT** section, a
 Success criterion as an exact command, and the report format. Select the compute client with
 `--provider codex`, `--provider claude` or `--provider grok`, or set `AE_WORKER_PROVIDER`. A new
-workspace has no default.
+workspace has no default. `procedures/tinkers.md` explains the setup of each client and the
+Grok worker. `ae doctor` checks a configured Grok worker.
 A scoped tinker receives the brief and a private snapshot. It cannot submit jobs, push to the
 authoritative branch, force-push, or ssh out. An existing `AE_AGENT_CMD` keeps the legacy
 Claude Code launcher, its allowlist and its git commands.

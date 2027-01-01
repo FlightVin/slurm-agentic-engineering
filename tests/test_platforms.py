@@ -315,7 +315,86 @@ class GrokCompatibility(unittest.TestCase):
         text = read("CLAUDE.md")
         self.assertEqual(re.findall(r"@[^\s]+", text), ["@agent.md"])
         self.assertNotIn("Grok", text)
-        self.assertFalse(os.path.exists(os.path.join(H, ".grok")))
+        # The owner asked for project ask rules. .grok holds those and no second contract.
+        found = [os.path.relpath(os.path.join(d, f), H) for d, _ds, fs in os.walk(os.path.join(H, ".grok")) for f in fs]
+        self.assertEqual(found, [os.path.join(".grok", "config.toml")])
+
+    def grok_rules(self):
+        body = [line.strip() for line in read(".grok/config.toml").splitlines()
+                if line.strip() and not line.strip().startswith("#")]
+        self.assertEqual((body[:2], body[-1]), (["[permission]", "ask = ["], "]"))
+        rules = [re.fullmatch(r'"(Bash\([^"\\]+\))",', line).group(1) for line in body[2:-1]]
+        self.assertEqual(len(rules), len(set(rules)))
+        if tomllib:
+            self.assertEqual(tomllib.loads(read(".grok/config.toml")), {"permission": {"ask": rules}})
+        return rules
+
+    def test_grok_ask_rules_cover_every_cluster_command(self):
+        rules = self.grok_rules()
+        tools = sorted(os.listdir(os.path.join(H, "bin")))
+        self.assertIn("ae", tools)
+        for tool in tools + ["ssh", "scp", "sftp", "rsync", "sbatch", "srun", "scancel", "scontrol", "salloc"]:
+            self.assertIn(f"Bash({tool}:*)", rules)
+        self.assertIn("Bash(*test-babel-integration.sh*)", rules)
+        for shell in ("bash", "sh", "zsh", "exec", "eval", "command", "source", "caffeinate"):
+            for form in ("*bin*ae*", "ae*", "*/ae*", "* ae*"):
+                self.assertIn(f"Bash({shell} {form})", rules)
+
+    def test_grok_ask_rules_override_claude_allow_rules_only_for_cluster_commands(self):
+        import fnmatch
+        rules = [rule[5:-1] for rule in self.grok_rules()]
+
+        def asks(command):
+            program = os.path.basename(command.split()[0])
+            return any(program == r[:-2] if r.endswith(":*") else fnmatch.fnmatchcase(command, r) for r in rules)
+        for rel in (".claude/settings.json", "templates/host-settings.local.json"):
+            for rule in json.loads(read(rel))["permissions"]["allow"]:
+                command = rule[5:-1].replace("*", "-w x submit y")
+                cluster = os.path.basename(command.split()[0]).startswith("ae")
+                self.assertEqual(asks(command), cluster, rule)
+        for command in ("bash bin//ae -w x", "bash -n +n bin/./ae", "bash -n +n ae", "bash ./ae", "sh /h/bin/ae"):
+            self.assertTrue(asks(command), command)
+        self.assertFalse(asks("bash -n lib/preamble.sh"))
+        for launcher in ("eval", "caffeinate -i", "watch -n 5"):
+            for rule in rules:
+                if rule.endswith(":*") and not rule.startswith("ae"):
+                    self.assertTrue(asks(f"{launcher} {rule[:-2]}"), (launcher, rule))
+                    self.assertTrue(asks(f"{launcher} '{rule[:-2]} x'"), (launcher, rule))
+
+    def test_grok_host_copy_install(self):
+        doc = read("docs/PLATFORMS.md")
+        snippet = re.search(r"```bash\n(.*?)```", doc[doc.index("<!-- host-grok-install"):], re.S).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            host = os.path.join(tmp, "host dir")
+            os.makedirs(os.path.join(host, "slurm-agentic-engineering", ".grok"))
+            shutil.copy(os.path.join(H, ".grok/config.toml"), os.path.join(host, "slurm-agentic-engineering/.grok/"))
+
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=host, capture_output=True, text=True, check=True).stdout
+
+            def run(cwd=host):
+                return subprocess.run(["bash", "-c", snippet], cwd=cwd, capture_output=True, text=True)
+            git("init", "-q")
+            with open(os.path.join(host, ".git/info/exclude"), "a") as f:
+                f.write("/slurm-agentic-engineering\n")
+            inner = os.path.join(host, "inner")
+            os.makedirs(os.path.join(inner, "slurm-agentic-engineering", ".grok"))
+            shutil.copy(os.path.join(H, ".grok/config.toml"), os.path.join(inner, "slurm-agentic-engineering/.grok/"))
+            self.assertIn("run from the host Git root", run(inner).stderr)
+            shutil.rmtree(inner)
+            target = os.path.join(host, ".grok")
+            os.symlink(tmp, target)
+            self.assertNotEqual(run().returncode, 0)
+            os.unlink(target)
+            self.assertIn("installed .grok/config.toml", run().stdout)
+            self.assertEqual(git("status", "--porcelain"), "")
+            with open(os.path.join(target, "config.toml")) as f:
+                self.assertEqual(f.read(), read(".grok/config.toml"))
+            with open(os.path.join(target, "config.toml"), "w") as f:
+                f.write("# mine\n")
+            self.assertIn("left unchanged", run().stdout)
+            with open(os.path.join(target, "config.toml")) as f:
+                self.assertEqual(f.read(), "# mine\n")
 
     def test_grok_route_keeps_one_contract(self):
         text = " ".join(read("AGENTS.md").split())
@@ -1010,7 +1089,7 @@ class OfflinePhaseGuard(unittest.TestCase):
 
 class Migration(unittest.TestCase):
     def test_harness_entries_cover_the_harness(self):
-        for n in ("AGENTS.md", ".agents", ".codex", ".claude", "CLAUDE.md", "agent.md"):
+        for n in ("AGENTS.md", ".agents", ".codex", ".grok", ".claude", "CLAUDE.md", "agent.md"):
             self.assertIn(n, MW.HARNESS_ENTRIES)
         if not os.path.exists(os.path.join(H, ".git")):
             self.skipTest("not a git checkout")

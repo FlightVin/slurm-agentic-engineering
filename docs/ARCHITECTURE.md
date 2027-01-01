@@ -101,6 +101,8 @@ The agent's context is a budget. Three rules keep it small without losing a requ
   reads either.
   The host `AGENTS.md` (`templates/AGENTS.md`) is optional, installed by hand and kept out of
   git, so it never changes the clean-tree check, the code id or a tinker's worktree.
+  Grok Build reads Claude Code's allow rules. Its own ask rules in `.grok/config.toml` override
+  them, so `.claude/settings.json` stays as Claude Code needs it.
 - **One home per fact.** Each workspace document has one responsibility (`agent.md` section 8).
   The owner's words stay verbatim (`project/owner/`, the PROJECT.md amendments); the active
   requirements index is derived from them. Its line `Indexed through amendment: A<n> (stamp <hex>)`
@@ -193,9 +195,27 @@ Grok and its tools share one namespace, so a mounted credential would be within 
 supervisor therefore starts a loopback relay (`lib/worker/relay.py`) outside the namespace.
 The relay holds a dedicated xAI key. Grok gets a random token for one attempt. The relay
 forwards only Chat Completions for one model to `https://api.x.ai`, and only allowlisted
-fields. It exits with the attempt. Deny rules confine Grok's file tools to the tree, and the
-supervisor fails a turn in which a tool call outside the tree completes. `grok inspect` can
-disagree with a real turn about folder trust, so only canary-tested builds run.
+fields. It sets the effort from the manifest, bounds the calls and bytes of the attempt, and
+maps each upstream error to a fixed code. It exits with the attempt.
+
+The Grok namespace has its own network, process, user and IPC namespaces, no capabilities and
+a system call filter for the kernel keyring and unusual socket families. Its only way out is a
+Unix socket that the supervisor bridges to the relay (`lib/worker/grok.py`). A forwarder inside
+the namespace (`lib/worker/grok_forward.py`) checks the namespace and serves that socket on
+loopback. The forwarder is no boundary.
+
+In edit mode a shell can read the token and forge events. Safety therefore rests on the
+namespace, the relay limits, the change check and the verifier. Client permission prompts are
+off there, because they would only cancel ordinary commands. The supervisor adopts orphaned
+processes and ends every descendant before verification. The brief arrives through a pipe, so
+the tree is the only host storage that a shell can write. The supervisor polls its size. In inspect mode the tree is
+read-only, deny rules confine the file tools, and a completed call outside the tree fails the
+turn.
+
+The supervisor validates each Grok event on arrival and keeps a bounded digest, because long
+turns exceed the 2 MiB log of the other providers. `grok inspect` can disagree with a real
+turn about folder trust, so only canary-tested builds run. Only Grok attempts ship the Grok
+modules, and `provider.py` imports them only on the Grok path.
 
 ## Standby capacity — the tradeoff, stated
 

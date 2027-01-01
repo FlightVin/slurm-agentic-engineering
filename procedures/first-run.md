@@ -108,6 +108,7 @@ Step 1 gets no line.
      `<host repo>/AGENTS.md` (only when that file does not exist) and add `/AGENTS.md` to
      `.git/info/exclude` (`docs/PLATFORMS.md`, "Host-root start")? Default: yes. Install it only
      with the owner's yes. Under a sandbox, writing `.git/info/exclude` needs approval.
+     Grok Build at the host root also needs the host copy of its ask rules from that section.
    - Pool preference: `preempt`, `general`, or "choose the fastest by measurement" (default:
      choose by measurement; show the suggestions in `project/cluster/CARD.md`, "Choosing a pool").
 

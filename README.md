@@ -41,8 +41,8 @@ grok --permission-mode default
 ```
 The four lines start OpenAI Codex, Claude Code, the Antigravity CLI and Grok Build. In Antigravity,
 press Shift+Tab until the status bar shows no mode name (`default` mode), so it asks before
-commands. Grok Build auto-runs the `ae` commands that `.claude/settings.json` allows until you
-add the ask rules in [`docs/PLATFORMS.md`](docs/PLATFORMS.md#grok-build).
+commands. Grok Build asks before each `ae` command, because `.grok/config.toml` holds ask rules
+([`docs/PLATFORMS.md`](docs/PLATFORMS.md#grok-build)).
 
 Codex defaults to supervised execution with approval for Babel commands and workspace commits.
 For unattended CLI work in an isolated environment, see [Full access for one study](docs/PLATFORMS.md#full-access-for-one-study).
@@ -70,7 +70,7 @@ also asks what the project is for and writes PROJECT.md with you.
 You can also start the agent in the project root. With Claude Code, say: *"Read and follow
 `slurm-agentic-engineering/agent.md`. Resume the research workspace `research/<name>/`."* With
 Codex, Antigravity or Grok Build, first install the host `AGENTS.md` (`docs/PLATFORMS.md`,
-"Host-root start").
+"Host-root start"). Grok Build also needs the copy of its ask rules described there.
 
 ## Before you start (once per laptop and account)
 
@@ -99,10 +99,10 @@ Codex, Antigravity or Grok Build, first install the host `AGENTS.md` (`docs/PLAT
 
 ## Permissions
 
-Codex, Antigravity and Grok Build: the harness installs no extra configuration for them and
-trusts nothing for you. Their sandbox and approval rules decide, as `docs/PLATFORMS.md`
-explains. Grok Build also reads `.claude/settings.json`. The rest of this section is about
-Claude Code.
+Codex, Antigravity and Grok Build: the harness trusts nothing for you. Their sandbox and
+approval rules decide, as `docs/PLATFORMS.md` explains. The harness ships no configuration for
+Codex or Antigravity. For Grok Build, the ask rules in `.grok/config.toml` win over the `ae`
+allow rules below. The rest of this section is about Claude Code.
 
 The harness's `.claude/settings.json` pre-approves every `ae`, `ae-watch`, `ae-capacity` and
 `ae-topup` command, the named offline test commands, `bash -n`, `date`, and

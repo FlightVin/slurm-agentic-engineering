@@ -11,7 +11,10 @@ them follow one operating contract, `slurm-agentic-engineering/agent.md`. Platfo
 sandbox approvals and known limits: `slurm-agentic-engineering/docs/PLATFORMS.md`.
 
 Grok Build also loads a host `CLAUDE.md` when that file exists. Follow this file for the role.
-If the full text of `agent.md` is not in your context, read it.
+Grok Build only: if `.grok/config.toml` is missing here, tell the owner before any `ae` command
+that reaches the cluster. Grok then lacks the ask rules of "Host-root start" in that guide.
+Grok Build only, as research orchestrator: if the full text of `agent.md` is not in your
+context, read it.
 
 ## Find your role
 
