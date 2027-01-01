@@ -32,6 +32,7 @@ Run started on 2026-12-21 at 16:15 UTC. The baseline was upstream
 | Grok orchestrator | Laptop inspect loaded harness instructions, skills, reviewer agents and 66 Claude allow rules. Babel trusted inspect loaded `AGENTS.md` and `CLAUDE.md` and did not load lowercase `agent.md`. | Interactive study, compaction restore and watcher wake remain unverified. The CPU fixture passed. GPU fixtures did not start. |
 | D23 | `--provider grok` runs inspect and edit. A relay keeps the real key outside the namespace. CPU and GPU live checks passed inspect, edit and isolation. | GPU devices inside the worker sandbox remain unqualified. |
 | Grok worker follow-up | Relay streams with `read1`. The default model is `grok-4.7`. A disposable production path completed. Untrusted inspect loaded no project canaries. | Sandbox `grok inspect` exited 1 with no output. GPU devices inside the worker sandbox remain unqualified. |
+| Grok release | Commit `203eb347d7ff45b1e8f5442cd1a7bbafe74d01cf` passed the Grok canary test, a live inspect and edit through `ae`, and all three self-tests. This supersedes the three rows above. | A full interactive study and a live worker retry were not run. Only Grok 1.0.122 (6601fc1d2a9d) is qualified. |
 
 ## Local and Babel evidence
 
@@ -430,3 +431,67 @@ was required.
 Sandbox `grok inspect` exited 1 with empty output. The instruction proof used
 host inspect and the sandbox turn. Peak GPUs used: 0. The standby was released
 when the checks ended.
+
+## 2027-01-01 Grok release qualification
+
+Tested commit: `203eb347d7ff45b1e8f5442cd1a7bbafe74d01cf`. Every live check below ran from a
+clean private clone of that commit. The SHA and cleanliness were confirmed before each
+submission and before harvest. A Grok Build 2.0.31 session on the laptop ran every command.
+The compute client was Grok 1.0.122 (6601fc1d2a9d) with model `grok-4.7`.
+
+The owner approved at most two GPUs on `general`/`normal` (1 GPU and 10 minutes per job) and
+at most two CPU jobs on `preempt`/`preempt_cpu_qos` (4 CPUs and 10 minutes each). The run
+used a disposable repository, remote and workspace. It started no study. Each job was
+submitted held, checked and then released. Exact job IDs, node names and private paths stay
+outside Git.
+
+### Corrections to the earlier Grok records
+
+- The earlier outside-file checks tried only paths that were absent from the sandbox. Grok
+  file tools could read and write other paths inside it, such as `/etc/hosts` and the
+  worker's Grok config. Deny rules and a supervisor check now close this.
+- The earlier instruction check told the model to reply `NONE` and to use no tools. Its
+  reply did not show what Grok had loaded. The canary test now inspects the model requests.
+- The earlier sandbox `grok inspect` failure came from the test driver, which did not rewind
+  the token descriptor. `grok inspect` now runs before every turn.
+- In one experiment, `grok inspect` reported an untrusted tree while the turn loaded its
+  instructions. The worker therefore accepts only canary-tested builds.
+- The earlier production run used uncommitted code. `bin/ae` changed after that run.
+- This run did not repeat the earlier GPU worker check.
+
+### Passed
+
+| check | evidence |
+|---|---|
+| Canary test | 22 of 22 checks of `tests/integration/grok_canary.py` passed on a CPU allocation. They cover the key, outside reads and writes, shell, web, subagent and MCP tools, project instructions, hooks and a truncated stream. |
+| Inspect | `ae tinker --provider grok` on a CPU standby. `ae report` showed `complete` and the expected marker. |
+| Outside files, live | Reads of `/etc/hosts` and of a host file failed with a deny rule. The attempt continued. |
+| Tools, live | Inspect offered `read_file`, `list_dir` and `grep`. Edit added `search_replace` and `write`. |
+| Project instructions, live | The snapshot omitted `AGENTS.md`, `AGENT.md`, `.cursorrules` and `.grok/`. The trust store held `trusted = false`. No canary reached the report. |
+| Edit | `ae tinker`, `ae report`, `ae checkpoint` and `ae accept --expected-head` succeeded. The diff changed one file from `41` to `42`. |
+| Shipped code | The five worker files of both attempts matched the tested commit. |
+| Key | The real key appeared in none of 332 fixture files. No relay or Grok process remained in the allocation. |
+| `ae-smoke` | `pinned` true, `qos` `preempt_cpu_qos`, matching job. |
+| `ae-smoke-dep` | `ran_after_parent` true, matching job and parent job. |
+| `ae-smoke-gen` | `partition` `general`, `user_data_mounted` `yes`, matching job, one idle GPU. |
+| Watcher | `ae-watch` reported `ALL-COMPLETE (3/3)`. |
+| Offline | All 15 suites of `bash tests/run-all.sh` passed, with one pre-existing `tomllib` skip. The relay signal test passed 50 of 50 runs. |
+
+### Failed
+
+None.
+
+### Not run
+
+- A live `--retry`, `ae worker-stop` or timeout for Grok. Offline tests cover these.
+- A live worker turn with `grok-4.7-latest` or `grok-4.5`. Before the release, both models
+  answered a direct API call with a tool call.
+- A Grok worker on a GPU standby, and a long worker turn near the 2 MiB event limit.
+- Live Codex and Claude workers. Their behaviour was compared offline.
+- A full interactive research study under Grok Build.
+
+Peak GPUs used: 1. Peak concurrent CPU jobs: 2. All five jobs of this commit reached
+terminal accounting, and both remote fixture roots were removed. Two earlier CPU probes
+during development also completed and were removed.
+`bash tests/check-offline-phase.sh` still reports engine drift since `58e81aa`. That base
+was not moved. Engine commits keep `Babel-self-tests: due`.

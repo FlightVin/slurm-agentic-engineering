@@ -245,3 +245,34 @@ Checked on this laptop with Grok 2.0.31:
 | `.agents/agents/` discovery | inspect named the Claude copies | unverified |
 
 No `.grok/` files were added. Offline suites block the real `grok` binary.
+
+## 12. Grok Build release review (2027-01-01)
+
+This section supersedes section 11. Tested commit: `203eb347d7ff45b1e8f5442cd1a7bbafe74d01cf`.
+
+### Passed
+
+| fact | evidence on Grok 2.0.31 |
+|---|---|
+| instruction files | `AGENTS.md`, `CLAUDE.md` and `agent.md` each loaded once on a case-insensitive Mac |
+| skills and reviewers | four skills from `.agents/skills/`, two reviewers from `.claude/agents/` |
+| start command | `grok --permission-mode default` started; the host router loaded at the host root |
+| approvals | 66 allow rules ran `ae` without a prompt; the documented ask rules stopped that for every path form; `git commit` and `ssh` asked |
+| background wake | finished background commands started a new turn in an idle session |
+| compaction | instruction files stayed in context; the `AGENTS.md` copy was the session-start text |
+| other platforms | `CLAUDE.md`, `agent.md`, `.claude/`, `.codex/`, `.agents/agents/` and the Codex and Antigravity start commands are identical to `f76efac` |
+
+All 15 suites passed on `f76efac` and on the tested commit. No test of `f76efac` was removed.
+The only count changes are added Grok tests: `test_platforms.py` 50 to 56,
+`test_worker_provider.py` 15 to 75, `test_worker_workflow.py` 17 to 24, nine more checks in
+`test-e2e-local.sh`, and two more syntax checks in `test-cli.sh`. Other output differences were
+timings, temporary paths and directory names.
+
+### Failed
+
+None on the tested commit. The earlier `--add-dir` start commands failed and were removed.
+
+### Not run
+
+A full interactive study, a wake by `ae-watch` itself in an idle session, and a laptop
+orchestrator on a case-sensitive filesystem.
