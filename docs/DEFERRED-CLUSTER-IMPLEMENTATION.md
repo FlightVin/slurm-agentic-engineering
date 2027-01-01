@@ -613,7 +613,8 @@ self-tests of that step before real use. Mocked tests do not prove such a change
     unavailable. Uncertain checks fail the attempt. Codex and Claude behaviour stays the same.
 11. **Rollback.** Remove `grok` from provider selection in `bin/ae`, `workflow.py` and
     `provider.py`.
-12. **Priority and order.** P2. Implemented. See the qualification record for live results.
+12. **Priority and order.** P2. Implemented and qualified on commit `0ffe3ce`. See the
+    qualification record for live results.
 
 ## D24. Grok 5 as a worker model through the Responses API
 

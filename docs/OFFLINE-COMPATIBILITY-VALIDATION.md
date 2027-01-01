@@ -276,3 +276,50 @@ None on the tested commit. The earlier `--add-dir` start commands failed and wer
 
 A full interactive study, a wake by `ae-watch` itself in an idle session, and a laptop
 orchestrator on a case-sensitive filesystem.
+
+## 13. Grok production qualification (2027-01-01)
+
+This section supersedes section 12. Tested commit: `0ffe3ce70a32c61cff94e8ee8c8c1d640b07a213`.
+The live results, including the interactive study, are in `LIVE-COMPATIBILITY-VALIDATION.md`.
+
+### Approvals on Grok 2.0.31
+
+The real client ran against a scripted model and stub commands.
+
+| fact | evidence |
+|---|---|
+| rules load | `grok inspect` loaded all 147 ask rules and skipped none, in trusted, undecided and untrusted folders, at the harness root and with the host copy |
+| control | without the rules, `ae submit` ran without a prompt at both roots |
+| ask mode | 73 of 73 command forms asked, across both roots, a subdirectory and all three trust states; 40 of 40 further forms asked |
+| Auto | 15 of 15 forms asked; interactively Grok asked before each call at both roots, also with no mode flag |
+| Always-approve | 5 of 5 and 40 of 40 forms were refused in headless runs, including Slurm commands behind `exec`, `command`, `time`, `eval` and `caffeinate`; interactively Grok asked |
+| answers | "Yes, proceed" ran one call, "No, reject" ran nothing, "Always allow" stopped later prompts |
+| offline tests | `bash tests/run-all.sh` kept its allow rule |
+
+### Regression against f76efac
+
+All 15 suites passed on `f76efac` and on the tested commit, with the same single `tomllib`
+skip. In one run on an identical tree under heavy load, `tests/test_worker_runner.py` reported
+an error. Its code is unchanged. It passed alone and in the final run.
+
+No test of `f76efac` was removed. `test_platforms.py` grew from 50 to 59 tests,
+`test_worker_provider.py` from 15 to 136 and `test_worker_workflow.py` from 17 to 27.
+`test-e2e-local.sh` has 16 more checks. One offline test streams more than 20 MiB of events.
+Each of 72 mutations that removed a new behaviour made its test fail.
+
+A comparison of 59 observations of the Codex and Claude workers gave identical output on both
+commits. It covers commands, sandbox policies, startup probes, manifests, snapshots, shipped
+file names, limits, outcomes, reports and checkpoint commits. The shipped `attempt.py`,
+`protocol.py` and `provider.py` contain added Grok code.
+
+`CLAUDE.md`, `agent.md`, `.claude/`, `.codex/`, `.agents/agents/` and `lib/worker/runner.py`
+are identical to `f76efac`. Shared text names Grok Build in platform lists. `bin/ae` names
+`grok` in its help and error messages. `scripts/migrate_workspace.py` skips `.grok` in the harness
+directory.
+
+### Review
+
+Reviewer agents examined the diff in three rounds. No round found an escape from the
+namespace, a path to the real key or a regression for other platforms. The confirmed findings
+were fixed, among them cleanup of deep trees, the Grok report preview and launcher rules.
+The fixes of the last round, all minor, were checked by tests and by this run.

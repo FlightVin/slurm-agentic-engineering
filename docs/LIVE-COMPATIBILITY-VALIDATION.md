@@ -33,6 +33,7 @@ Run started on 2026-12-21 at 16:15 UTC. The baseline was upstream
 | D23 | `--provider grok` runs inspect and edit. A relay keeps the real key outside the namespace. CPU and GPU live checks passed inspect, edit and isolation. | GPU devices inside the worker sandbox remain unqualified. |
 | Grok worker follow-up | Relay streams with `read1`. The default model is `grok-4.7`. A disposable production path completed. Untrusted inspect loaded no project canaries. | Sandbox `grok inspect` exited 1 with no output. GPU devices inside the worker sandbox remain unqualified. |
 | Grok release | Commit `203eb347d7ff45b1e8f5442cd1a7bbafe74d01cf` passed the Grok canary test, a live inspect and edit through `ae`, and all three self-tests. This supersedes the three rows above. | A full interactive study and a live worker retry were not run. Only Grok 1.0.122 (6601fc1d2a9d) is qualified. |
+| Grok production | Commit `0ffe3ce70a32c61cff94e8ee8c8c1d640b07a213` passed the canary test on Grok 1.0.122 and 2.0.31, every model, the failure paths, CPU and GPU standbys, an interactive study and all three self-tests. This supersedes the four rows above. | A live Claude worker was blocked by an expired login. Grok 5 (D24) is blocked on API access. |
 
 ## Local and Babel evidence
 
@@ -493,5 +494,89 @@ None.
 Peak GPUs used: 1. Peak concurrent CPU jobs: 2. All five jobs of this commit reached
 terminal accounting, and both remote fixture roots were removed. Two earlier CPU probes
 during development also completed and were removed.
+`bash tests/check-offline-phase.sh` still reports engine drift since `58e81aa`. That base
+was not moved. Engine commits keep `Babel-self-tests: due`.
+
+## 2027-01-01 Grok production qualification
+
+Tested commit: `0ffe3ce70a32c61cff94e8ee8c8c1d640b07a213`. This section supersedes the earlier
+Grok records. Every check below ran from a clean private clone of that commit, or from a
+`git archive` of it for the canary test. The SHA and cleanliness were confirmed before each
+scripted submission, launch and harvest, and before and after the interactive study.
+
+The owner approved at most four GPUs on `general`/`normal` (1 GPU and 30 minutes per job) and
+at most two CPU jobs on `preempt`/`preempt_cpu_qos` (4 CPUs and 60 minutes each). The run used
+disposable repositories, remotes and workspaces. A private guard submitted each job held,
+checked the effective request and the limits, and then released it. Exact job IDs, node names
+and private paths stay outside Git.
+
+Clients: Grok 2.0.31 (6601fc1d2a9d) and Grok 1.0.122 (6601fc1d2a9d) on compute, Grok 2.0.31 on
+the laptop, Codex CLI 0.179.0 and Claude Code 2.1.296. Worker turns used Grok 2.0.31 unless
+stated.
+
+### Passed
+
+| check | evidence |
+|---|---|
+| Canary test | `tests/integration/grok_canary.py` passed 42 of 42 checks on 1.0.122 and 43 of 43 on 2.0.31, and printed each allowlist entry. The extra check covers the `Glob` tool of 2.0.31. |
+| Isolation | In the canary test, a shell probe inside the edit namespace reached no host network, host socket, Slurm, SSH, host file, planted key or host process. It gained no privilege. The relay limits held against it. A shared network and a writable inspect tree were refused. |
+| Tree cleanup | A tree deeper than the path limit was refused and emptied on NFS and on local disk. A link target outside it survived. |
+| Readiness | `ae doctor` on the CPU standby reported `grok worker: ready`. With an invalid key it reported `NOT READY (API)`. |
+| Inspect | `ae launch --provider grok` on a CPU standby completed and passed the verifier. |
+| Edit | Grok ran a test that failed twice, fixed two modules and ran the test again with success. `ae report`, `ae checkpoint` and `ae accept --expected-head` succeeded. The commit changed exactly those two files. |
+| Models | `grok-4.7`, `grok-4.7-latest` and `grok-4.5` each completed a live turn. |
+| Effort | The API accepted `low`, `medium`, `high` and `xhigh` as recorded in the manifest. Each turn used one model and one effort, so not every pair ran. |
+| Build 1.0.122 | One inspect and one edit completed through `AE_GROK_WORKER_BIN`. The edit brief kept the template's request for `.ae-report.md`, and Grok wrote no such file. |
+| Long turn | 24 files, 49 tool calls, 53 API calls and one automatic compaction. The stream had 6,287,534 bytes. The log had 43,384 bytes. The verifier passed. |
+| Stop | `ae worker-stop` ended in `interrupted`: "stopped on request or by a signal". |
+| Retry | A second launch without `--retry` was refused. With `--retry` it completed. |
+| Timeout | `timed_out`: "exceeded its time limit of 75 s". |
+| Relay loss | Killing the relay ended in `failed`: "Grok credential relay stopped". |
+| Rejected key | `failed`: "xAI rejected the Grok worker API key". |
+| Child processes | Before stop, timeout and relay loss, a command and its detached child that ignored SIGTERM were running. Afterwards no worker process remained. |
+| GPU standby | Inspect and edit completed on `general`. Outside the sandbox the probe saw one CUDA device. Inside the Grok and the Codex sandbox it saw no device and zero CUDA devices, with identical output. |
+| Codex worker | One inspect on the CPU standby and one edit-mode turn on the GPU standby completed. |
+| Shipped code | The seven Grok worker files and the four Codex and Claude worker files matched the tested commit. |
+| `ae-smoke` | `pinned` true, `qos` `preempt_cpu_qos`, matching job. |
+| `ae-smoke-dep` | `ran_after_parent` true, matching job and parent job. |
+| `ae-smoke-gen` | `partition` `general`, `user_data_mounted` `yes`, matching job, one idle GPU. |
+| Key | The real key appeared in none of 2,500 fixture files on the cluster and none of 701 local evidence files, including the commits. |
+
+### Interactive study
+
+A script drove two interactive Grok 2.0.31 sessions in the harness directory, started with
+`grok --permission-mode default`. It sent one prompt to each and answered approval prompts.
+The owner's specification settled the first-run questions and waived the self-tests. Those
+ran separately on the same commit.
+
+| step | evidence |
+|---|---|
+| Start | `ae bootstrap`, `ae init`, `ae setup` and the `first run complete` record. |
+| Submit | One GPU experiment on `general` completed after 6 minutes. |
+| Both roles | The orchestrator launched a Grok worker on a CPU standby. The worker ran a failing test, fixed the code and passed the test while the orchestrator session was active. |
+| Wake | The session armed `ae-watch` in the background and ended its turn. After about 6 idle minutes the watcher exited and the session started a new turn without input. |
+| Evaluation | `ae harvest`, a verdict with recomputed numbers in FINDINGS, and updates to STATE, CHECKLIST and the report. |
+| Acceptance | `ae report`, `ae checkpoint`, `ae accept` and cancellation of the standby. |
+| Recovery | After a handover and a commit, a fresh session ran `ae bootstrap` first, did the one open item from the documents and committed. |
+
+Grok asked before the `ae` commands. The sessions received 53 approvals for commands and
+file edits. `ae investigate` failed to fill the brief template when the question held a `/`.
+This defect predates the Grok work and affects every platform. The session wrote the brief
+itself.
+
+### Blocked
+
+- Live Claude worker. No `AE_CLAUDE_WORKER_AUTH_FILE` was configured. With the owner's native
+  Claude login on Babel, whose access token had expired, `ae launch --provider claude` started
+  Claude Code and failed at 20:58:12 UTC with HTTP 401: "Failed to authenticate: OAuth token
+  revoked." To clear it, the owner renews that login through the attended workflow or
+  configures a dedicated credential. The offline comparison found the Claude path unchanged.
+- Grok 5 worker (D24). `GET /v1/models` on `api.grok.com` and `api.x.ai` returned HTTP 200
+  without a Grok 5 model. D24 holds the details.
+
+### Resources
+
+Peak GPUs used: 2. Peak concurrent CPU jobs: 2. All eight jobs of this commit and nine
+development jobs reached terminal accounting. The remote fixture root was removed.
 `bash tests/check-offline-phase.sh` still reports engine drift since `58e81aa`. That base
 was not moved. Engine commits keep `Babel-self-tests: due`.

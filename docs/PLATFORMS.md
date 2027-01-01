@@ -354,7 +354,7 @@ The rules cover:
 |---|---|
 | ask (`--permission-mode default`) | asked before each call. "Yes, proceed" ran one call. "No, reject" ran nothing |
 | Auto, the TUI default | asked before each call, with "A permission rule asks before this action." |
-| Always-approve | refused the call in a headless run. Commands that no rule certainly matches run freely |
+| Always-approve | asked in an interactive session and refused the call in a headless run. Commands that no rule certainly matches run freely |
 
 - Answer with "Yes, proceed" or "No, reject". "Always allow" remembers the prefix `bin/ae -w`
   and stops the prompts for every later `ae` command in that project. To remove that choice,
