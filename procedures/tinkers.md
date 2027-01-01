@@ -4,9 +4,10 @@ Read this before preparing a brief or running `ae tinker`, `ae launch`, `ae repo
 `ae worker-stop`, `ae checkpoint`, or `ae accept`.
 
 A scoped Tinker works on one investigation inside a running workspace standby.
-Select Codex or Claude Code. The laptop keeps its Git credentials and publishes
-the verified changes for review. The study owner retains approval over research
-operations and acceptance.
+Select Codex or Claude Code. `--provider grok` stops: Grok worker isolation is
+not qualified (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, D23). The laptop keeps
+its Git credentials and publishes the verified changes for review. The study
+owner retains approval over research operations and acceptance.
 
 ## Prepare the investigation
 
@@ -37,9 +38,11 @@ operations and acceptance.
    experiments.
 4. In the workspace config, set `AE_CODEX_WORKER_AUTH_FILE` or
    `AE_CLAUDE_WORKER_AUTH_FILE` to the private absolute file path on compute.
-   `AE_WORKER_AUTH_FILE` is a common fallback. The scoped worker mounts only
-   that file into its provider namespace. Use dedicated provider credentials
-   when available. Avoid placing credentials in the repository or brief.
+   `AE_WORKER_AUTH_FILE` is a common fallback. `AE_GROK_WORKER_AUTH_FILE` names
+   a Grok credential file; `--provider grok` still stops. The scoped worker
+   mounts only that file into its provider namespace. Use dedicated provider
+   credentials when available. Avoid placing credentials in the repository or
+   brief.
 
 ## Launch and verify
 

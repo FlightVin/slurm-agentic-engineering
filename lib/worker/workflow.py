@@ -91,8 +91,10 @@ def destination_for(repo, remote):
 
 
 def launch(args, endpoint, server):
-    if args.provider not in ("codex", "claude") or not Path(args.auth_file).is_absolute():
+    if args.provider not in ("codex", "claude", "grok") or not Path(args.auth_file).is_absolute():
         raise ValueError("scoped workers require a supported provider and absolute remote AE_WORKER_AUTH_FILE")
+    if args.provider == "grok":
+        raise ValueError("Grok worker isolation is not qualified")
     if args.provider_bin and not Path(args.provider_bin).is_absolute():
         raise ValueError("AE_WORKER_BIN must be an absolute remote executable path")
     base = fetch_tip(args.repo, args.remote, args.branch)

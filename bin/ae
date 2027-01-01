@@ -1912,7 +1912,7 @@ cmd_launch() {
             --gen)   tier="$AE_DBG_GEN_NAME"; ptier="gen"; shift;;                  # force the second pool
             --preempt) tier="$AE_DBG_NAME"; ptier="gpu"; shift;;
             --topup) topup=1; shift;;
-            --provider) [ "$#" -ge 2 ] || die "--provider needs codex or claude"
+            --provider) [ "$#" -ge 2 ] || die "--provider needs codex, claude or grok"
                         provider="$2"; shift 2;;
             --retry) retry=1; shift;;
             --*) die "unknown launch option $1";;
@@ -1922,7 +1922,7 @@ cmd_launch() {
     done
     [ -n "$id" ] || die "usage: ae launch <id> [--gpu|--gen|--preempt] [--jobid J] [--topup]"
     valid_name "tinker id" "$id"
-    case "$provider" in ''|codex|claude) ;; *) die "worker provider must be codex or claude";; esac
+    case "$provider" in ''|codex|claude|grok) ;; *) die "worker provider must be codex, claude or grok";; esac
     [ "$retry" = 0 ] || [ -n "$provider" ] || die "--retry requires a scoped worker provider"
     local brief="$INV_DIR/$id/brief.md"
     [ -f "$brief" ] || die "no brief at $brief (run: ae investigate $id)"
@@ -1936,8 +1936,10 @@ cmd_launch() {
         case "$provider" in
             codex) auth_file="${AE_CODEX_WORKER_AUTH_FILE:-$auth_file}";;
             claude) auth_file="${AE_CLAUDE_WORKER_AUTH_FILE:-$auth_file}";;
+            grok) auth_file="${AE_GROK_WORKER_AUTH_FILE:-$auth_file}";;
         esac
         [ -n "$auth_file" ] || die "set the remote credential file for the $provider worker"
+        [ "$provider" != grok ] || die "Grok worker isolation is not qualified (docs/DEFERRED-CLUSTER-IMPLEMENTATION.md, D23)"
     else
         worker_has_attempt "$id" && die "investigation $id uses a scoped worker; specify its provider"
         [ -n "${AE_AGENT_CMD:-}" ] || die "select a scoped worker with --provider codex or --provider claude (see procedures/tinkers.md)"
@@ -2172,7 +2174,7 @@ cmd_tinker() {
     local lflags=()
     while [ $# -gt 0 ]; do
         case "$1" in --gpu|--gen|--preempt|--topup|--retry) lflags+=("$1"); shift;;
-                     --provider) [ "$#" -ge 2 ] || die "--provider needs codex or claude"
+                     --provider) [ "$#" -ge 2 ] || die "--provider needs codex, claude or grok"
                                  lflags+=("$1" "$2"); shift 2;;
                      --jobid) [ $# -ge 2 ] && valid_jobid "$2" || die "--jobid needs a numeric job id"
                               lflags+=("$1" "$2"); shift 2;;
@@ -2288,10 +2290,10 @@ EXPERIMENTS
   ae prune [--yes]               reclaim pinned worktrees of finished+harvested runs
 
 TINKERING
-  ae tinker <id> [--provider codex|claude] [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md
+  ae tinker <id> [--provider codex|claude|grok] [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md
                                  ONE STEP: branch + brief + launch agent
   ae investigate <id> [question] create branch $AE_INV_PREFIX/<id> + a brief to edit
-  ae launch <id> [--provider codex|claude] [--gpu|--gen|--preempt] [--jobid J] [--topup] [--retry]
+  ae launch <id> [--provider codex|claude|grok] [--gpu|--gen|--preempt] [--jobid J] [--topup] [--retry]
                                  start a compute-side agent on a RUNNING standby;
                                  --topup submits a standby in that tier if none runs
   ae report <id> [--full]        read its report (bounded: 120 lines) + commits

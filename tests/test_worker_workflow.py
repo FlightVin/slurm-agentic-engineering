@@ -94,7 +94,8 @@ class GitFixture(unittest.TestCase):
         self.assertEqual(protocol.decode_entry(bundle[VALUE]), b"3\n")
         self.assertEqual(protocol.decode_entry(bundle["outside.txt"]), b"outside file\n")
         for path in ("team/nested/project/state.txt", "src/.ClAuDe/settings.json",
-                     "src/AGENTS.override.md", "research/private/result.txt"):
+                     "src/AGENTS.override.md", "research/private/result.txt",
+                     "src/.grok/config.toml", "src/agent.md"):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "protected path"):
                 protocol.read_plan(edit_plan(read=["."], write=[path]), self.roots)
 
@@ -140,6 +141,10 @@ class GitFixture(unittest.TestCase):
             self.assertRegex(directory, r"^/fixture/root/worker-v2/one/[a-f0-9]{32}$")
 
         endpoint.copy.side_effect = record
+        grok = SimpleNamespace(id="one", provider="grok", auth_file="/fixture/auth", provider_bin="")
+        with self.assertRaisesRegex(ValueError, "Grok worker isolation is not qualified"):
+            workflow.launch(grok, endpoint, "/fixture/server")
+        endpoint.script.assert_not_called()
         args = SimpleNamespace(id="one", provider="codex", auth_file="/fixture/auth", provider_bin="", authoritative="main",
                                repo=self.repo, remote="publication", branch=BRANCH, brief=brief,
                                exclude=[], route=[ROUTE], job=42, retry=False, account="approved", node="allowed-node")

@@ -23,6 +23,7 @@ original design and work history.
 | D19–D20 | The exact release passed the four-job General fleet and the three shipped first-run self-tests. Guarded standby and worker runs also reached terminal accounting and disposal. Ordinary site placement and natural scheduler preemption retain separate evidence requirements. |
 | D3 | Antigravity worker implementation is intentionally deferred. |
 | D13–D14, D21–D22 | Prior host initialization, bootstrap JSON and capacity evidence remain in the validation records. |
+| D23 | `--provider grok` stops. Grok worker isolation is not qualified. |
 
 ## Why these items wait
 
@@ -72,6 +73,7 @@ self-tests of that step before real use. Mocked tests do not prove such a change
 | 20 | D20 | Site card: tested standby capabilities | P2 | D8 |
 | 21 | D21 | Configuration loading and query side effects | P3 | — |
 | 22 | D22 | `ae-capacity` failure reporting | P3 | — |
+| 23 | D23 | Grok Build as a scoped compute worker | P2 | D6, D8 |
 
 ---
 
@@ -574,6 +576,33 @@ self-tests of that step before real use. Mocked tests do not prove such a change
 10. **Acceptance criteria.** A failure prints an error and exits non-zero.
 11. **Rollback.** Previous script.
 12. **Priority and order.** P3.
+
+## D23. Grok Build as a scoped compute worker
+
+1. **Current behaviour.** `--provider grok` stops with a clear error. Codex and Claude workers
+   are unchanged. The default tinker is unchanged.
+2. **Desired behaviour.** A Grok worker runs inspect and edit turns inside the same isolation as
+   Codex and Claude: bubblewrap, a private credential mount, no credential exposure to the
+   model's tools, restricted tools, and strict event validation.
+3. **Reason for deferral.** The installed Grok cannot meet that isolation. Restricted file tools
+   read outside the workspace. `strict` sandbox failed to start on the laptop. Official docs say
+   `strict` still reads `~/.grok`, where `auth.json` lives. Event lists are non-exhaustive.
+4. **Affected files and symbols.** `bin/ae` provider selection, `lib/worker/provider.py`,
+   `lib/worker/workflow.py`, `lib/worker/protocol.py`, `config.example.sh`.
+5. **Proposed implementation.** Qualify a Linux Grok launch that hides the credential from tools,
+   restricts reads to the worktree, and emits a complete validated event stream. Then enable
+   `--provider grok`. Do not ship a weaker worker.
+6. **Dependencies.** D6 and D8.
+7. **Risks.** A weaker sandbox would expose credentials or host files to the worker.
+8. **Required local tests.** Fake-client success, malformed events, nonzero exit, timeout, and
+   missing or unsafe credentials. Production launch must still fail closed until isolation is
+   proven.
+9. **Required real-cluster tests.** One inspect and one edit on an approved CPU fixture after
+   isolation is proven. GPU checks stay separate.
+10. **Acceptance criteria.** Tools cannot read the credential or files outside the worktree.
+    Uncertain checks fail the attempt. Codex and Claude behaviour stays the same.
+11. **Rollback.** Keep `--provider grok` stopped.
+12. **Priority and order.** P2.
 
 ## Audit recommendations not deferred
 

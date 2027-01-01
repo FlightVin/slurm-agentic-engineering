@@ -26,6 +26,11 @@ HOME = "/home/worker"
 CODEX_AUTH = f"{HOME}/.codex/auth.json"
 CLAUDE_AUTH = f"{HOME}/.claude/.credentials.json"
 CLAUDE_KEY = f"{HOME}/.claude/api-key"
+GROK_ISOLATION = "Grok worker isolation is not qualified"
+GROK_EVENTS = frozenset({
+    "thought", "tool_call", "tool_call_update", "text", "usage", "plan",
+    "available_commands", "end", "error",
+})
 
 # The client needs egress to its own service. Only the Codex command sandbox
 # has shell execution, with a separate filesystem and network policy.
@@ -150,8 +155,12 @@ def namespace(worktree, manifest, binary, client):
 @contextmanager
 def runtime(attempt_dir, worktree, manifest):
     provider, mode = manifest["provider"], manifest["mode"]
-    if provider not in ("codex", "claude") or mode not in ("inspect", "edit"):
+    if provider not in ("codex", "claude", "grok") or mode not in ("inspect", "edit"):
         raise ProviderError("unsupported provider or worker mode")
+    if provider == "grok":
+        # Isolation is not qualified. Check the credential, then refuse to launch.
+        with credential(manifest.get("auth_file")):
+            raise ProviderError(GROK_ISOLATION)
     binary = provider_path(provider, manifest.get("provider_bin"))
     client = f"/ae/{provider}"
     box = namespace(worktree, manifest, binary, client)
@@ -235,8 +244,12 @@ class Turn:
                 raise ProviderError("provider sent an event after completion")
             if self.provider == "codex":
                 self.codex_event(event)
-            else:
+            elif self.provider == "claude":
                 self.claude_event(event)
+            elif self.provider == "grok":
+                self.grok_event(event)
+            else:
+                raise ProviderError("unsupported provider or worker mode")
 
     def codex_event(self, event):
         kind = event["type"]
@@ -277,6 +290,29 @@ class Turn:
             self.completed = True
         elif kind == "error":
             raise ProviderError("Claude Code reported a failed turn")
+
+    def grok_event(self, event):
+        kind = event["type"]
+        if kind not in GROK_EVENTS:
+            raise ProviderError("Grok sent an unrecognized event")
+        if kind == "error":
+            raise ProviderError("Grok reported a failed turn")
+        if not self.started:
+            self.started = True
+        if kind == "text":
+            data = event.get("data")
+            if not isinstance(data, str):
+                raise ProviderError("Grok sent an invalid text event")
+            self.report = (self.report or "") + data
+        elif kind == "tool_call":
+            name = event.get("toolName")
+            if not isinstance(name, str) or name not in self.allowed_tools:
+                raise ProviderError("Grok initialized with an unexpected tool or MCP scope")
+        elif kind == "end":
+            if event.get("stopReason") != "end_turn":
+                raise ProviderError("Grok reported an invalid or failed turn")
+            self.start_session(event.get("sessionId"))
+            self.completed = True
 
     def start_session(self, identity):
         if self.session or not isinstance(identity, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", identity):

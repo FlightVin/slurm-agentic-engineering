@@ -482,8 +482,8 @@ owner names it.
 
 - Codex or Antigravity as the compute tinker. `ae tinker` starts Claude Code
   (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, items D2 and D3).
-- Grok Build as a scoped compute worker. The installed Grok cannot meet the worker isolation
-  rules. See "Grok Build".
+- Grok Build as a scoped compute worker. `--provider grok` stops
+  (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, D23). See "Grok Build".
 - A qualified automatic wake-up of a Codex session, a Grok Build session, or an Antigravity App
   or IDE session, when a watcher exits. Attended mode replaces it (item D9).
 - Hooks, MCP servers, Codex rules and project configuration files: none is needed, and none is

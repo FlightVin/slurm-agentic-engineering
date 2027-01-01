@@ -27,6 +27,10 @@ CLAUDE = [
     {"type": "system", "subtype": "init", "session_id": "placeholder", "tools": ["Read"], "mcp_servers": []},
     {"type": "result", "subtype": "success", "session_id": "placeholder", "is_error": False, "result": "Verified locally."},
 ]
+GROK = [
+    {"type": "text", "data": "Verified locally."},
+    {"type": "end", "stopReason": "end_turn", "sessionId": "placeholder"},
+]
 
 
 def stream(rows):
@@ -47,7 +51,8 @@ class SupervisorTest(unittest.TestCase):
     def run_provider(self, code, name="codex", verifier=None, timeout=5, cancelled=lambda: False):
         @contextmanager
         def shim(_attempt, _tree, _manifest):
-            yield [sys.executable], ["-c", code], [], (), {"Read"}
+            tools = {"read_file"} if name == "grok" else {"Read"}
+            yield [sys.executable], ["-c", code], [], (), tools
 
         def verify(report):
             self.calls.append(report)
@@ -71,6 +76,34 @@ class SupervisorTest(unittest.TestCase):
     def test_claude_result_obeys_same_completion_standard(self):
         rc, outcome = self.run_provider(code_for(CLAUDE), name="claude")
         self.assertEqual((rc, outcome["state"], self.calls), (0, "complete", [b"Verified locally.\n"]))
+
+    def test_grok_result_obeys_same_completion_standard(self):
+        rc, outcome = self.run_provider(code_for(GROK), name="grok")
+        self.assertEqual((rc, outcome["state"], self.calls), (0, "complete", [b"Verified locally.\n"]))
+
+    def test_grok_malformed_event_fails_closed(self):
+        rc, outcome = self.run_provider("import sys; sys.stdout.write('not-json\\n')", name="grok")
+        self.assertEqual((rc, outcome["state"], self.calls), (1, "failed", []))
+        self.assertIn("invalid provider event JSON", outcome["reason"])
+
+    def test_grok_unknown_event_fails_closed(self):
+        rc, outcome = self.run_provider(code_for([{"type": "mystery"}]), name="grok")
+        self.assertEqual((rc, outcome["state"], self.calls), (1, "failed", []))
+        self.assertIn("unrecognized event", outcome["reason"])
+
+    def test_grok_nonzero_exit_fails_closed(self):
+        rc, outcome = self.run_provider(code_for(GROK, "raise SystemExit(7)"), name="grok")
+        self.assertEqual((rc, outcome["state"], self.calls), (1, "failed", []))
+        self.assertEqual(outcome["returncode"], 7)
+        self.assertIn("nonzero", outcome["reason"])
+
+    def test_grok_timeout_fails_closed(self):
+        rc, outcome = self.run_provider(code_for(GROK[:1], "time.sleep(30)"), name="grok", timeout=1)
+        self.assertEqual((rc, outcome["state"], self.calls), (1, "timed_out", []))
+
+    def test_claude_events_are_not_parsed_as_grok(self):
+        rc, outcome = self.run_provider(code_for(CLAUDE), name="grok")
+        self.assertEqual((rc, outcome["state"], self.calls), (1, "failed", []))
 
     def test_verifier_never_receives_unbounded_report(self):
         large_report = "x" * provider.REPORT_LIMIT
@@ -242,6 +275,51 @@ class ScopeTest(unittest.TestCase):
                     self.assertEqual(tools, {"Read", "Glob", "Grep", "Edit", "Write"})
                     self.assertEqual(len(fds), 1)
                     self.assertEqual(probes[0][1][-2:], ["auth", "status"])
+
+    def test_grok_runtime_checks_credentials_then_refuses_unqualified_isolation(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            missing = root / "missing.json"
+            with self.assertRaises(provider.ProviderError) as missing_error:
+                with provider.runtime(root, root, {"provider": "grok", "mode": "inspect",
+                                                   "auth_file": str(missing)}):
+                    pass
+            self.assertIn("credential", str(missing_error.exception))
+            secret = root / "auth.json"
+            secret.write_text("placeholder")
+            secret.chmod(0o644)
+            with self.assertRaises(provider.ProviderError) as unsafe_error:
+                with provider.runtime(root, root, {"provider": "grok", "mode": "edit",
+                                                   "auth_file": str(secret)}):
+                    pass
+            self.assertIn("private regular file", str(unsafe_error.exception))
+            secret.chmod(0o600)
+            with patch.object(provider, "execute") as execution:
+                with self.assertRaises(provider.ProviderError) as isolation:
+                    with provider.runtime(root, root, {"provider": "grok", "mode": "inspect",
+                                                       "auth_file": str(secret)}):
+                        pass
+            self.assertIn("isolation is not qualified", str(isolation.exception))
+            execution.assert_not_called()
+
+    def test_help_lists_grok_without_changing_the_default_tinker(self):
+        help_text = Path(__file__).resolve().parents[1].joinpath("bin/ae").read_text()
+        self.assertIn("--provider codex|claude|grok", help_text)
+        self.assertIn("Grok worker isolation is not qualified", help_text)
+        self.assertNotIn("AE_WORKER_PROVIDER=grok", Path(__file__).resolve().parents[1].joinpath("config.example.sh").read_text())
+
+    def test_codex_and_claude_runtime_still_require_linux_bubblewrap(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            auth = root / "auth.json"
+            auth.write_text("placeholder")
+            auth.chmod(0o600)
+            for provider_name in ("codex", "claude"):
+                with self.subTest(provider=provider_name), self.assertRaises(provider.ProviderError) as error:
+                    with provider.runtime(root, root, {"provider": provider_name, "mode": "inspect",
+                                                       "provider_bin": sys.executable, "auth_file": str(auth)}):
+                        pass
+                self.assertIn("bubblewrap", str(error.exception))
 
 
 if __name__ == "__main__":

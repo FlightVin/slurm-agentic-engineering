@@ -15,8 +15,8 @@ FILE_LIMIT = 4 * 1024 * 1024
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", re.ASCII)
 ATTEMPT = re.compile(r"[0-9a-f]{32}", re.ASCII)
 FORBIDDEN = {
-    ".git", ".gitmodules", ".codex", ".claude", ".agents", ".mcp.json", ".ae-workspace",
-    "agents.md", "agents.override.md", "claude.md", "claude.local.md",
+    ".git", ".gitmodules", ".codex", ".claude", ".agents", ".grok", ".mcp.json", ".ae-workspace",
+    "agents.md", "agents.override.md", "claude.md", "claude.local.md", "agent.md",
 }
 
 
