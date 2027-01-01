@@ -584,9 +584,12 @@ self-tests of that step before real use. Mocked tests do not prove such a change
 2. **Desired behaviour.** A Grok worker runs inspect and edit turns inside the same isolation as
    Codex and Claude: bubblewrap, a private credential mount, no credential exposure to the
    model's tools, restricted tools, and strict event validation.
-3. **Reason for deferral.** The installed Grok cannot meet that isolation. Restricted file tools
-   read outside the workspace. `strict` sandbox failed to start on the laptop. Official docs say
-   `strict` still reads `~/.grok`, where `auth.json` lives. Event lists are non-exhaustive.
+3. **Reason for deferral.** The installed Grok cannot meet that isolation. On the laptop,
+   restricted file tools read outside the workspace, and `strict` failed to start. On Babel
+   Linux with bubblewrap, `strict` starts and blocks a home file outside `~/.grok`. Tools still
+   read `~/.grok/auth.json`. A custom `deny` of `auth.json` hides the file and also stops Grok
+   from signing in. Outer bubblewrap with a private credential still lets tools read that
+   credential. Event lists are non-exhaustive.
 4. **Affected files and symbols.** `bin/ae` provider selection, `lib/worker/provider.py`,
    `lib/worker/workflow.py`, `lib/worker/protocol.py`, `config.example.sh`.
 5. **Proposed implementation.** Qualify a Linux Grok launch that hides the credential from tools,

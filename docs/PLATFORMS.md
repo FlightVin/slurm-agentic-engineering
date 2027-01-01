@@ -315,9 +315,10 @@ grok --permission-mode default
 ### Instruction files
 
 Grok loads every matching instruction file in a directory. In this harness that is `AGENTS.md`,
-`CLAUDE.md` and, on this case-insensitive Mac, `agent.md`. `@agent.md` in `CLAUDE.md` does not
-expand. Follow `AGENTS.md` for the role. If the full text of `agent.md` is not in context, read
-it. Linux loading of lowercase `agent.md` is unverified. The router rule covers that case.
+`CLAUDE.md` and, on this case-insensitive Mac, `agent.md`. On Babel Linux, trusted inspect
+loaded `AGENTS.md` and `CLAUDE.md` and did not load lowercase `agent.md`. `@agent.md` in
+`CLAUDE.md` does not expand. Follow `AGENTS.md` for the role. If the full text of `agent.md`
+is not in context, read it.
 
 Do not change `CLAUDE.md` for Grok. Claude Code still needs that file.
 

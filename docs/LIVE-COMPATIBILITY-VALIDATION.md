@@ -29,8 +29,8 @@ Run started on 2026-12-21 at 16:15 UTC. The baseline was upstream
 | D20 | Login-node Git, tmux, Python, Codex and SSH observed. | Qualify batch capabilities and approved outbound service before updating site-specific claims. |
 | D21 | Strict capacity mode reads static assignments. Other query paths retain the current config behavior. | Make the general query changes in a separately tested increment, including legacy shell config. |
 | D22 | `ae-capacity --strict` reports unknown on a failed query or invalid accounting. | Verify a valid and a failed read on the cluster before adopting it for studies. |
-| Grok orchestrator | Laptop inspect on 2026-12-31: Grok 2.0.31 loaded harness instructions, skills, reviewer agents and 66 Claude allow rules. | Interactive study, compaction restore, Linux `agent.md` load and watcher wake remain unverified. GPU checks stay due. CPU live checks were not run. |
-| D23 | `--provider grok` stops. Restricted Grok file tools read a canary outside the workspace. `grok --sandbox strict` failed to start on this Mac. Docs say `strict` still reads `~/.grok`. | Qualify isolation on Linux with bubblewrap before enabling a Grok worker. GPU checks stay due. |
+| Grok orchestrator | Laptop inspect loaded harness instructions, skills, reviewer agents and 66 Claude allow rules. Babel trusted inspect loaded `AGENTS.md` and `CLAUDE.md` and did not load lowercase `agent.md`. | Interactive study, compaction restore and watcher wake remain unverified. The CPU fixture passed. GPU fixtures did not start. |
+| D23 | `--provider grok` stops before ssh. Babel Linux `strict` starts, but tools still read `~/.grok/auth.json`. Deny of that file stops sign-in. | Keep `--provider grok` stopped. Do not ship a weaker worker. |
 
 ## Local and Babel evidence
 
@@ -306,3 +306,47 @@ allocation remained pending through their bounded wait. Both were cancelled and
 reconciled. The release reconciled all 32 owned jobs to terminal accounting and
 confirmed removal of all 23 owned remote fixture roots. Exact job records and
 private paths stay outside Git.
+
+## 2026-12-31 Grok Build qualification
+
+This run used branch `grok-support` after the Grok orchestrator and fail-closed
+worker commits. It used disposable fixtures only. It started no study workspace.
+The owner allowed at most two GPUs for testing. Exact job IDs, node names and
+private paths stay outside Git.
+
+### Isolation and instruction loading
+
+Babel login node `login4` ran Linux, bubblewrap 0.6.3 and Grok 1.0.122.
+`--sandbox strict` started. Tools could not read a home canary outside `~/.grok`.
+Tools could read a dummy file in `~/.grok` and could read `auth.json`. A custom
+`deny` hid a dummy credential file from tools. Deny of `auth.json` made Grok
+report that it was not signed in. Outer bubblewrap with a private credential
+still let tools read that credential under `strict`. `--provider grok` stays
+stopped.
+
+Trusted inspect in a disposable Linux directory loaded `AGENTS.md` and
+`CLAUDE.md`. It did not load lowercase `agent.md`. The disposable trust grant
+was removed after the check.
+
+### Live fixtures
+
+The first CPU fixture used login-node `/tmp`. That directory is node-local.
+The job failed with exit 127 and allocated no GPU. The fixture was reconciled
+and removed.
+
+A later CPU fixture on the shared home filesystem completed. The held request
+used `preempt` and `preempt_cpu_qos`, one CPU, and no GPU. The payload wrote
+`cpu.ok` with value 45. Accounting showed no GPU. The fixture was reconciled
+and removed.
+
+Two one-GPU `preempt`/`preempt_qos` fixtures stayed pending and reached their
+deadlines. Neither allocated a GPU. Both were reconciled and removed. A pending
+one-GPU fixture from the failed `/tmp` attempt was cancelled before release to
+compute. No GPU workload ran.
+
+The shipped `ae-smoke` self-tests need a workspace. This run did not create one.
+Engine commits keep the trailer `Babel-self-tests: due`.
+
+The offline suites passed after the launch-refuse commit, with one pre-existing
+`tomllib` skip. `bash tests/check-offline-phase.sh` still reports engine drift
+since `58e81aa`. That base was not moved.

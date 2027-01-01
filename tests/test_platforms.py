@@ -326,7 +326,7 @@ class GrokCompatibility(unittest.TestCase):
         self.assertIn("Grok Build", host)
         plat = " ".join(read("docs/PLATFORMS.md").split())
         for phrase in ("grok --permission-mode default", ".claude/settings.json", "66 allow rules",
-                       "attended mode", "Linux loading of lowercase `agent.md` is unverified",
+                       "attended mode", "did not load lowercase `agent.md`",
                        "Do not add a `.grok/` copy of the contract"):
             self.assertIn(phrase, plat)
         self.assertIn("Grok Build", read("procedures/monitoring.md"))

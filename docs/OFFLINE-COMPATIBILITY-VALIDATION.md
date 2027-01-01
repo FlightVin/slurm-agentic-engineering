@@ -240,7 +240,7 @@ Checked on this laptop with Grok 2.0.31:
 | skills | inspect listed `ae-session`, `ae-monitor`, `ae-handover`, `harness-maintenance` | verified |
 | reviewer agents | inspect listed `harness-reviewer` and `research-reviewer` | verified from `.claude/agents/` |
 | background wake | `sleep 20; echo done` finished; no mid-turn wake was observed | unverified; attended mode |
-| Linux load of lowercase `agent.md` | not run | unverified |
+| Linux load of lowercase `agent.md` | Babel trusted inspect loaded `AGENTS.md` and `CLAUDE.md` only | verified absent; the router says to read `agent.md` |
 | compaction restore of project instructions | not run | unverified |
 | `.agents/agents/` discovery | inspect named the Claude copies | unverified |
 
