@@ -30,8 +30,14 @@ CLAUDE_KEY = f"{HOME}/.claude/api-key"
 GROK_HOME = f"{HOME}/.grok"
 GROK_TOKEN_PATH = f"{HOME}/.ae-grok-relay-token"
 GROK_TOKEN_ENV = "AE_GROK_RELAY_TOKEN"
-GROK_MODEL = "grok-4.5"
+GROK_MODEL = "grok-4.7"
 GROK_CATALOG = "ae-worker"
+GROK_CONTEXT = {
+    "grok-4.7": 500_000,
+    "grok-4.7-latest": 500_000,
+    "grok-4.5": 500_000,
+}
+GROK_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", re.ASCII)
 GROK_INSPECT_TOOLS = ("read_file", "grep", "list_dir", "glob")
 GROK_EDIT_TOOLS = ("search_replace", "write")
 GROK_DENIED_TOOLS = (
@@ -59,7 +65,7 @@ model = "{model}"
 base_url = "http://127.0.0.1:{port}/v1"
 env_key = "{env_key}"
 api_backend = "chat_completions"
-context_window = 128000
+context_window = {context_window}
 
 [compat.claude]
 skills = false
@@ -217,14 +223,21 @@ def grok_tools(mode):
     return tools
 
 
-def start_relay(auth_file, token):
+def grok_model(name=None):
+    model = GROK_MODEL if name in (None, "") else name
+    if not isinstance(model, str) or not GROK_MODEL_NAME.fullmatch(model) or model not in GROK_CONTEXT:
+        raise ProviderError("Grok worker model is invalid")
+    return model
+
+
+def start_relay(auth_file, token, model):
     token_r, token_w = os.pipe()
     ready_r, ready_w = os.pipe()
     relay = Path(__file__).resolve().with_name("relay.py")
     proc = subprocess.Popen(
         [sys.executable, "-E", "-s", "-B", str(relay), "--auth-file", auth_file,
-         "--token-fd", str(token_r), "--ready-fd", str(ready_w), "--model", GROK_MODEL],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+         "--token-fd", str(token_r), "--ready-fd", str(ready_w), "--model", model],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         pass_fds=(token_r, ready_w), start_new_session=True,
         env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
     os.close(token_r)
@@ -267,11 +280,13 @@ def grok_runtime(attempt_dir, worktree, manifest):
     token = secrets.token_hex(32)
     grok_home = Path(attempt_dir) / "grok-home"
     grok_home.mkdir(mode=0o700)
-    relay, port = start_relay(manifest["auth_file"], token)
+    model = grok_model(manifest.get("model"))
+    relay, port = start_relay(manifest["auth_file"], token, model)
     try:
         config = grok_home / "config.toml"
-        config.write_text(GROK_CONFIG.format(catalog=GROK_CATALOG, model=GROK_MODEL, port=port,
-                                             env_key=GROK_TOKEN_ENV), encoding="utf-8")
+        config.write_text(GROK_CONFIG.format(catalog=GROK_CATALOG, model=model, port=port,
+                                             env_key=GROK_TOKEN_ENV,
+                                             context_window=GROK_CONTEXT[model]), encoding="utf-8")
         config.chmod(0o600)
         with tempfile.TemporaryFile() as token_file:
             token_file.write(token.encode("ascii") + b"\n")
@@ -280,6 +295,7 @@ def grok_runtime(attempt_dir, worktree, manifest):
                       "--ro-bind-data", str(token_file.fileno()), GROK_TOKEN_PATH,
                       "--setenv", "GROK_HOME", GROK_HOME,
                       "--setenv", "GROK_DISABLE_AUTOUPDATER", "1",
+                      "--setenv", "GROK_FOLDER_TRUST", "1",
                       "--setenv", "GROK_MEMORY", "0",
                       "--setenv", "DISABLE_TELEMETRY", "1",
                       "--setenv", "PATH", "/ae:/usr/bin:/bin",
@@ -305,8 +321,6 @@ def grok_runtime(attempt_dir, worktree, manifest):
             yield prefix, args, probes, (token_file.fileno(),), frozenset(tools), alive
     finally:
         stop_group(relay)
-        if relay.stderr:
-            relay.stderr.close()
 
 
 @contextmanager

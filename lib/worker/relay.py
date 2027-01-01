@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import signal
+import socket
 import ssl
 import stat
 import sys
@@ -18,6 +19,7 @@ UPSTREAM_HOST = "api.x.ai"
 UPSTREAM_PORT = 443
 ALLOWED = {("GET", "/v1/models"), ("POST", "/v1/chat/completions")}
 REQUEST_LIMIT = 8 * 1024 * 1024
+IDLE_TIMEOUT = 30
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
        "te", "trailers", "transfer-encoding", "upgrade", "host", "authorization",
        "content-length"}
@@ -79,6 +81,7 @@ class Relay(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = IDLE_TIMEOUT
 
     def log_message(self, _format, *_args):
         return
@@ -120,7 +123,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         offered = self.headers.get("Authorization", "")
         expected = "Bearer " + self.server.token
-        if not hmac.compare_digest(offered, expected):
+        try:
+            offered_bytes = offered.encode("latin-1")
+            expected_bytes = expected.encode("ascii")
+        except UnicodeError:
+            self.refuse(401)
+            return
+        if not hmac.compare_digest(offered_bytes, expected_bytes):
             self.refuse(401)
             return
         path = urlsplit(self.path).path
@@ -173,6 +182,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.refuse(502)
             return
+        headers_sent = False
         try:
             connection.request(self.command, path, body=body or None, headers=headers)
             response = connection.getresponse()
@@ -182,12 +192,22 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_header(key, value)
             self.send_header("Connection", "close")
             self.end_headers()
+            headers_sent = True
             while True:
-                chunk = response.read(65_536)
+                chunk = response.read1(65_536)
                 if not chunk:
                     break
                 self.wfile.write(chunk)
+                self.wfile.flush()
         except (OSError, http.client.HTTPException, ssl.SSLError):
+            if headers_sent:
+                # A second status line would land in the body. Close instead.
+                self.close_connection = True
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                return
             if not self.wfile.closed:
                 try:
                     self.refuse(502)
@@ -203,15 +223,14 @@ def serve(auth_file, token, model, ready_fd, upstream):
     host, port = server.server_address
     if host != "127.0.0.1":
         raise RelayError("relay must listen on loopback")
-    os.write(ready_fd, json.dumps({"port": port}).encode("ascii") + b"\n")
-    os.close(ready_fd)
-
     def stop(_signum, _frame):
         # shutdown() waits for serve_forever, so it cannot run in this thread.
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    os.write(ready_fd, json.dumps({"port": port}).encode("ascii") + b"\n")
+    os.close(ready_fd)
     try:
         server.serve_forever(poll_interval=0.2)
     finally:

@@ -1940,6 +1940,16 @@ cmd_launch() {
             grok) auth_file="${AE_GROK_WORKER_AUTH_FILE:-$auth_file}";;
         esac
         [ -n "$auth_file" ] || die "set the remote credential file for the $provider worker"
+        grok_model=""
+        if [ "$provider" = grok ]; then
+            grok_model="${AE_GROK_WORKER_MODEL:-grok-4.7}"
+            [[ "$grok_model" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] \
+                || die "AE_GROK_WORKER_MODEL is invalid"
+            case "$grok_model" in
+                grok-4.7|grok-4.7-latest|grok-4.5) ;;
+                *) die "AE_GROK_WORKER_MODEL is not a supported Grok worker model";;
+            esac
+        fi
     else
         worker_has_attempt "$id" && die "investigation $id uses a scoped worker; specify its provider"
         [ -n "${AE_AGENT_CMD:-}" ] || die "select a scoped worker with --provider codex, --provider claude or --provider grok (see procedures/tinkers.md)"
@@ -1970,8 +1980,11 @@ cmd_launch() {
             [ -z "$root" ] || excludes+=(--exclude "$root")
         done < <(ws_top_roots)
         [ "$retry" = 0 ] || retry_flag=(--retry)
+        local model_flag=()
+        [ "$provider" != grok ] || model_flag=(--model "$grok_model")
         worker_command launch "$id" --job "$j" --brief "$brief" --provider "$provider" \
             --auth-file "$auth_file" --provider-bin "${AE_WORKER_BIN:-}" \
+            ${model_flag[@]+"${model_flag[@]}"} \
             --account "${AE_DBG_ACCOUNT:-}" --node "${AE_DBG_NODE:-}" \
             --route "$AE_DBG_CPU_NAME" "$AE_PARTITION" "$AE_QOS_CPU" \
             --route "$AE_DBG_NAME" "$AE_PARTITION" "$AE_QOS_GPU" \

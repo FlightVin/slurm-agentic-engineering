@@ -4,7 +4,7 @@ This harness lets an AI agent on your laptop run a research study on **CMU Babel
 be **OpenAI Codex**, **Claude Code**, **Google Antigravity** or **Grok Build**
 ([`docs/PLATFORMS.md`](docs/PLATFORMS.md)).
 The agent plans the work, submits Slurm jobs pinned to a commit, gives code changes to tinkers
-(Codex or Claude Code agents on compute nodes), brings small results home, and keeps the scientific state
+(Codex, Claude Code or Grok agents on compute nodes), brings small results home, and keeps the scientific state
 in a few short documents. Slurm stays the only source of truth for job status.
 
 It ships tuned for Babel: the config template and the cluster card hold Babel's measured pools,
@@ -93,8 +93,8 @@ Codex, Antigravity or Grok Build, first install the host `AGENTS.md` (`docs/PLAT
    non-preemptible pool, `normal`. `ae doctor` checks this.
 4. **Tools.** Laptop: bash, git, ssh, rsync, python3 ≥ 3.8, and one agent platform: the Codex
    CLI, Claude Code, Antigravity or Grok Build. Babel: git (≥ 2.35, for the sparse pinned worktrees; Babel
-   has 2.52) and tmux are already installed. Install Claude Code under your Babel home only if
-   you want tinkers: tinkers are Claude Code whichever platform runs on the laptop.
+   has 2.52) and tmux are already installed. Install the compute-side client for the tinker
+   you select: Claude Code, Codex or Grok. The default tinker remains Claude Code.
 
 ## Permissions
 

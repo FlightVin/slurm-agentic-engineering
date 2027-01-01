@@ -13,8 +13,8 @@ The agent's rules are in `agent.md` and `procedures/`; the design is in `ARCHITE
 - **entry point**: the file a platform reads at start: `AGENTS.md` (Codex, Antigravity, Grok
   Build) or `CLAUDE.md` (Claude Code). Both lead to `agent.md`. Grok Build also loads
   `CLAUDE.md`.
-- **tinker**: a compute-side Claude agent that changes code on its own branch (`inv-<name>/<id>` by default).
-  It is Claude Code whichever platform runs the orchestrator.
+- **tinker**: a compute-side agent that changes code on its own branch (`inv-<name>/<id>` by default).
+  Select Codex, Claude Code or Grok with `--provider`. The default remains Claude Code.
 - **standby**: a long-running placeholder job that holds a node, so a tinker or check can start at
   once (`AE_DBG_*` settings).
 - **pool**: a partition + QOS pair: `preempt`/`preempt_qos`, `general`/`normal`, and CPU-only
@@ -151,10 +151,12 @@ the harness, so a pull never touches research state.
    (≤ 20 MB per experiment) and appends to `logs/FINDINGS.md`. It records the job ID, so a rerun
    with the same code and recipe is harvested again.
 
-**Code changes on compute go through tinkers.** `ae tinker <id> < brief.md` starts a tinker on a
-standby node, on branch `<AE_INV_PREFIX>/<id>`. The tinker cannot run `sbatch`, push to
-`AE_BRANCH`, force-push, run `rm -rf`, or use ssh. Read its result with `ae report <id>`; merge it
-with `ae accept <id>`. A tinker needs a RUNNING standby: start one with `ae pool <tier>`, pass
+**Code changes on compute go through tinkers.** Start a tinker with
+`ae tinker <id> --provider codex < brief.md`, `--provider claude`, or `--provider grok`.
+The default remains Claude Code. The tinker works on a standby node, on branch
+`<AE_INV_PREFIX>/<id>`. A scoped tinker cannot submit jobs, push to `AE_BRANCH`,
+force-push, or use ssh. Read its result with `ae report <id>`. Merge it with
+`ae accept <id>`. A tinker needs a RUNNING standby: start one with `ae pool <tier>`, pass
 `--jobid <J>` to reuse an allocation you hold, or pass `--topup` (it fills the requested tier
 only, up to `AE_DBG_*_POOL`; if the new standby has not started yet, run the command again).
 
@@ -205,6 +207,8 @@ checkpoints there.
 | `AE_MAX_GPUS_PER_USER`, `AE_MAX_SUBMIT` | no | 24, 100 (`preempt_qos`) |
 | `AE_HARVEST_MAX_KB` | no | per-experiment harvest cap, 20480 (20 MB) |
 | `AE_AGENT_CMD` | no | tinker agent command (default `claude --permission-mode acceptEdits`) |
+| `AE_GROK_WORKER_AUTH_FILE` | for Grok | dedicated xAI API key file on compute; do not use `~/.grok/auth.json` |
+| `AE_GROK_WORKER_MODEL` | no | Grok worker model (default `grok-4.7`) |
 
 `<name>` is the workspace path inside the host repository without `research/` (`/` becomes
 `-`); `<hash>` is 6 hex digits of its absolute path. When the name loses characters (spaces,
@@ -227,8 +231,8 @@ ae status [--brief|--changed] | logs <expid> [n] [--width W] [--bytes B] [--full
 ae harvest [expid] | harvest <expid> --never-ran | ack <expid>... -m "<reason>"
 ae wait <expid> [s] | cancel <expid> | prune [--yes]
 ae slurm <squeue|sacct|sinfo|sprio|sstat|show> [args] | slurm <cancel|hold|release|requeue|requeuehold|update> <jobid> ...
-ae tinker <id> [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md
-ae investigate <id> [question] | launch <id> [--gpu|--gen] [--jobid J] [--topup] | report <id> [--full] | accept <id> [--expected-head SHA]
+ae tinker <id> [--provider codex|claude|grok] [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md
+ae investigate <id> [question] | launch <id> [--provider codex|claude|grok] [--gpu|--gen] [--jobid J] [--topup] | report <id> [--full] | accept <id> [--expected-head SHA]
 ae-watch -w <ws> [--once] [--suppress-done RE] [--when-complete RE:N:LABEL] [--max-errors N]
 ae-capacity -w <ws> [hours] | ae-topup -w <ws> <queue-file> [interval]
 ```
@@ -281,14 +285,15 @@ condition and procedure before acting. When `owner_intent_required` is true or a
 
 ## Known limits
 
-- The tinker allowlist matches only the first word of a command (Claude Code permission rules).
+- The legacy Claude tinker allowlist matches only the first word of a command (Claude Code permission rules).
   Tests need `env …` and `python …`, so both are allowed. The allowlist therefore guards against
   mistakes, not against a hostile agent. Deny rules cover the dangerous direct forms.
+  Scoped Codex, Claude and Grok workers use a different tool scope.
 - `part=auto` uses `sbatch --test-only` estimates. They break a tie; they do not promise a start time.
 - `AE_HOME` and `-w` select a workspace for one command. Nothing remembers the choice between
   commands: pass it every time.
 - `ae-watch` sees a job that is requeued after it had finished and ends again within one check
   interval only at its next full check (every tenth).
-- Codex and Antigravity run the orchestrator only (offline-checked, not yet qualified on the
-  cluster). Codex has no documented wake-up when a background command exits: watch in attended
-  mode. Tinkers are Claude Code only (`docs/PLATFORMS.md`, "Not supported yet").
+- Codex has no documented wake-up when a background command exits: watch in attended
+  mode. Antigravity still runs the orchestrator only. Its compute tinker remains deferred
+  (`docs/PLATFORMS.md`, "Not supported yet"). Scoped tinkers can use Codex, Claude Code or Grok.

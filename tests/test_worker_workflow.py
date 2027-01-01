@@ -183,6 +183,7 @@ class GitFixture(unittest.TestCase):
             workflow.launch(args, endpoint, "/fixture/server")
         manifest = json.loads(uploaded["manifest.json"])
         self.assertEqual(manifest["provider"], "grok")
+        self.assertEqual(manifest["model"], "grok-4.7")
         self.assertIn("relay.py", uploaded)
 
     def test_checkpoint_preserves_staging_worktree_and_local_only_commits(self):

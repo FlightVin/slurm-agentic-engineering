@@ -95,6 +95,13 @@ def launch(args, endpoint, server):
         raise ValueError("scoped workers require a supported provider and absolute remote AE_WORKER_AUTH_FILE")
     if args.provider_bin and not Path(args.provider_bin).is_absolute():
         raise ValueError("AE_WORKER_BIN must be an absolute remote executable path")
+    model = ""
+    if args.provider == "grok":
+        from provider import ProviderError, grok_model
+        try:
+            model = grok_model(getattr(args, "model", "") or None)
+        except ProviderError as error:
+            raise ValueError(str(error)) from error
     base = fetch_tip(args.repo, args.remote, args.branch)
     destination, fingerprint = destination_for(args.repo, args.remote)
     if remote_sha(args.repo, destination, args.branch) != base:
@@ -119,6 +126,8 @@ def launch(args, endpoint, server):
         "provider": args.provider, "auth_file": args.auth_file, "provider_bin": args.provider_bin,
         "mode": plan["mode"], "timeout_seconds": plan["timeout_seconds"], "created": int(time.time()),
     }
+    if model:
+        manifest["model"] = model
     remote_dir = f"{endpoint.root}/worker-v2/{args.id}/{attempt}"
     endpoint.shell("umask 077; " + shlex.join(["mkdir", "--", remote_dir]))
     with tempfile.TemporaryDirectory(prefix="ae-worker.") as temp:
@@ -292,6 +301,7 @@ def main():
     parser.add_argument("--provider")
     parser.add_argument("--auth-file", default="")
     parser.add_argument("--provider-bin", default="")
+    parser.add_argument("--model", default="")
     parser.add_argument("--account", default="")
     parser.add_argument("--node", default="")
     parser.add_argument("--job", type=int)

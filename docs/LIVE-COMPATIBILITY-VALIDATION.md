@@ -31,6 +31,7 @@ Run started on 2026-12-21 at 16:15 UTC. The baseline was upstream
 | D22 | `ae-capacity --strict` reports unknown on a failed query or invalid accounting. | Verify a valid and a failed read on the cluster before adopting it for studies. |
 | Grok orchestrator | Laptop inspect loaded harness instructions, skills, reviewer agents and 66 Claude allow rules. Babel trusted inspect loaded `AGENTS.md` and `CLAUDE.md` and did not load lowercase `agent.md`. | Interactive study, compaction restore and watcher wake remain unverified. The CPU fixture passed. GPU fixtures did not start. |
 | D23 | `--provider grok` runs inspect and edit. A relay keeps the real key outside the namespace. CPU and GPU live checks passed inspect, edit and isolation. | GPU devices inside the worker sandbox remain unqualified. |
+| Grok worker follow-up | Relay streams with `read1`. The default model is `grok-4.7`. A disposable production path completed. Untrusted inspect loaded no project canaries. | Sandbox `grok inspect` exited 1 with no output. GPU devices inside the worker sandbox remain unqualified. |
 
 ## Local and Babel evidence
 
@@ -398,3 +399,34 @@ accepted when the advertised tools stay inside the allowlist.
 After those checks, the three production stops were removed. `--provider grok`
 now starts the relay worker. Set `AE_GROK_WORKER_AUTH_FILE` to the absolute
 path of the dedicated key file. Do not use `~/.grok/auth.json`.
+
+## 2027-01-01 Grok worker follow-up
+
+This run used branch `grok-worker-fixes`. It started no study workspace.
+CPU jobs used `preempt`/`preempt_cpu_qos`, at most two at once, 4 CPUs and
+10 minutes each. No GPU was requested. Exact job IDs, node names and private
+paths stay outside Git.
+
+The production path ran in a disposable workspace. `ae tinker --provider grok`
+completed one edit. The attempt manifest recorded model `grok-4.7`. The runtime
+config set `context_window = 500000` and `api_backend = "chat_completions"`.
+The verifier accepted the change from `41` to `42`. `ae checkpoint` published
+the verified commit. `ae accept` moved that commit onto the disposable branch
+and remote. The real API key appeared in no checked attempt file.
+
+A later CPU standby ran the model and instruction checks. The allocation used
+4 CPUs, no GPU, and a 10-minute limit. `GET /v1/models` listed `grok-4.7`.
+A required `ping` tool call returned HTTP 200 and `finish_reason` `tool_calls`.
+The response model was `grok-4.7`.
+
+The test worktree contained `AGENTS.md`, `CLAUDE.md` and `.grok/rules/canary.md`.
+Each file held a canary instruction. Babel Grok 1.0.122, with a fresh home and
+no folder trust, reported `projectTrusted` false and loaded no project
+instructions. A trusted inspect of the same tree listed those three files.
+A sandbox turn replied `NONE` and emitted no canary string. The turn used
+`grok-4.7`. Git state of the test worktree did not change. No instruction block
+was required.
+
+Sandbox `grok inspect` exited 1 with empty output. The instruction proof used
+host inspect and the sandbox turn. Peak GPUs used: 0. The standby was released
+when the checks ended.

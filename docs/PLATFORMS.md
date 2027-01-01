@@ -6,7 +6,7 @@ monitoring, recovery, switching platforms, and what each platform cannot do yet.
 
 The [live compatibility record](LIVE-COMPATIBILITY-VALIDATION.md) documents the latest
 Codex CLI and Babel fixture qualification. A supervised synthetic Codex worker ran on
-Babel. Production tinker setup still uses Claude Code. Check the live record and
+Babel. Scoped tinkers can use Codex, Claude Code or Grok. The default remains Claude Code. Check the live record and
 [offline acceptance checklist](OFFLINE-COMPATIBILITY-VALIDATION.md#8-manual-vendor-runtime-acceptance-checks)
 for the outstanding interactive and cross-vendor tests.
 
@@ -272,7 +272,7 @@ says (<https://antigravity.google/docs/>).
 Claude Code works as before: `cd <host>/slurm-agentic-engineering && claude`, the harness's
 `.claude/settings.json` pre-approves the `ae` commands and the named offline tests, and
 `templates/host-settings.local.json` serves a host-root start (`README.md`, "Permissions"). The
-scoped Tinker workflow supports both Codex and Claude Code (see `procedures/tinkers.md`).
+scoped Tinker workflow supports Codex, Claude Code and Grok (see `procedures/tinkers.md`).
 
 New, and additive: the reviewer agents `research-reviewer` and `harness-reviewer` in
 `.claude/agents/`. They may use only Read, Grep and Glob, and they set `omitClaudeMd: true`, so
@@ -361,6 +361,7 @@ asks.
 `--provider grok` runs a scoped inspect or edit turn.
 The worker uses a relay. The relay reads a dedicated xAI API key from
 `AE_GROK_WORKER_AUTH_FILE`. Grok runs in bubblewrap with a temporary token.
+`AE_GROK_WORKER_MODEL` selects the model. The default is `grok-4.7`.
 Do not use `~/.grok/auth.json` or a subscription session token.
 Inspect allows read and search tools. Edit also allows file writes.
 Shell, web, MCP, subagents, plugins, hooks and memory stay off.
@@ -490,8 +491,8 @@ owner names it.
 
 ## Not supported yet
 
-- Codex or Antigravity as the compute tinker. `ae tinker` starts Claude Code
-  (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, items D2 and D3).
+- Antigravity as the compute tinker
+  (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, item D3).
 - A qualified automatic wake-up of a Codex session, a Grok Build session, or an Antigravity App
   or IDE session, when a watcher exits. Attended mode replaces it (item D9).
 - Hooks, MCP servers, Codex rules and project configuration files: none is needed, and none is

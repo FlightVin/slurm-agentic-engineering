@@ -23,7 +23,7 @@ import relay
 
 PLANTED = "xai-planted-fake-key-do-not-leak"
 TOKEN = "attempt-token-value"
-MODEL = "grok-4.5"
+MODEL = "grok-4.7"
 
 
 class FakeUpstream(BaseHTTPRequestHandler):
@@ -202,6 +202,173 @@ class RelayTest(unittest.TestCase):
         self.assertNotIn(PLANTED.encode(), stdout + stderr + ready)
         self.assertNotIn(TOKEN.encode(), stdout + stderr)
 
+    def test_cli_stops_cleanly_fifty_times(self):
+        source = (ROOT / "lib" / "worker" / "relay.py").read_text()
+        ready_at = source.index("os.write(ready_fd")
+        handler_at = source.index("signal.signal(signal.SIGTERM, stop)")
+        self.assertLess(handler_at, ready_at)
+        for _ in range(50):
+            token_r, token_w = os.pipe()
+            ready_r, ready_w = os.pipe()
+            proc = subprocess.Popen(
+                [sys.executable, "-E", "-s", "-B", str(ROOT / "lib" / "worker" / "relay.py"),
+                 "--auth-file", str(self.key), "--token-fd", str(token_r),
+                 "--ready-fd", str(ready_w), "--model", MODEL],
+                pass_fds=(token_r, ready_w), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            os.close(token_r)
+            os.close(ready_w)
+            os.write(token_w, TOKEN.encode() + b"\n")
+            os.close(token_w)
+            ready = os.read(ready_r, 128)
+            os.close(ready_r)
+            self.assertIn(b'"port":', ready)
+            proc.send_signal(signal.SIGTERM)
+            stdout, stderr = proc.communicate(timeout=5)
+            self.assertEqual(proc.returncode, 0, stderr)
+            self.assertNotIn(PLANTED.encode(), stdout + stderr + ready)
+
+    def test_non_ascii_authorization_returns_401_without_a_traceback(self):
+        import socket
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        sock.sendall(b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer caf\xe9\r\n\r\n")
+        data = b""
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        sock.close()
+        self.assertTrue(data.startswith(b"HTTP/1.1 401"))
+        self.assertNotIn(b"Traceback", data)
+        self.assertEqual(self.upstream.calls, [])
+
+    def test_idle_client_times_out(self):
+        import socket
+        old = relay.Handler.timeout
+        relay.Handler.timeout = 1
+        self.addCleanup(lambda: setattr(relay.Handler, "timeout", old))
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        began = time.monotonic()
+        sock.settimeout(4)
+        try:
+            leftover = sock.recv(16)
+        except socket.timeout:
+            leftover = b"still-open"
+        elapsed = time.monotonic() - began
+        sock.close()
+        self.assertEqual(leftover, b"")
+        self.assertLess(elapsed, 3.5)
+
+    def test_first_stream_event_arrives_before_upstream_finishes(self):
+        hold = threading.Event()
+        first = b'data: {"id":"first"}\n\n'
+        rest = b'data: {"id":"second"}\n\n'
+
+        class StreamUpstream(FakeUpstream):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                chunk = first
+                self.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
+                self.wfile.flush()
+                hold.wait(5)
+                chunk = rest
+                self.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), StreamUpstream)
+        upstream.calls = []
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(hold.set)
+        self.addCleanup(upstream.shutdown)
+        self.addCleanup(upstream.server_close)
+        host, port = upstream.server_address
+        streamed = start_relay(self.key, upstream=f"http://{host}:{port}")
+        self.addCleanup(streamed.shutdown)
+        self.addCleanup(streamed.server_close)
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", streamed.server_address[1], timeout=5)
+        body = json.dumps({"model": MODEL, "stream": True, "messages": []}).encode()
+        conn.request("POST", "/v1/chat/completions", body=body,
+                     headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"})
+        response = conn.getresponse()
+        self.assertEqual(response.status, 200)
+        began = time.monotonic()
+        got = b""
+        while b"first" not in got and time.monotonic() - began < 2:
+            piece = response.read1(65_536)
+            if not piece:
+                break
+            got += piece
+        self.assertIn(b"first", got)
+        self.assertNotIn(b"second", got)
+        self.assertFalse(hold.is_set())
+        hold.set()
+        rest_got = response.read()
+        conn.close()
+        self.assertIn(b"second", got + rest_got)
+
+    def test_upstream_failure_after_headers_closes_without_a_second_response(self):
+        class BrokenUpstream(FakeUpstream):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", "64")
+                self.end_headers()
+                self.wfile.write(b"data: partial\n\n")
+                self.wfile.flush()
+                self.close_connection = True
+                self.connection.close()
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), BrokenUpstream)
+        upstream.calls = []
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(upstream.shutdown)
+        self.addCleanup(upstream.server_close)
+        host, port = upstream.server_address
+        broken = start_relay(self.key, upstream=f"http://{host}:{port}")
+        self.addCleanup(broken.shutdown)
+        self.addCleanup(broken.server_close)
+        import socket
+        sock = socket.create_connection(("127.0.0.1", broken.server_address[1]), timeout=5)
+        payload = json.dumps({"model": MODEL, "stream": True, "messages": []}).encode()
+        sock.sendall(
+            b"POST /v1/chat/completions HTTP/1.1\r\n"
+            b"Host: 127.0.0.1\r\n"
+            + f"Authorization: Bearer {TOKEN}\r\n".encode()
+            + b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(payload)}\r\n\r\n".encode()
+            + payload
+        )
+        data = b""
+        sock.settimeout(5)
+        while True:
+            try:
+                chunk = sock.recv(4096)
+            except socket.timeout:
+                break
+            if not chunk:
+                break
+            data += chunk
+        sock.close()
+        self.assertIn(b"HTTP/1.1 200", data)
+        self.assertEqual(data.count(b"HTTP/1.1 "), 1)
+        self.assertNotIn(b"HTTP/1.1 502", data)
+
+    def test_start_relay_does_not_leave_stderr_undrained(self):
+        source = (ROOT / "lib" / "worker" / "provider.py").read_text()
+        self.assertIn("stderr=subprocess.DEVNULL", source)
+        self.assertNotIn("stderr=subprocess.PIPE", source.split("def start_relay", 1)[1].split("def grok_runtime", 1)[0])
+
 
 class FakeClientTest(unittest.TestCase):
     def setUp(self):
@@ -358,6 +525,12 @@ class RuntimeScopeTest(unittest.TestCase):
                     config = (root / "grok-home" / "config.toml").read_text()
                     self.assertIn("http://127.0.0.1:54321/v1", config)
                     self.assertIn(provider.GROK_TOKEN_ENV, config)
+                    self.assertIn('model = "grok-4.7"', config)
+                    self.assertIn("context_window = 500000", config)
+                    self.assertIn("api_backend = \"chat_completions\"", config)
+                    self.assertIn("GROK_FOLDER_TRUST", prefix)
+                    self.assertNotIn("--trust", args)
+                    self.assertNotIn("folder_trust", config)
                     self.assertNotIn(PLANTED, config)
                     token = os.read(fds[0], 128).decode().strip()
                     self.assertTrue(token)
@@ -368,6 +541,14 @@ class RuntimeScopeTest(unittest.TestCase):
         self.assertEqual(provider.grok_tools("inspect"), list(provider.GROK_INSPECT_TOOLS))
         self.assertNotIn("write", provider.grok_tools("inspect"))
         self.assertNotIn("run_terminal_cmd", provider.grok_tools("edit"))
+
+    def test_grok_model_defaults_and_rejects_unknown_names(self):
+        self.assertEqual(provider.grok_model(), "grok-4.7")
+        self.assertEqual(provider.grok_model("grok-4.5"), "grok-4.5")
+        with self.assertRaises(provider.ProviderError):
+            provider.grok_model("other-model")
+        with self.assertRaises(provider.ProviderError):
+            provider.grok_model("grok 4.7")
 
     def test_inspect_runtime_keeps_dontAsk(self):
         with tempfile.TemporaryDirectory() as name:

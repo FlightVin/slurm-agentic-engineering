@@ -44,21 +44,22 @@ for you (`procedures/first-run.md`).
    `ae submit ae-smoke-gen` for the general pool.
 
 ## 3. What command starts the orchestrator?
-Start one agent in `<repo>/slurm-agentic-engineering`: `claude` for Claude Code, or Codex or
-Antigravity with the command lines in `docs/PLATFORMS.md` ("Start"), which also explains their
-approvals and limits. Then say *"Resume the research workspace `research/<name>/`."* (or
-*"Create the research workspace `research/<name>/` from my specification `<file>`."* for a new
+Start one agent in `<repo>/slurm-agentic-engineering`: `claude` for Claude Code, or Codex,
+Antigravity or Grok Build with the command lines in `docs/PLATFORMS.md` ("Start"), which also
+explains their approvals and limits. Then say *"Resume the research workspace `research/<name>/`."*
+(or *"Create the research workspace `research/<name>/` from my specification `<file>`."* for a new
 one). There is no server. The harness's `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex,
-Antigravity) leads to `agent.md`, the short operating contract; the agent reads the procedures in
-`procedures/` only when an action needs them. Codex or Antigravity started in the project root
-needs the host `AGENTS.md` (`docs/PLATFORMS.md`, "Host-root start"). If you start Claude in the
-project root instead, either say "Read and follow `slurm-agentic-engineering/agent.md`" first,
-or give the project a `CLAUDE.md` that imports `agent.md`: `ae init` without `--no-claude-md`
-writes one. Commit it in the host repository: an untracked `CLAUDE.md` makes the tree dirty, and
-`ae submit` refuses a dirty tree. The session runs `ae -w <workspace> bootstrap` (read-only),
-reads what it lists (`logs/STATE.md`, `logs/CHECKLIST.md`, the newest handover, and the contract
-part of `project/PROJECT.md`), runs `ae status --brief`, and is ready to work. Add
-`slurm-agentic-engineering/bin` to `PATH`, or call `./slurm-agentic-engineering/bin/ae`.
+Antigravity, Grok Build) leads to `agent.md`, the short operating contract; the agent reads the
+procedures in `procedures/` only when an action needs them. Codex, Antigravity or Grok Build
+started in the project root needs the host `AGENTS.md` (`docs/PLATFORMS.md`, "Host-root start").
+If you start Claude in the project root instead, either say "Read and follow
+`slurm-agentic-engineering/agent.md`" first, or give the project a `CLAUDE.md` that imports
+`agent.md`: `ae init` without `--no-claude-md` writes one. Commit it in the host repository: an
+untracked `CLAUDE.md` makes the tree dirty, and `ae submit` refuses a dirty tree. The session
+runs `ae -w <workspace> bootstrap` (read-only), reads what it lists (`logs/STATE.md`,
+`logs/CHECKLIST.md`, the newest handover, and the contract part of `project/PROJECT.md`), runs
+`ae status --brief`, and is ready to work. Add `slurm-agentic-engineering/bin` to `PATH`, or
+call `./slurm-agentic-engineering/bin/ae`.
 
 ## 4. How do I specify a hypothesis/experiment?
 Tell Claude in plain words. It writes `artifacts/exp/<expid>.sh`:
@@ -77,10 +78,11 @@ ae tinker <id> < brief.md          # branch + brief + launch, one step
 ae tinker <id> --gpu < brief.md    # only if the work truly needs a GPU
 ```
 The brief (from `templates/inv.md`, saved in `artifacts/inv/<id>/brief.md`) states the Objective, the Scope, a **Do NOT** section, a
-Success criterion as an exact command, and the report format. The tinker receives the brief,
-`lib/tinker-bootstrap.md`, and a least-privilege allowlist. It can run tests and the git
-commands its allowlist names (commit, push to its own branch; not `fetch`, `merge` or `reset --hard`). It
-**cannot** submit jobs, push to the authoritative branch, force-push, run `rm -rf`, or ssh out.
+Success criterion as an exact command, and the report format. Select the compute client with
+`--provider codex`, `--provider claude` or `--provider grok`. The default remains Claude Code.
+A scoped tinker receives the brief and a private snapshot. It cannot submit jobs, push to the
+authoritative branch, force-push, or ssh out. An existing `AE_AGENT_CMD` keeps the legacy
+Claude Code launcher, its allowlist and its git commands.
 
 ## 6. How does validated code get promoted?
 ```

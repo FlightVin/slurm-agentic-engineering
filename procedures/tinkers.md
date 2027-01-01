@@ -4,7 +4,7 @@ Read this before preparing a brief or running `ae tinker`, `ae launch`, `ae repo
 `ae worker-stop`, `ae checkpoint`, or `ae accept`.
 
 A scoped Tinker works on one investigation inside a running workspace standby.
-Select Codex or Claude Code. `--provider grok` is also available.
+Select Codex or Claude Code, or Grok.
 The laptop keeps its Git credentials and publishes the verified changes for
 review. The study owner retains approval over research operations and
 acceptance.
@@ -41,6 +41,8 @@ acceptance.
    `AE_WORKER_AUTH_FILE` is a common fallback. `AE_GROK_WORKER_AUTH_FILE` must
    name a dedicated xAI API key file. Do not use `~/.grok/auth.json` or a
    session token. The Grok relay reads that key outside the namespace.
+   `AE_GROK_WORKER_MODEL` selects the Grok worker model. The default is
+   `grok-4.7`.
    Codex and Claude mount only their own file.
    Use dedicated provider credentials when available. Avoid placing credentials
    in the repository or brief.
