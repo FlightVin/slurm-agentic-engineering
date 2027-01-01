@@ -414,6 +414,27 @@ out=$(AE_WORKER_AUTH_FILE=/shared/key "$AE" -w research/ws1 launch ts --provider
 expect "a Grok worker never uses the shared credential file" '[ $rc -ne 0 ] && grep -q "set AE_GROK_WORKER_AUTH_FILE" <<<"$out"'
 out=$(AE_GROK_WORKER_AUTH_FILE=/own/key AE_GROK_WORKER_MODEL=grok-5 "$AE" -w research/ws1 launch ts --provider grok --jobid 4242 2>&1); rc=$?
 expect "an unsupported Grok model stops the launch" '[ $rc -ne 0 ] && grep -q "not a supported Grok worker model" <<<"$out"'
+out=$(AE_GROK_WORKER_AUTH_FILE=/own/key AE_GROK_WORKER_EFFORT=max "$AE" -w research/ws1 launch ts --provider grok --jobid 4242 2>&1); rc=$?
+expect "an unsupported Grok effort stops the launch" '[ $rc -ne 0 ] && grep -q "AE_GROK_WORKER_EFFORT must be" <<<"$out"'
+mkdir -p "$T/wargs"; cat > "$T/wargs/python3" <<EOF
+#!/bin/sh
+case "\$*" in *workflow.py*) printf '%s\n' "\$*" > "$T/wargs/out"; exit 0;; esac
+exec $(command -v python3) "\$@"
+EOF
+chmod +x "$T/wargs/python3"
+wargs() { rm -f "$T/wargs/out"; env PATH="$T/wargs:$PATH" AE_GROK_WORKER_AUTH_FILE=/own/key AE_WORKER_AUTH_FILE=/shared/key "$@" >/dev/null 2>&1; cat "$T/wargs/out" 2>/dev/null; }
+out=$(wargs AE_GROK_WORKER_BIN=/pin/grok AE_WORKER_BIN=/shared/bin AE_GROK_WORKER_EFFORT=low "$AE" -w research/ws1 launch ts --provider grok --jobid 4242)
+expect "a Grok worker prefers AE_GROK_WORKER_BIN and passes its effort" 'grep -q -- "--provider-bin /pin/grok --model grok-4.7 --effort low " <<<"$out"'
+out=$(wargs AE_WORKER_BIN=/shared/bin "$AE" -w research/ws1 launch ts --provider grok --jobid 4242)
+expect "a Grok worker falls back to AE_WORKER_BIN" 'grep -q -- "--provider-bin /shared/bin --model grok-4.7 --effort high " <<<"$out"'
+for other in codex claude; do
+    out=$(wargs AE_GROK_WORKER_BIN=/pin/grok AE_WORKER_BIN=/shared/bin AE_GROK_WORKER_EFFORT=bogus "$AE" -w research/ws1 launch ts --provider $other --jobid 4242)
+    expect "a $other worker ignores the Grok settings" 'grep -q -- "--provider-bin /shared/bin --account" <<<"$out"'
+done
+out=$("$AE" -w research/ws1 doctor 2>&1)
+expect "doctor has no Grok section without Grok settings" 'grep -q "== capacity ==" <<<"$out" && ! grep -q "grok worker" <<<"$out"'
+out=$(AE_GROK_WORKER_AUTH_FILE=/own/missing-key AE_GROK_WORKER_BIN=/pin/missing-grok "$AE" -w research/ws1 doctor 2>&1); rc=$?
+expect "doctor checks a configured Grok worker" '[ $rc -eq 0 ] && grep -q "== grok worker ==" <<<"$out" && grep -q "grok worker: NOT READY" <<<"$out"'
 out=$("$AE" -w research/ws1 launch ts --provider codex --jobid 4242 2>&1); rc=$?
 expect "a Codex worker keeps its credential message" '[ $rc -ne 0 ] && grep -q "set the remote credential file for the codex worker" <<<"$out"'
 rm -f "$I/ts/worker.json"

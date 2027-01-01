@@ -1052,6 +1052,18 @@ cmd_doctor() {
     info "standby cpu:    $(n_standby "$AE_DBG_CPU_NAME") / $AE_DBG_CPU_POOL   (default tinkering tier)"
     info "standby gpu:    $(n_standby "$AE_DBG_NAME") / $AE_DBG_POOL"
     has_gen && info "standby gen:    $(n_standby "$AE_DBG_GEN_NAME") / $AE_DBG_GEN_POOL"
+    # Only workspaces that configure a Grok worker get this section.
+    if [ -n "${AE_GROK_WORKER_AUTH_FILE:-}" ] || [ "${AE_WORKER_PROVIDER:-}" = grok ]; then
+        echo "== grok worker =="
+        local gbin="${AE_GROK_WORKER_BIN:-}" gsrc=AE_GROK_WORKER_BIN gjob
+        if [ -z "$gbin" ]; then gbin="${AE_WORKER_BIN:-}"; gsrc=AE_WORKER_BIN; fi
+        [ -n "$gbin" ] || gsrc="PATH or ~/.local/bin"
+        gjob=$(oldest_dbg "$AE_DBG_CPU_NAME,$AE_DBG_NAME${AE_DBG_GEN_NAME:+,$AE_DBG_GEN_NAME}" 2>/dev/null) || gjob=""
+        python3 -E -s -B "$AE_DIR/lib/worker/grok_doctor.py" --host "$AE_HOST" --job "$gjob" \
+            --auth "${AE_GROK_WORKER_AUTH_FILE:-}" --bin "$gbin" --bin-source "$gsrc" \
+            --model "${AE_GROK_WORKER_MODEL:-}" --effort "${AE_GROK_WORKER_EFFORT:-}" \
+            || info "FAIL: the Grok worker check did not run"
+    fi
     return 0
 }
 
@@ -1940,7 +1952,7 @@ cmd_launch() {
                   [ -n "$auth_file" ] || die "set AE_GROK_WORKER_AUTH_FILE to the remote file that holds the dedicated Grok worker key";;
         esac
         [ -n "$auth_file" ] || die "set the remote credential file for the $provider worker"
-        local grok_model=""
+        local grok_model="" grok_effort=""
         if [ "$provider" = grok ]; then
             grok_model="${AE_GROK_WORKER_MODEL:-grok-4.7}"
             [[ "$grok_model" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] \
@@ -1948,6 +1960,11 @@ cmd_launch() {
             case "$grok_model" in
                 grok-4.7|grok-4.7-latest|grok-4.5) ;;
                 *) die "AE_GROK_WORKER_MODEL is not a supported Grok worker model";;
+            esac
+            grok_effort="${AE_GROK_WORKER_EFFORT:-high}"
+            case "$grok_effort" in
+                low|medium|high|xhigh) ;;
+                *) die "AE_GROK_WORKER_EFFORT must be low, medium, high or xhigh";;
             esac
         fi
     else
@@ -1980,10 +1997,13 @@ cmd_launch() {
             [ -z "$root" ] || excludes+=(--exclude "$root")
         done < <(ws_top_roots)
         [ "$retry" = 0 ] || retry_flag=(--retry)
-        local model_flag=()
-        [ "$provider" != grok ] || model_flag=(--model "$grok_model")
+        local model_flag=() worker_bin="${AE_WORKER_BIN:-}"
+        if [ "$provider" = grok ]; then
+            model_flag=(--model "$grok_model" --effort "$grok_effort")
+            worker_bin="${AE_GROK_WORKER_BIN:-$worker_bin}"
+        fi
         worker_command launch "$id" --job "$j" --brief "$brief" --provider "$provider" \
-            --auth-file "$auth_file" --provider-bin "${AE_WORKER_BIN:-}" \
+            --auth-file "$auth_file" --provider-bin "$worker_bin" \
             ${model_flag[@]+"${model_flag[@]}"} \
             --account "${AE_DBG_ACCOUNT:-}" --node "${AE_DBG_NODE:-}" \
             --route "$AE_DBG_CPU_NAME" "$AE_PARTITION" "$AE_QOS_CPU" \
