@@ -356,6 +356,14 @@ Grok finds the reviewer agents in `.claude/agents/`. The harness ships no `.grok
 Whether Grok also reads `.agents/agents/` is unverified. Reviewers still run only when the owner
 asks.
 
+### Compute worker
+
+`--provider grok` is not qualified. Launch and tinker stop before ssh.
+The intended worker uses a relay. The relay reads a dedicated xAI API key from
+`AE_GROK_WORKER_AUTH_FILE`. Grok runs in bubblewrap with a temporary token.
+Do not use `~/.grok/auth.json` or a subscription session token.
+Keep the stop until live inspect, edit and isolation checks pass.
+
 ### Context and recovery
 
 Start from the documents, not from chat history. After a compaction, a crash, a laptop restart
@@ -485,6 +493,7 @@ owner names it.
   (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, items D2 and D3).
 - Grok Build as a scoped compute worker. `--provider grok` stops
   (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, D23). See "Grok Build".
+  The worker needs a dedicated xAI API key file. Do not use `~/.grok/auth.json`.
 - A qualified automatic wake-up of a Codex session, a Grok Build session, or an Antigravity App
   or IDE session, when a watcher exits. Attended mode replaces it (item D9).
 - Hooks, MCP servers, Codex rules and project configuration files: none is needed, and none is

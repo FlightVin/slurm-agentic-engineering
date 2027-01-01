@@ -28,6 +28,7 @@ CLAUDE = [
     {"type": "result", "subtype": "success", "session_id": "placeholder", "is_error": False, "result": "Verified locally."},
 ]
 GROK = [
+    {"type": "available_commands", "tools": ["read_file"], "commands": []},
     {"type": "text", "data": "Verified locally."},
     {"type": "end", "stopReason": "end_turn", "sessionId": "placeholder"},
 ]
@@ -100,6 +101,19 @@ class SupervisorTest(unittest.TestCase):
     def test_grok_timeout_fails_closed(self):
         rc, outcome = self.run_provider(code_for(GROK[:1], "time.sleep(30)"), name="grok", timeout=1)
         self.assertEqual((rc, outcome["state"], self.calls), (1, "timed_out", []))
+
+    def test_grok_available_commands_reject_unexpected_tools(self):
+        events = [{"type": "available_commands", "tools": ["read_file", "run_terminal_cmd"], "commands": []},
+                  *GROK[1:]]
+        rc, outcome = self.run_provider(code_for(events), name="grok")
+        self.assertEqual((rc, outcome["state"], self.calls), (1, "failed", []))
+        self.assertIn("tool or MCP scope", outcome["reason"])
+
+    def test_grok_max_turns_fails_closed(self):
+        events = [GROK[0], {"type": "max_turns_reached"}]
+        rc, outcome = self.run_provider(code_for(events), name="grok")
+        self.assertEqual((rc, outcome["state"], self.calls), (1, "failed", []))
+        self.assertIn("failed turn", outcome["reason"])
 
     def test_claude_events_are_not_parsed_as_grok(self):
         rc, outcome = self.run_provider(code_for(CLAUDE), name="grok")
@@ -323,4 +337,11 @@ class ScopeTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import test_grok_worker
+    loader = unittest.defaultTestLoader
+    suite = unittest.TestSuite()
+    suite.addTests(loader.loadTestsFromModule(sys.modules[__name__]))
+    suite.addTests(loader.loadTestsFromModule(test_grok_worker))
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    sys.exit(0 if result.wasSuccessful() else 1)

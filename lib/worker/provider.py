@@ -5,6 +5,7 @@ import json
 import os
 import pwd
 import re
+import secrets
 import selectors
 import shutil
 import stat
@@ -27,10 +28,68 @@ CODEX_AUTH = f"{HOME}/.codex/auth.json"
 CLAUDE_AUTH = f"{HOME}/.claude/.credentials.json"
 CLAUDE_KEY = f"{HOME}/.claude/api-key"
 GROK_ISOLATION = "Grok worker isolation is not qualified"
+GROK_HOME = f"{HOME}/.grok"
+GROK_TOKEN_PATH = f"{HOME}/.ae-grok-relay-token"
+GROK_TOKEN_ENV = "AE_GROK_RELAY_TOKEN"
+GROK_MODEL = "grok-4.5"
+GROK_CATALOG = "ae-worker"
+GROK_INSPECT_TOOLS = ("read_file", "grep", "list_dir", "glob")
+GROK_EDIT_TOOLS = ("search_replace", "write")
+GROK_DENIED_TOOLS = (
+    "search_tool", "use_tool", "run_terminal_cmd", "web_search", "web_fetch",
+    "EditNotebook", "Agent", "task",
+)
 GROK_EVENTS = frozenset({
     "thought", "tool_call", "tool_call_update", "text", "usage", "plan",
-    "available_commands", "end", "error",
+    "available_commands", "end", "error", "max_turns_reached",
+    "auto_compact_started", "auto_compact_completed", "auto_compact_cancelled",
+    "auto_compact_failed",
 })
+GROK_CONFIG = '''
+[cli]
+auto_update = false
+
+[features]
+telemetry = false
+
+[models]
+default = "{catalog}"
+
+[model.{catalog}]
+model = "{model}"
+base_url = "http://127.0.0.1:{port}/v1"
+env_key = "{env_key}"
+api_backend = "chat_completions"
+context_window = 128000
+
+[compat.claude]
+skills = false
+rules = false
+agents = false
+mcps = false
+hooks = false
+
+[compat.cursor]
+skills = false
+rules = false
+agents = false
+mcps = false
+hooks = false
+
+[compat.codex]
+skills = false
+hooks = false
+
+[memory]
+enabled = false
+
+[subagents]
+enabled = false
+'''
+GROK_TOKEN_EXPORT = (
+    'IFS= read -r AE_GROK_RELAY_TOKEN < "$1" || [ -n "$AE_GROK_RELAY_TOKEN" ]; '
+    'test -n "$AE_GROK_RELAY_TOKEN"; export AE_GROK_RELAY_TOKEN; shift; exec "$@"'
+)
 
 # The client needs egress to its own service. Only the Codex command sandbox
 # has shell execution, with a separate filesystem and network policy.
@@ -150,6 +209,101 @@ def namespace(worktree, manifest, binary, client):
         args.extend(("--ro-bind-try", path, path))
     bind = "--ro-bind" if manifest["mode"] == "inspect" else "--bind"
     return [*args, "--ro-bind", str(binary), client, bind, str(worktree), WORK, "--chdir", WORK]
+
+
+def grok_tools(mode):
+    tools = list(GROK_INSPECT_TOOLS)
+    if mode == "edit":
+        tools.extend(GROK_EDIT_TOOLS)
+    return tools
+
+
+def start_relay(auth_file, token):
+    token_r, token_w = os.pipe()
+    ready_r, ready_w = os.pipe()
+    relay = Path(__file__).resolve().with_name("relay.py")
+    proc = subprocess.Popen(
+        [sys.executable, "-E", "-s", "-B", str(relay), "--auth-file", auth_file,
+         "--token-fd", str(token_r), "--ready-fd", str(ready_w), "--model", GROK_MODEL],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        pass_fds=(token_r, ready_w), start_new_session=True,
+        env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+    os.close(token_r)
+    os.close(ready_w)
+    try:
+        os.write(token_w, token.encode("ascii") + b"\n")
+    finally:
+        os.close(token_w)
+    ready = b""
+    deadline = time.monotonic() + 5
+    with selectors.DefaultSelector() as waiter:
+        waiter.register(ready_r, selectors.EVENT_READ)
+        while b"\n" not in ready and time.monotonic() < deadline:
+            if not waiter.select(max(0.0, deadline - time.monotonic())):
+                break
+            chunk = os.read(ready_r, 128)
+            if not chunk:
+                break
+            ready += chunk
+    os.close(ready_r)
+    if proc.poll() is not None or b"\n" not in ready:
+        stop_group(proc)
+        raise ProviderError("Grok credential relay failed to start")
+    try:
+        port = json.loads(ready.decode("ascii"), object_pairs_hook=strict_object)["port"]
+    except (ValueError, KeyError, TypeError) as error:
+        stop_group(proc)
+        raise ProviderError("Grok credential relay failed to start") from error
+    if type(port) is not int or not 1 <= port <= 65535:
+        stop_group(proc)
+        raise ProviderError("Grok credential relay failed to start")
+    return proc, port
+
+
+@contextmanager
+def grok_runtime(attempt_dir, worktree, manifest):
+    binary = provider_path("grok", manifest.get("provider_bin"))
+    client = "/ae/grok"
+    box = namespace(worktree, manifest, binary, client)
+    token = secrets.token_hex(32)
+    grok_home = Path(attempt_dir) / "grok-home"
+    grok_home.mkdir(mode=0o700)
+    relay, port = start_relay(manifest["auth_file"], token)
+    try:
+        config = grok_home / "config.toml"
+        config.write_text(GROK_CONFIG.format(catalog=GROK_CATALOG, model=GROK_MODEL, port=port,
+                                             env_key=GROK_TOKEN_ENV), encoding="utf-8")
+        config.chmod(0o600)
+        with tempfile.TemporaryFile() as token_file:
+            token_file.write(token.encode("ascii") + b"\n")
+            token_file.seek(0)
+            prefix = [*box, "--bind", str(grok_home), GROK_HOME,
+                      "--ro-bind-data", str(token_file.fileno()), GROK_TOKEN_PATH,
+                      "--setenv", "GROK_HOME", GROK_HOME,
+                      "--setenv", "GROK_DISABLE_AUTOUPDATER", "1",
+                      "--setenv", "GROK_MEMORY", "0",
+                      "--setenv", "DISABLE_TELEMETRY", "1",
+                      "--setenv", "PATH", "/ae:/usr/bin:/bin",
+                      "--", "/bin/sh", "-ec", GROK_TOKEN_EXPORT, "ae-grok", GROK_TOKEN_PATH, client]
+            tools = grok_tools(manifest["mode"])
+            denied = list(GROK_DENIED_TOOLS)
+            if manifest["mode"] != "edit":
+                denied.extend(GROK_EDIT_TOOLS)
+            args = ["--cwd", WORK, "-m", GROK_CATALOG, "--tools", ",".join(tools),
+                    "--disallowed-tools", ",".join(denied), "--no-subagents",
+                    "--disable-web-search", "--no-memory", "--no-plan",
+                    "--permission-mode", "dontAsk", "--output-format", "streaming-json",
+                    "--verbatim", "-p"]
+            probes = [("Grok version check failed", ["--version"])]
+
+            def alive():
+                return relay.poll() is None
+
+            yield prefix, args, probes, (token_file.fileno(),), frozenset(tools), alive
+    finally:
+        stop_group(relay)
+        if relay.stderr:
+            relay.stderr.close()
 
 
 @contextmanager
@@ -295,10 +449,18 @@ class Turn:
         kind = event["type"]
         if kind not in GROK_EVENTS:
             raise ProviderError("Grok sent an unrecognized event")
-        if kind == "error":
+        if kind in ("error", "max_turns_reached", "auto_compact_failed"):
             raise ProviderError("Grok reported a failed turn")
-        if not self.started:
+        if kind == "available_commands":
+            tools = event.get("tools")
+            if (self.started or not isinstance(tools, list)
+                    or any(not isinstance(tool, str) for tool in tools)
+                    or set(tools) - self.allowed_tools):
+                raise ProviderError("Grok initialized with an unexpected tool or MCP scope")
             self.started = True
+            return
+        if not self.started:
+            raise ProviderError("Grok sent an event before startup")
         if kind == "text":
             data = event.get("data")
             if not isinstance(data, str):
@@ -307,6 +469,10 @@ class Turn:
         elif kind == "tool_call":
             name = event.get("toolName")
             if not isinstance(name, str) or name not in self.allowed_tools:
+                raise ProviderError("Grok initialized with an unexpected tool or MCP scope")
+        elif kind == "tool_call_update":
+            name = event.get("toolName")
+            if name is not None and (not isinstance(name, str) or name not in self.allowed_tools):
                 raise ProviderError("Grok initialized with an unexpected tool or MCP scope")
         elif kind == "end":
             if event.get("stopReason") != "end_turn":
@@ -375,8 +541,16 @@ def run(attempt_dir, worktree, manifest, prompt, verify, cancelled):
     state, details = "failed", {}
     set_status(attempt_dir, manifest, "starting")
     try:
-        with runtime(attempt_dir, worktree, manifest) as (prefix, command, probes, fds, allowed_tools), \
+        with runtime(attempt_dir, worktree, manifest) as runtime_value, \
                 (attempt_dir / "stderr.log").open("xb") as errors:
+            prefix, command, probes, fds, allowed_tools = runtime_value[:5]
+            alive = runtime_value[5] if len(runtime_value) > 5 else (lambda: True)
+
+            def stopped():
+                if not alive():
+                    raise ProviderError("Grok credential relay stopped")
+                return cancelled()
+
             for diagnostic, args in probes:
                 for fd in fds:
                     os.lseek(fd, 0, os.SEEK_SET)
@@ -385,7 +559,7 @@ def run(attempt_dir, worktree, manifest, prompt, verify, cancelled):
                     invocation = [*prefix[:-1], "/bin/sh", "-ec", CODEX_NAMESPACE_PROBE,
                                   "ae-codex-sandbox-probe", prefix[-1], *args]
                 phase, rc = execute(invocation, fds, subprocess.DEVNULL, (None, errors), lambda _line: None,
-                                    min(deadline, time.monotonic() + PROBE_SECONDS), cancelled, lambda: None)
+                                    min(deadline, time.monotonic() + PROBE_SECONDS), stopped, lambda: None)
                 if phase == "interrupted" or (phase == "timed_out" and time.monotonic() >= deadline):
                     state = phase
                     break
@@ -408,7 +582,7 @@ def run(attempt_dir, worktree, manifest, prompt, verify, cancelled):
                     input_file.write(prompt)
                     input_file.seek(0)
                     phase, rc = execute([*prefix, *command], fds, input_file, (events, errors), turn.feed,
-                                        deadline, cancelled, tick)
+                                        deadline, stopped, tick)
                 if rc is not None:
                     details["returncode"] = rc
                 if phase != "exited":

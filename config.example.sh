@@ -96,7 +96,8 @@ AE_HARVEST_MAX_KB=20480              # per-experiment cap on what comes back to 
 # AE_WORKER_PROVIDER=codex           # or claude, also selectable with --provider
 # AE_CODEX_WORKER_AUTH_FILE=/absolute/remote/path/to/codex-auth.json
 # AE_CLAUDE_WORKER_AUTH_FILE=/absolute/remote/path/to/claude-credentials.json
-# AE_GROK_WORKER_AUTH_FILE=/absolute/remote/path/to/grok-auth.json
+# AE_GROK_WORKER_AUTH_FILE=/absolute/remote/path/to/grok-worker-api-key
+# The file holds one dedicated xAI API key. Do not use ~/.grok/auth.json.
 # --provider grok stops until Grok worker isolation is qualified (D23).
 # AE_WORKER_BIN=/absolute/remote/path/to/provider
 # Existing workspaces with AE_AGENT_CMD retain the attended legacy Claude launcher.

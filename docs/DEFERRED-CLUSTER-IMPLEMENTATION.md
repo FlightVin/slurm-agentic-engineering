@@ -23,7 +23,7 @@ original design and work history.
 | D19–D20 | The exact release passed the four-job General fleet and the three shipped first-run self-tests. Guarded standby and worker runs also reached terminal accounting and disposal. Ordinary site placement and natural scheduler preemption retain separate evidence requirements. |
 | D3 | Antigravity worker implementation is intentionally deferred. |
 | D13–D14, D21–D22 | Prior host initialization, bootstrap JSON and capacity evidence remain in the validation records. |
-| D23 | `--provider grok` stops. Grok worker isolation is not qualified. |
+| D23 | `--provider grok` stops. Relay code is present. Live inspect, edit and isolation checks still need a dedicated API key file. |
 
 ## Why these items wait
 
@@ -580,30 +580,34 @@ self-tests of that step before real use. Mocked tests do not prove such a change
 ## D23. Grok Build as a scoped compute worker
 
 1. **Current behaviour.** `--provider grok` stops with a clear error before ssh. Codex and
-   Claude workers are unchanged. The default tinker is unchanged.
+   Claude workers are unchanged. The default tinker is unchanged. Relay and Grok runtime
+   code is in the tree. Production launch still refuses Grok.
 2. **Desired behaviour.** A Grok worker runs inspect and edit turns inside the same isolation as
-   Codex and Claude: bubblewrap, a private credential mount, no credential exposure to the
-   model's tools, restricted tools, and strict event validation.
-3. **Reason for deferral.** The installed Grok cannot meet that isolation. On the laptop,
-   restricted file tools read outside the workspace, and `strict` failed to start. On Babel
-   Linux with bubblewrap, `strict` starts and blocks a home file outside `~/.grok`. Tools still
-   read `~/.grok/auth.json`. A custom `deny` of `auth.json` hides the file and also stops Grok
-   from signing in. Outer bubblewrap with a private credential still lets tools read that
-   credential. Event lists are non-exhaustive.
+   Codex and Claude. The outer bubblewrap namespace isolates files. A relay holds the real
+   credential outside that namespace. Tools stay restricted. Event validation stays strict.
+3. **Reason for deferral.** Hiding `~/.grok/auth.json` cannot work. Grok and its tools share
+   one sandbox. Tools can read a mounted credential. Deny of `auth.json` also stops sign-in.
+   The worker needs a dedicated API key and a relay. Live inspect, edit and isolation checks
+   have not run: Babel has no configured `AE_GROK_WORKER_AUTH_FILE`.
 4. **Affected files and symbols.** `bin/ae` provider selection, `lib/worker/provider.py`,
-   `lib/worker/workflow.py`, `lib/worker/protocol.py`, `config.example.sh`.
-5. **Proposed implementation.** Qualify a Linux Grok launch that hides the credential from tools,
-   restricts reads to the worktree, and emits a complete validated event stream. Then enable
-   `--provider grok`. Do not ship a weaker worker.
+   `lib/worker/relay.py`, `lib/worker/workflow.py`, `lib/worker/protocol.py`,
+   `config.example.sh`.
+5. **Proposed implementation.** Start a loopback relay outside bubblewrap. The relay reads a
+   dedicated xAI API key. Grok talks to the relay with a temporary token. The real key never
+   enters the namespace. Enable `--provider grok` only after CPU or GPU live checks prove
+   inspect, edit and isolation. Do not ship a weaker worker.
 6. **Dependencies.** D6 and D8.
 7. **Risks.** A weaker sandbox would expose credentials or host files to the worker.
-8. **Required local tests.** Fake-client success, malformed events, nonzero exit, timeout, and
-   missing or unsafe credentials. Production launch must still fail closed until isolation is
-   proven.
-9. **Required real-cluster tests.** One inspect and one edit on an approved CPU fixture after
-   isolation is proven. GPU checks stay separate.
+8. **Required local tests.** Fake-client and fake-upstream success, wrong token, blocked path,
+   blocked model, malformed events, nonzero exit, timeout, cancellation, relay crash, relay
+   cleanup, and a planted-key leak check. Production launch must still fail closed until
+   isolation is proven.
+9. **Required real-cluster tests.** One inspect and one edit on an approved CPU fixture, with
+   credential and outside-worktree reads. Repeat inspect and edit inside one `general` GPU
+   allocation. Release the allocation at once.
 10. **Acceptance criteria.** Tools cannot read the credential or files outside the worktree.
-    Uncertain checks fail the attempt. Codex and Claude behaviour stays the same.
+    Shell and web tools are unavailable. Uncertain checks fail the attempt. Codex and Claude
+    behaviour stays the same.
 11. **Rollback.** Keep `--provider grok` stopped.
 12. **Priority and order.** P2.
 

@@ -30,7 +30,7 @@ Run started on 2026-12-21 at 16:15 UTC. The baseline was upstream
 | D21 | Strict capacity mode reads static assignments. Other query paths retain the current config behavior. | Make the general query changes in a separately tested increment, including legacy shell config. |
 | D22 | `ae-capacity --strict` reports unknown on a failed query or invalid accounting. | Verify a valid and a failed read on the cluster before adopting it for studies. |
 | Grok orchestrator | Laptop inspect loaded harness instructions, skills, reviewer agents and 66 Claude allow rules. Babel trusted inspect loaded `AGENTS.md` and `CLAUDE.md` and did not load lowercase `agent.md`. | Interactive study, compaction restore and watcher wake remain unverified. The CPU fixture passed. GPU fixtures did not start. |
-| D23 | `--provider grok` stops before ssh. Babel Linux `strict` starts, but tools still read `~/.grok/auth.json`. Deny of that file stops sign-in. | Keep `--provider grok` stopped. Do not ship a weaker worker. |
+| D23 | `--provider grok` stops before ssh. Relay code keeps the real key outside the namespace. Live inspect and edit did not run: no dedicated API key file is configured. | Create a private API key file on Babel. Then run the CPU and GPU checks. Keep `--provider grok` stopped until those checks pass. |
 
 ## Local and Babel evidence
 
@@ -350,3 +350,28 @@ Engine commits keep the trailer `Babel-self-tests: due`.
 The offline suites passed after the launch-refuse commit, with one pre-existing
 `tomllib` skip. `bash tests/check-offline-phase.sh` still reports engine drift
 since `58e81aa`. That base was not moved.
+
+## 2026-12-31 D23 credential-relay work
+
+This run used branch `grok-worker`. It started no study workspace. The owner
+approved at most two GPUs on `general`/`normal`, and CPU jobs on
+`preempt`/`preempt_cpu_qos`. Exact job IDs and private paths stay outside Git.
+
+The earlier isolation tests tried to hide `auth.json` from a process that
+needed it. The new design uses a credential relay. The supervisor starts the
+relay outside bubblewrap. The relay reads a dedicated xAI API key. Grok
+receives a temporary token. The real key must never enter the namespace.
+
+`--provider grok` still stops in `bin/ae`, `workflow.py` and `provider.py`.
+The live inspect and edit checks did not run. Login node `login4` had no
+`AE_GROK_WORKER_AUTH_FILE`. The candidate key paths were absent.
+`~/.grok/auth.json` is present and is not a permitted worker credential.
+No CPU or GPU job was submitted. Peak GPUs used: 0.
+
+The offline suites passed, with one pre-existing `tomllib` skip.
+`bash tests/check-offline-phase.sh` still reports engine drift since `58e81aa`.
+That base was not moved. The new relay file appears in that drift list.
+
+Create `$HOME/.config/ae/grok-worker-api-key` on Babel. Make the directory
+mode `0700` and the file mode `0600`. Put one API key in the file. Do not use
+`~/.grok/auth.json`. Then set `AE_GROK_WORKER_AUTH_FILE` to that absolute path.

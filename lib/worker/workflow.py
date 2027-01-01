@@ -15,7 +15,7 @@ from pathlib import Path
 from protocol import ATTEMPT, SHA, decode_entry, digest, encoded, git, load, read_plan, snapshot, validate_changes
 from runner import NAME, read_input
 
-FILES = ("attempt.py", "protocol.py", "provider.py", "runner.py")
+FILES = ("attempt.py", "protocol.py", "provider.py", "relay.py", "runner.py")
 SOURCE = Path(__file__).resolve().parent
 
 

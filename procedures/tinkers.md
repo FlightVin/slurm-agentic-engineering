@@ -39,11 +39,12 @@ owner retains approval over research operations and acceptance.
    experiments.
 4. In the workspace config, set `AE_CODEX_WORKER_AUTH_FILE` or
    `AE_CLAUDE_WORKER_AUTH_FILE` to the private absolute file path on compute.
-   `AE_WORKER_AUTH_FILE` is a common fallback. `AE_GROK_WORKER_AUTH_FILE` names
-   a Grok credential file; `--provider grok` still stops. The scoped worker
-   mounts only that file into its provider namespace. Use dedicated provider
-   credentials when available. Avoid placing credentials in the repository or
-   brief.
+   `AE_WORKER_AUTH_FILE` is a common fallback. `AE_GROK_WORKER_AUTH_FILE` must
+   name a dedicated xAI API key file. Do not use `~/.grok/auth.json` or a
+   session token. `--provider grok` still stops. A Grok relay would read that
+   key outside the namespace. Codex and Claude mount only their own file.
+   Use dedicated provider credentials when available. Avoid placing credentials
+   in the repository or brief.
 
 ## Launch and verify
 
