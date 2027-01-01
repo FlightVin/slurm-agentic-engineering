@@ -17,7 +17,7 @@ exit 125
 EOF
 chmod u+x "$sandbox/bin/unexpected" || exit 1
 for tool in ssh scp sftp rsync salloc sattach sbatch scancel scontrol sacct squeue sinfo sacctmgr srun \
-            sstat sprio sreport codex claude agy curl wget; do
+            sstat sprio sreport codex claude agy grok curl wget; do
     ln -s unexpected "$sandbox/bin/$tool" || exit 1
 done
 rc=0

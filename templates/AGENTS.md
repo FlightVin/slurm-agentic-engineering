@@ -1,14 +1,17 @@
 # Slurm agentic engineering — agent entry point (host repository)
 
-<!-- Optional. Install at the host repository root only when you start Codex there, or open
-     Antigravity on the host folder alone, and keep it out of git
+<!-- Optional. Install at the host repository root only when you start Codex or Grok Build
+     there, or open Antigravity on the host folder alone, and keep it out of git
      (slurm-agentic-engineering/docs/PLATFORMS.md, "Host-root start"). Claude Code ignores this
-     file while a CLAUDE.md exists. -->
+     file while a CLAUDE.md exists. Grok Build at the host root loads this file when it exists. -->
 
 This project uses the Slurm agentic-engineering harness in `slurm-agentic-engineering/`. This
-file routes Codex, Antigravity and every other agent that reads `AGENTS.md`. All of them follow
-one operating contract, `slurm-agentic-engineering/agent.md`. Platform setup, sandbox approvals
-and known limits: `slurm-agentic-engineering/docs/PLATFORMS.md`.
+file routes Codex, Antigravity, Grok Build and every other agent that reads `AGENTS.md`. All of
+them follow one operating contract, `slurm-agentic-engineering/agent.md`. Platform setup,
+sandbox approvals and known limits: `slurm-agentic-engineering/docs/PLATFORMS.md`.
+
+Grok Build also loads a host `CLAUDE.md` when that file exists. Follow this file for the role.
+If the full text of `agent.md` is not in your context, read it.
 
 ## Find your role
 

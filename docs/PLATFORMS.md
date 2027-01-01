@@ -1,8 +1,8 @@
-# Agent platforms: Codex, Antigravity and Claude Code
+# Agent platforms: Codex, Antigravity, Claude Code and Grok Build
 
 This guide explains how to run the laptop-side research orchestrator with OpenAI Codex, Google
-Antigravity or Claude Code. It covers setup, the working directory, approvals, monitoring,
-recovery, switching platforms, and what each platform cannot do yet.
+Antigravity, Claude Code or Grok Build. It covers setup, the working directory, approvals,
+monitoring, recovery, switching platforms, and what each platform cannot do yet.
 
 The [live compatibility record](LIVE-COMPATIBILITY-VALIDATION.md) documents the latest
 Codex CLI and Babel fixture qualification. A supervised synthetic Codex worker ran on
@@ -14,7 +14,7 @@ for the outstanding interactive and cross-vendor tests.
 
 | layer | what | platform |
 |---|---|---|
-| laptop orchestration | plans, submits, watches, harvests, decides, writes the workspace documents | Codex, Claude Code or Antigravity |
+| laptop orchestration | plans, submits, watches, harvests, decides, writes the workspace documents | Codex, Claude Code, Antigravity or Grok Build |
 | compute tinker | edits code on its own branch on a standby node (`ae tinker`) | Claude Code only, unchanged |
 | Slurm engine | `bin/`, `lib/`, job scripts, ledger, harvest | platform-independent |
 
@@ -26,11 +26,13 @@ entry point, the file that a platform reads at start, differs:
 | Codex | [`AGENTS.md`](../AGENTS.md), from the git root down to the working directory | `AGENTS.md` tells it to read `agent.md` in full |
 | Antigravity | `AGENTS.md` and `GEMINI.md`, from the working folder up to the git root | `AGENTS.md` includes `agent.md` with Antigravity's include syntax; otherwise it reads it |
 | Claude Code | [`CLAUDE.md`](../CLAUDE.md) | `CLAUDE.md` imports `@agent.md` |
+| Grok Build | [`AGENTS.md`](../AGENTS.md) | Grok also loads `CLAUDE.md` and, on a case-insensitive filesystem, `agent.md`. `@agent.md` does not expand. `AGENTS.md` tells it to read `agent.md` when the full text is missing |
 
 Claude Code reads `AGENTS.md` only when no `CLAUDE.md` exists in the working directory or above
 it, so the harness's `CLAUDE.md` keeps Claude's behaviour as it was. Antigravity does not read
-`CLAUDE.md`. The harness ships no `GEMINI.md` and no `AGENTS.override.md`, so no platform loads
-the routing twice.
+`CLAUDE.md`. Grok Build loads every matching instruction file in the directory. The harness
+ships no `GEMINI.md` and no `AGENTS.override.md`, so Codex and Antigravity do not load the
+routing twice. Do not add a `.grok/` copy of the contract: Grok would then load it twice.
 
 The research memory (`agent.md` section 8) is the same on every platform. Nothing depends on a
 platform's chat history, resume feature or memory.
@@ -38,13 +40,16 @@ platform's chat history, resume feature or memory.
 ## Where to start the agent
 
 The harness is its own git repository inside the host repository, and the host's
-`.git/info/exclude` hides it. Codex and Antigravity therefore treat the harness directory as a
-separate project. Two working directories are supported:
+`.git/info/exclude` hides it. Codex, Antigravity and Grok Build therefore treat the harness
+directory as a separate project. Two working directories are supported:
 
 | start in | entry point | skills and reviewer agents | host files needed | use it for |
 |---|---|---|---|---|
 | the harness, `<host>/slurm-agentic-engineering` (recommended) | harness `AGENTS.md` | discovered | none | studies and harness maintenance |
 | the host root, `<host>` | host `AGENTS.md` from `templates/AGENTS.md` | not discovered; the host `AGENTS.md` names the skill files | `AGENTS.md`, kept out of git | studies only |
+
+A Grok Build start at the host root without that host `AGENTS.md` loads no harness instruction,
+skill or reviewer agent. Install the host router first.
 
 Never start the orchestrator in a copy of the host repository: not in a Codex worktree, not in a
 Codex cloud task, not in an Antigravity `branch` worktree. Those copies hold neither the harness
@@ -276,6 +281,86 @@ when they read files there, and a Claude Code version that does not know `omitCl
 it; the tools stay read-only either way. Claude Code does not read `.agents/skills/`; the
 always-loaded contract already routes every activity.
 
+## Grok Build
+
+Grok Build is the `grok` CLI. Install it as its documentation says. This harness was checked
+against Grok 2.0.31. Recheck after each upgrade. Nothing in this harness installs Grok
+configuration or trusts a folder for you.
+
+### Start
+
+Use the supervised start. Folder trust is required before project instructions, skills and
+allow rules load.
+
+CLI, in the harness directory (recommended):
+
+```bash
+cd "/path/to/host/slurm-agentic-engineering"
+grok --permission-mode default --add-dir "$(dirname "$PWD")"
+```
+
+CLI, at the host root (only with the host `AGENTS.md` installed, see "Host-root start"):
+
+```bash
+cd "/path/to/host"
+grok --permission-mode default
+```
+
+- `--add-dir` gives access to the host repository, where the research workspace lives.
+- `--permission-mode default` is ask mode. Read-only tools can still run without a prompt.
+- Then say, for example: *"Resume the research workspace `research/<name>/`."*
+- Check once per new Grok version: run `grok inspect` in the harness. It must list
+  `AGENTS.md`, the four skills and both reviewer agents.
+
+### Instruction files
+
+Grok loads every matching instruction file in a directory. In this harness that is `AGENTS.md`,
+`CLAUDE.md` and, on this case-insensitive Mac, `agent.md`. `@agent.md` in `CLAUDE.md` does not
+expand. Follow `AGENTS.md` for the role. If the full text of `agent.md` is not in context, read
+it. Linux loading of lowercase `agent.md` is unverified. The router rule covers that case.
+
+Do not change `CLAUDE.md` for Grok. Claude Code still needs that file.
+
+After a compaction, a resume or a platform switch, read `agent.md` if its full text is missing,
+then run `ae bootstrap` (`agent.md` section 6). Whether Grok restores project instructions after
+a compaction is unverified.
+
+### Approvals
+
+Grok reads `.claude/settings.json`. In this harness that file allows every `bin/ae` command,
+including `submit`, and the named offline tests. `grok inspect` loaded 66 allow rules and
+skipped none.
+
+Even in ask mode, a command that matches an allow rule runs without a prompt. Supervised Grok
+therefore auto-runs those `ae` commands. Do not change `.claude/settings.json` to tighten Grok:
+that file is Claude Code's permission set.
+
+- Auto is the TUI default. Auto may approve commands that the allow list does not name.
+- Always-approve (`--always-approve`, `--yolo`, or `bypassPermissions`) runs tools without
+  prompts. Deny rules still apply.
+- A project `.claude/settings.json` cannot turn always-approve on.
+- After `/import-claude`, `.claude` allow rules and `defaultMode` stop loading. Deny and ask
+  rules remain.
+- Folder trust gates project allow rules. Without trust, those allow rules do not load.
+
+For a study, start with `--permission-mode default`. Do not start a study in Auto or
+Always-approve.
+
+### Skills and reviewer agents
+
+Grok finds `.agents/skills/`. Invoke a skill as `/ae-session`, `/ae-monitor`, `/ae-handover` or
+`/harness-maintenance`. The harness ships no `.grok/skills/` copy.
+
+Grok finds the reviewer agents in `.claude/agents/`. The harness ships no `.grok/agents/` copy.
+Whether Grok also reads `.agents/agents/` is unverified. Reviewers still run only when the owner
+asks.
+
+### Context and recovery
+
+Start from the documents, not from chat history. After a compaction, a crash, a laptop restart
+or a switch from another platform, read `agent.md` if needed, run `ae bootstrap`, and read the
+handover, STATE and CHECKLIST.
+
 ## Monitoring
 
 `ae-watch` polls Slurm and exits on an event, so the agent is woken only when judgement is
@@ -287,6 +372,7 @@ needed (`procedures/monitoring.md`). What wakes the agent differs per platform:
 | Codex | attended mode: the owner runs the command in a terminal and relays its line | Codex background terminals exist, but no documentation says that their exit starts a turn |
 | Antigravity CLI | background task, after the check below | the CLI changelog (v1.5.10) says a finished background task wakes the agent; not verified here |
 | Antigravity App, IDE | attended mode | wake on exit not documented |
+| Grok Build | attended mode | official docs say a finished background command wakes the parent; a local `sleep 20; echo done` check did not observe a mid-turn wake |
 
 Check the Antigravity CLI once, offline, before you rely on it: ask the agent to run
 `sleep 20; echo done` as a background command and to wait. If it reports `done` without a new
@@ -320,8 +406,8 @@ Never let the agent poll instead (a loop of `ae status` or `ae-watch --once` cal
 
 ## Switching platforms during a study
 
-1. In the old session: invoke `ae-handover` (Codex, Antigravity) or say *"Write a handover"*
-   (Claude Code). The agent updates FINDINGS, STATE and CHECKLIST, records which watcher still
+1. In the old session: invoke `ae-handover` (Codex, Antigravity, Grok Build) or say *"Write a
+   handover"* (Claude Code). The agent updates FINDINGS, STATE and CHECKLIST, records which watcher still
    runs, writes the handover and commits the workspace (`procedures/memory.md`).
 2. Stop the old session. Record any watcher or top-up process that remains and where it runs
    (`procedures/memory.md`). Reconcile ambiguous top-up submissions before starting a new writer
@@ -334,8 +420,8 @@ the next session starts from `agent.md`, `ae bootstrap`, the workspace documents
 
 ## Host-root start
 
-Use a host router when starting Codex at the host root or opening the host folder alone in
-Antigravity. With owner approval, `ae init --instructions=agents` installs this router while
+Use a host router when starting Codex or Grok Build at the host root, or opening the host folder
+alone in Antigravity. With owner approval, `ae init --instructions=agents` installs this router while
 creating or completing a workspace. Use `--instructions=both` if the host also needs a Claude
 pointer. Run this manual alternative from the host root to install the router by itself. It creates
 `AGENTS.md` only when none exists, never changes an existing one, and keeps the new file out of
@@ -388,15 +474,18 @@ worktrees, where a Claude tinker without a `CLAUDE.md` would load it. If your ha
 has another name, replace `slurm-agentic-engineering/` in the copied file. Restart the agent
 after the install. To remove it, delete `AGENTS.md` and its line in the exclude file.
 
-At the host root, Codex and Antigravity do not discover the harness skills or reviewer agents.
-The host `AGENTS.md` names the skill files, so the agent can read one when the owner names it.
+At the host root, Codex, Antigravity and Grok Build do not discover the harness skills or
+reviewer agents. The host `AGENTS.md` names the skill files, so the agent can read one when the
+owner names it.
 
 ## Not supported yet
 
 - Codex or Antigravity as the compute tinker. `ae tinker` starts Claude Code
   (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, items D2 and D3).
-- A qualified automatic wake-up of a Codex session, or of an Antigravity App or IDE session, when
-  a watcher exits. Attended mode replaces it (item D9).
+- Grok Build as a scoped compute worker. The installed Grok cannot meet the worker isolation
+  rules. See "Grok Build".
+- A qualified automatic wake-up of a Codex session, a Grok Build session, or an Antigravity App
+  or IDE session, when a watcher exits. Attended mode replaces it (item D9).
 - Hooks, MCP servers, Codex rules and project configuration files: none is needed, and none is
   shipped.
 
@@ -407,16 +496,18 @@ The host `AGENTS.md` names the skill files, so the agent can read one when the o
 | Codex does not mention the contract | wrong working directory, the project is untrusted, or Codex was not restarted | start in the harness; check the trust prompt; restart |
 | Codex started in the host root although you typed the harness command | `$(cd .. && pwd)` in fish | use `"$(dirname "$PWD")"` |
 | `/skills` lacks the `ae-*` skills | started at the host root | start in the harness, or read the skill file the host `AGENTS.md` names |
-| a command ran without asking you | Explicit full access, Codex Auto-review; Antigravity CLI `auto` or `accept-edits` mode; Antigravity App Auto or Turbo preset | `-c approvals_reviewer=user` or "Ask for approval"; Antigravity `default` mode or Request Review |
+| a command ran without asking you | Explicit full access, Codex Auto-review; Antigravity CLI `auto` or `accept-edits` mode; Antigravity App Auto or Turbo preset; Grok Auto, Always-approve, or a `.claude/settings.json` allow rule | `-c approvals_reviewer=user` or "Ask for approval"; Antigravity `default` mode or Request Review; Grok `--permission-mode default` |
+| Grok at the host root loads no harness instructions | no host `AGENTS.md` | install the host router ("Host-root start") |
 | `ssh: ... Operation not permitted`, `Could not resolve hostname` | the sandbox blocked the network | approve the command outside the sandbox (`procedures/troubleshooting.md`) |
 | `git commit` fails on `.git/index.lock` | `.git` is read-only in the sandbox | approve the commit outside the sandbox |
 | no wake-up after a job ended | the platform does not wake on exit | attended mode |
 | a watcher never fires though jobs ended | a second watcher consumed the events | keep one watcher; run `ae status --brief` |
-| the reviewer agents are missing | the project is not trusted (Codex, Antigravity App) | trust the harness directory |
+| the reviewer agents are missing | the project is not trusted (Codex, Antigravity App, Grok Build) | trust the harness directory |
 
 ## Sources
 
-Official documentation read on 2026-12-21. Recheck after each platform upgrade.
+Official documentation read on 2026-12-21. Grok Build documentation read on 2026-12-31 from the
+installed user guide. Recheck after each platform upgrade.
 
 - Codex: [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md),
   [skills](https://learn.chatgpt.com/docs/build-skills),
@@ -447,3 +538,6 @@ Official documentation read on 2026-12-21. Recheck after each platform upgrade.
   [hooks](https://code.claude.com/docs/en/hooks),
   [permissions](https://code.claude.com/docs/en/permissions),
   [interactive mode](https://code.claude.com/docs/en/interactive-mode).
+- Grok Build: installed user guide under `~/.grok/docs/user-guide/`: project rules, skills,
+  permissions and safety, background tasks, sandbox, headless mode, authentication,
+  configuration, subagents. A public URL for that guide was not confirmed.

@@ -1,8 +1,11 @@
 # Slurm agentic engineering — agent entry point
 
-This file routes Codex, Antigravity and every other agent that reads `AGENTS.md`. Claude Code
-reads `CLAUDE.md` instead. Both lead to one operating contract, `agent.md`. Platform setup,
-sandbox approvals and known limits: `docs/PLATFORMS.md`.
+This file routes Codex, Antigravity, Grok Build and every other agent that reads `AGENTS.md`.
+Claude Code reads `CLAUDE.md` instead. Both lead to one operating contract, `agent.md`.
+Platform setup, sandbox approvals and known limits: `docs/PLATFORMS.md`.
+
+Grok Build also loads `CLAUDE.md`, and it may load `agent.md`. Follow this file for the role.
+`@agent.md` does not expand. If the full text of `agent.md` is not in your context, read it.
 
 ## Find your role
 
@@ -66,7 +69,8 @@ This section applies only outside a study.
 
 Skills in `.agents/skills/` are optional shortcuts: `ae-session` (start, resume, recover),
 `ae-monitor` (watcher and events), `ae-handover` (end a session or switch platform) and
-`harness-maintenance`. Invoke them by name (`$ae-session` in Codex, `/ae-session` in Antigravity).
+`harness-maintenance`. Invoke them by name (`$ae-session` in Codex, `/ae-session` in Antigravity
+and Grok Build).
 Reviewer agents (`research-reviewer`, `harness-reviewer`) run only when the owner asks for one.
 
 ## The contract, inlined for Antigravity

@@ -2,11 +2,11 @@
 """Offline tests for multi-platform support (stdlib only): python3 tests/test_platforms.py
 
 Static checks of the agent entry points (AGENTS.md, CLAUDE.md), the shared skills, the reviewer
-agents for Codex, Antigravity and Claude Code, and the platform documentation. The documented
-start commands and the host AGENTS.md install run in throwaway directories with stub `codex` and
-`agy` programs. A file that parses here is not proof that a vendor runtime loads it: the manual
-checks are in docs/OFFLINE-COMPATIBILITY-VALIDATION.md. Nothing here starts an agent, reaches a
-network or touches a real workspace.
+agents for Codex, Antigravity, Claude Code and Grok Build, and the platform documentation. The
+documented start commands and the host AGENTS.md install run in throwaway directories with stub
+`codex`, `agy` and `grok` programs. A file that parses here is not proof that a vendor runtime
+loads it: the manual checks are in docs/OFFLINE-COMPATIBILITY-VALIDATION.md. Nothing here starts
+an agent, reaches a network or touches a real workspace.
 """
 import json
 import os
@@ -310,6 +310,28 @@ class ClaudeCompatibility(unittest.TestCase):
             self.assertEqual(set(data["permissions"]), {"allow"}, rel)
 
 
+class GrokCompatibility(unittest.TestCase):
+    def test_claude_entry_point_unchanged_for_grok(self):
+        text = read("CLAUDE.md")
+        self.assertEqual(re.findall(r"@[^\s]+", text), ["@agent.md"])
+        self.assertNotIn("Grok", text)
+        self.assertFalse(os.path.exists(os.path.join(H, ".grok")))
+
+    def test_grok_route_keeps_one_contract(self):
+        text = " ".join(read("AGENTS.md").split())
+        for phrase in ("Grok Build", "Follow this file for the role", "`@agent.md` does not expand",
+                       "If the full text of `agent.md` is not in your context, read it"):
+            self.assertIn(phrase, text)
+        host = " ".join(read("templates/AGENTS.md").split())
+        self.assertIn("Grok Build", host)
+        plat = " ".join(read("docs/PLATFORMS.md").split())
+        for phrase in ("grok --permission-mode default", ".claude/settings.json", "66 allow rules",
+                       "attended mode", "Linux loading of lowercase `agent.md` is unverified",
+                       "Do not add a `.grok/` copy of the contract"):
+            self.assertIn(phrase, plat)
+        self.assertIn("Grok Build", read("procedures/monitoring.md"))
+
+
 class Contract(unittest.TestCase):
     TITLES = ["Role", "Workspace selection and isolation", "Owner authority and sources of truth",
               "Invariants", "Scientific integrity", "Session start and recovery", "The research loop",
@@ -338,7 +360,8 @@ class Contract(unittest.TestCase):
 
     def test_platform_rules_in_procedures(self):
         mon = " ".join(read("procedures/monitoring.md").split())
-        for rule in ("Claude Code does this (unchanged)", "attended mode", "exactly **one** `ae-watch` per workspace",
+        for rule in ("Claude Code does this (unchanged)", "attended mode", "Codex, Grok Build",
+                     "exactly **one** `ae-watch` per workspace",
                      "is agent polling", "& disown", "To re-arm your own watcher after it exited, do not ask",
                      "Set `--max-hours` below the time to the nearest standby renewal",
                      "ps -eo pid,args | grep '[a]e-watch'", "The list can omit processes outside a sandbox",
@@ -352,7 +375,7 @@ class Contract(unittest.TestCase):
             self.assertIn(rule, sub)
         self.assertNotIn("can revisit an entry if submission returned no job ID", sub)
         mem = " ".join(read("procedures/memory.md").split())
-        self.assertIn("A switch to another agent platform (Codex, Claude Code, Antigravity) ends the session", mem)
+        self.assertIn("A switch to another agent platform (Codex, Claude Code, Antigravity, Grok Build) ends the session", mem)
         self.assertIn("chat history or memory is never a source", mem)
         tr = " ".join(read("procedures/troubleshooting.md").split())
         self.assertIn("A command blocked by the sandbox", tr)
@@ -584,18 +607,27 @@ class PlatformDocs(unittest.TestCase):
         lines = [c for _, c in start_commands()]
         codex = [c for c in lines if c.startswith("codex ")]
         agy = [c for c in lines if c.startswith("agy ")]
+        grok = [c for c in lines if c.startswith("grok ")]
         opt_in = "codex --sandbox danger-full-access --ask-for-approval never"
         self.assertEqual(codex.count(opt_in), 1)
         self.assertIn(("PLATFORMS.md", opt_in), start_commands())
         codex.remove(opt_in)  # Only the dedicated opt-in may differ from supervised defaults.
         self.assertEqual(len(agy), 2)
+        self.assertEqual(len(grok), 3)
         base = 'codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user -c sandbox_workspace_write.network_access=false'
         host_dir = ' --add-dir "$(dirname "$PWD")"'
+        grok_base = "grok --permission-mode default"
         self.assertCountEqual(codex, [base, base + host_dir, base + host_dir])
         self.assertCountEqual(agy, ["agy" + host_dir] * 2)
+        self.assertCountEqual(grok, [grok_base, grok_base + host_dir, grok_base + host_dir])
         for c in codex + agy:
             for bad in ("--yolo", "--dangerously", "danger-full-access", "never", "--full-auto", "--mode", "auto_review"):
                 self.assertNotIn(bad, c)
+            self.assertNotRegex(c, r"\$\([^)]*\bcd\b", "fish runs a cd inside $( ) in the calling shell")
+        for c in grok:
+            for bad in ("--yolo", "--always-approve", "bypassPermissions", "--sandbox", "auto"):
+                self.assertNotIn(bad, c)
+            self.assertIn("--permission-mode default", c)
             self.assertNotRegex(c, r"\$\([^)]*\bcd\b", "fish runs a cd inside $( ) in the calling shell")
 
     def test_full_access_is_scoped(self):
@@ -623,17 +655,17 @@ class PlatformDocs(unittest.TestCase):
 def start_commands():
     """The documented agent start lines: (source, command) from PLATFORMS.md "Start" and README."""
     out = []
-    for title in ("Codex (primary)", "Antigravity (secondary)"):
+    for title in ("Codex (primary)", "Antigravity (secondary)", "Grok Build"):
         for block in re.findall(r"```bash\n(.*?)```", platforms_section(title), re.S):
             for line in block.splitlines():
                 line = line.strip()
-                if line.startswith(("codex ", "agy ")):
+                if line.startswith(("codex ", "agy ", "grok ")):
                     out.append(("PLATFORMS.md", line))
     assert len(out) >= 3, "no start lines found in docs/PLATFORMS.md"
     readme = read("README.md")
     qs = readme[readme.index("## Quick start"):]
     for line in re.search(r"```bash\n(.*?)```", qs, re.S).group(1).splitlines():
-        if line.startswith(("codex ", "agy ")):
+        if line.startswith(("codex ", "agy ", "grok ")):
             out.append(("README.md", line.split("  #")[0].strip()))
     return out
 
@@ -648,7 +680,7 @@ class StartCommands(unittest.TestCase):
         os.makedirs(self.harness)
         self.stubs = os.path.join(self.tmp, "stubs")
         os.makedirs(self.stubs)
-        for name in ("codex", "agy"):
+        for name in ("codex", "agy", "grok"):
             path = os.path.join(self.stubs, name)
             with open(path, "w") as f:
                 f.write('#!/bin/sh\nprintf "cwd=%s\\n" "$PWD"; for a in "$@"; do printf "arg=%s\\n" "$a"; done\n')
@@ -661,14 +693,14 @@ class StartCommands(unittest.TestCase):
         cmds = start_commands()
         plat = {c for s, c in cmds if s == "PLATFORMS.md"}
         readme = [c for s, c in cmds if s == "README.md"]
-        self.assertEqual(len(readme), 2)
+        self.assertEqual(len(readme), 3)
         for c in readme:
             self.assertIn(c, plat, f"README start line differs from docs/PLATFORMS.md: {c}")
         self.assertIn("approvals_reviewer=user", " ".join(c for c in plat if c.startswith("codex")))
 
     def test_start_lines_keep_the_harness_as_working_directory(self):
         cmds = [c for s, c in start_commands() if s == "PLATFORMS.md"]
-        self.assertEqual(len(cmds), 4)
+        self.assertEqual(len(cmds), 6)
         env = dict(os.environ, PATH=self.stubs + os.pathsep + os.environ.get("PATH", ""))
         env.pop("BASH_ENV", None)
         argv = {"bash": ["bash", "-c"], "zsh": ["zsh", "-f", "-c"], "fish": ["fish", "--no-config", "-c"]}
@@ -684,9 +716,13 @@ class StartCommands(unittest.TestCase):
                     cwd = [x[4:] for x in lines if x.startswith("cwd=")][0]
                     self.assertTrue(os.path.samefile(cwd, self.harness), f"{sh}: {cmd} started in {cwd}")
                     args = [x[4:] for x in lines if x.startswith("arg=")]
-                    expected = ["--sandbox", "workspace-write", "--ask-for-approval", "on-request",
-                                "-c", "approvals_reviewer=user", "-c", "sandbox_workspace_write.network_access=false"
-                                ] if cmd.startswith("codex ") else []
+                    if cmd.startswith("codex "):
+                        expected = ["--sandbox", "workspace-write", "--ask-for-approval", "on-request",
+                                    "-c", "approvals_reviewer=user", "-c", "sandbox_workspace_write.network_access=false"]
+                    elif cmd.startswith("grok "):
+                        expected = ["--permission-mode", "default"]
+                    else:
+                        expected = []
                     if "--sandbox danger-full-access" in cmd:
                         expected = ["--sandbox", "danger-full-access", "--ask-for-approval", "never"]
                     if "--add-dir" in cmd:

@@ -1,7 +1,8 @@
 # slurm-agentic-engineering
 
 This harness lets an AI agent on your laptop run a research study on **CMU Babel**. The agent can
-be **OpenAI Codex**, **Claude Code** or **Google Antigravity** ([`docs/PLATFORMS.md`](docs/PLATFORMS.md)).
+be **OpenAI Codex**, **Claude Code**, **Google Antigravity** or **Grok Build**
+([`docs/PLATFORMS.md`](docs/PLATFORMS.md)).
 The agent plans the work, submits Slurm jobs pinned to a commit, gives code changes to tinkers
 (Codex or Claude Code agents on compute nodes), brings small results home, and keeps the scientific state
 in a few short documents. Slurm stays the only source of truth for job status.
@@ -15,8 +16,9 @@ repository such as `research/01-Dec-18-2026/`. The harness holds only reusable c
 
 ## For an agent starting here
 
-1. Find your role in [`AGENTS.md`](AGENTS.md) (Codex, Antigravity) or [`CLAUDE.md`](CLAUDE.md)
-   (Claude Code). To run a study, read [`agent.md`](agent.md): the operating contract. It is
+1. Find your role in [`AGENTS.md`](AGENTS.md) (Codex, Antigravity, Grok Build) or
+   [`CLAUDE.md`](CLAUDE.md) (Claude Code). To run a study, read [`agent.md`](agent.md): the
+   operating contract. It is
    short, always applies, and routes you to the procedure in [`procedures/`](procedures/) that
    each action needs. To change the harness itself, start no research session.
 2. The owner names the workspace and says whether to create or resume it. If not, ask.
@@ -35,9 +37,11 @@ git clone git@github.com:FlightVin/slurm-agentic-engineering.git && cd slurm-age
 codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user -c sandbox_workspace_write.network_access=false --add-dir "$(dirname "$PWD")"
 claude
 agy --add-dir "$(dirname "$PWD")"
+grok --permission-mode default --add-dir "$(dirname "$PWD")"
 ```
-The three lines start OpenAI Codex, Claude Code and the Antigravity CLI. In Antigravity, press
-Shift+Tab until the status bar shows no mode name (`default` mode), so it asks before commands.
+The four lines start OpenAI Codex, Claude Code, the Antigravity CLI and Grok Build. In Antigravity,
+press Shift+Tab until the status bar shows no mode name (`default` mode), so it asks before
+commands. Grok Build still auto-runs the `ae` commands that `.claude/settings.json` allows.
 
 Codex defaults to supervised execution with approval for Babel commands and workspace commits.
 For unattended CLI work in an isolated environment, see [Full access for one study](docs/PLATFORMS.md#full-access-for-one-study).
@@ -64,8 +68,8 @@ also asks what the project is for and writes PROJECT.md with you.
 
 You can also start the agent in the project root. With Claude Code, say: *"Read and follow
 `slurm-agentic-engineering/agent.md`. Resume the research workspace `research/<name>/`."* With
-Codex or Antigravity, first install the host `AGENTS.md` (`docs/PLATFORMS.md`, "Host-root
-start").
+Codex, Antigravity or Grok Build, first install the host `AGENTS.md` (`docs/PLATFORMS.md`,
+"Host-root start").
 
 ## Before you start (once per laptop and account)
 
@@ -88,15 +92,16 @@ start").
 3. **Slurm access.** Your account needs `preempt_qos`, `preempt_cpu_qos` and, for the
    non-preemptible pool, `normal`. `ae doctor` checks this.
 4. **Tools.** Laptop: bash, git, ssh, rsync, python3 ≥ 3.8, and one agent platform: the Codex
-   CLI, Claude Code or Antigravity. Babel: git (≥ 2.35, for the sparse pinned worktrees; Babel
+   CLI, Claude Code, Antigravity or Grok Build. Babel: git (≥ 2.35, for the sparse pinned worktrees; Babel
    has 2.52) and tmux are already installed. Install Claude Code under your Babel home only if
    you want tinkers: tinkers are Claude Code whichever platform runs on the laptop.
 
 ## Permissions
 
-Codex and Antigravity: the harness installs no configuration for them and trusts nothing for
-you. Their sandbox and approval rules decide, as `docs/PLATFORMS.md` explains. The rest of this
-section is about Claude Code.
+Codex, Antigravity and Grok Build: the harness installs no extra configuration for them and
+trusts nothing for you. Their sandbox and approval rules decide, as `docs/PLATFORMS.md`
+explains. Grok Build also reads `.claude/settings.json`. The rest of this section is about
+Claude Code.
 
 The harness's `.claude/settings.json` pre-approves every `ae`, `ae-watch`, `ae-capacity` and
 `ae-topup` command, the named offline test commands, `bash -n`, `date`, and
@@ -130,10 +135,10 @@ summarise"*, *"Investigate why job N failed"*, *"Update the report"*, *"Write a 
 
 | file | for | contents |
 |---|---|---|
-| [`AGENTS.md`](AGENTS.md), [`CLAUDE.md`](CLAUDE.md) | the agent, at start | entry points: role routing (Codex and Antigravity read `AGENTS.md`; Claude Code reads `CLAUDE.md`) |
+| [`AGENTS.md`](AGENTS.md), [`CLAUDE.md`](CLAUDE.md) | the agent, at start | entry points: role routing (Codex, Antigravity and Grok Build read `AGENTS.md`; Claude Code reads `CLAUDE.md`) |
 | [`agent.md`](agent.md) | the agent, always | the operating contract and the routing table |
 | [`procedures/`](procedures/) | the agent, on demand | one procedure per activity: first run, migration, memory, experiments, submission, monitoring, harvesting, Slurm, troubleshooting, tinkers, evaluation, auditing, reporting, writing, harness changes |
-| [`docs/PLATFORMS.md`](docs/PLATFORMS.md) | the owner, the agent | Codex, Antigravity and Claude Code: start, approvals, monitoring, switching, limits |
+| [`docs/PLATFORMS.md`](docs/PLATFORMS.md) | the owner, the agent | Codex, Antigravity, Claude Code and Grok Build: start, approvals, monitoring, switching, limits |
 | [`docs/REFERENCE.md`](docs/REFERENCE.md) | anyone | terms, workspace rules, manual setup, how a run works, layout, configuration, commands, tests, known limits |
 | [`docs/OPERATOR.md`](docs/OPERATOR.md) | the owner | questions an operator asks |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | maintainers | the design and why |

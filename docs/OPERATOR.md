@@ -204,7 +204,7 @@ as follows:
 
 ## 12. What does a fresh session read first?
 `CLAUDE.md` → `agent.md` (auto-loaded; Claude Code), or `AGENTS.md` → `agent.md` (read in full;
-Codex, Antigravity) → `bin/ae -w <workspace> bootstrap`. Bootstrap is
+Codex, Antigravity, Grok Build) → `bin/ae -w <workspace> bootstrap`. Bootstrap is
 read-only and offline. It names the workspace's condition (for example RESUME, MISSING,
 FIRST-RUN-INTERRUPTED, LEGACY, RESET, CONFLICT), the procedure to follow, and the exact files and
 line ranges to read: on a resume, `logs/STATE.md`, `logs/CHECKLIST.md`, the newest handover(s)

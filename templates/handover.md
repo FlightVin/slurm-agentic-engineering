@@ -10,7 +10,7 @@
 ## In flight
 <!-- Identifiers only: expid and job ID of submitted work, tinker ids, watcher labels to re-arm.
      Slurm is the source of truth: the next session checks them with `ae status --brief`.
-     Name the agent platform you used (Codex, Claude Code, Antigravity), and say whether an
+     Name the agent platform you used (Codex, Claude Code, Antigravity, Grok Build), and say whether an
      ae-watch or ae-topup still runs and where (agent background task or the owner's terminal):
      the next session must run only one watcher. -->
 

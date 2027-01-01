@@ -29,6 +29,7 @@ Run started on 2026-12-21 at 16:15 UTC. The baseline was upstream
 | D20 | Login-node Git, tmux, Python, Codex and SSH observed. | Qualify batch capabilities and approved outbound service before updating site-specific claims. |
 | D21 | Strict capacity mode reads static assignments. Other query paths retain the current config behavior. | Make the general query changes in a separately tested increment, including legacy shell config. |
 | D22 | `ae-capacity --strict` reports unknown on a failed query or invalid accounting. | Verify a valid and a failed read on the cluster before adopting it for studies. |
+| Grok orchestrator | Laptop inspect on 2026-12-31: Grok 2.0.31 loaded harness instructions, skills, reviewer agents and 66 Claude allow rules. | Interactive study, compaction restore, Linux `agent.md` load and watcher wake remain unverified. GPU checks stay due. CPU live checks were not run. |
 
 ## Local and Babel evidence
 

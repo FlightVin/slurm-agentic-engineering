@@ -49,7 +49,7 @@ The owner may supply a research specification: a file path, text in the message,
 
 ## Steps
 
-The owner only clones the harness and starts the agent (Codex, Claude Code or Antigravity:
+The owner only clones the harness and starts the agent (Codex, Claude Code, Antigravity or Grok Build:
 `docs/PLATFORMS.md`) with the name of a new workspace. You do the rest. Do the steps in order. If
 a step fails, stop and report; do not work around it. Ask the owner all questions in ONE message
 (step 3), each with a recommended default. From step 2 on, after each step, add a dated line

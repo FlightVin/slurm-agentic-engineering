@@ -223,3 +223,25 @@ Do these on the laptop. None needs the cluster.
 No step of this phase connected to the cluster, ran ssh, scp or rsync against a real host,
 submitted or touched a Slurm job, ran `ae` against a real workspace, read credentials, or changed
 a global agent configuration. The guard stubs logged no call in any test run.
+
+## 11. Grok Build laptop orchestrator (2026-12-31)
+
+This later change adds Grok Build as a laptop orchestrator. It does not change Codex, Claude
+Code or Antigravity start commands, `CLAUDE.md`, or `.claude/settings.json`.
+
+Checked on this laptop with Grok 2.0.31:
+
+| fact | evidence | status |
+|---|---|---|
+| instruction files in the harness | `grok inspect` listed `Agents.md`, `Claude.md` and `AGENT.md` | verified on this case-insensitive Mac |
+| `@agent.md` expansion | `CLAUDE.md` still contains the unexpanded import | verified |
+| host-root start without a host `AGENTS.md` | `grok inspect` in the parent folder listed no project instructions | verified |
+| `.claude/settings.json` | `grok inspect` loaded 66 allow rules, 0 skipped | verified |
+| skills | inspect listed `ae-session`, `ae-monitor`, `ae-handover`, `harness-maintenance` | verified |
+| reviewer agents | inspect listed `harness-reviewer` and `research-reviewer` | verified from `.claude/agents/` |
+| background wake | `sleep 20; echo done` finished; no mid-turn wake was observed | unverified; attended mode |
+| Linux load of lowercase `agent.md` | not run | unverified |
+| compaction restore of project instructions | not run | unverified |
+| `.agents/agents/` discovery | inspect named the Claude copies | unverified |
+
+No `.grok/` files were added. Offline suites block the real `grok` binary.

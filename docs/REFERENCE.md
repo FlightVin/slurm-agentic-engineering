@@ -8,10 +8,11 @@ The agent's rules are in `agent.md` and `procedures/`; the design is in `ARCHITE
 
 - **authoritative branch** (`AE_BRANCH`): the branch whose commits runs are pinned to.
 - **pinned**: a job runs an exact commit that cannot change while it is queued.
-- **orchestrator**: the laptop agent that runs a study: Codex, Claude Code or Antigravity
-  (`docs/PLATFORMS.md`).
-- **entry point**: the file a platform reads at start: `AGENTS.md` (Codex, Antigravity) or
-  `CLAUDE.md` (Claude Code). Both lead to `agent.md`.
+- **orchestrator**: the laptop agent that runs a study: Codex, Claude Code, Antigravity or
+  Grok Build (`docs/PLATFORMS.md`).
+- **entry point**: the file a platform reads at start: `AGENTS.md` (Codex, Antigravity, Grok
+  Build) or `CLAUDE.md` (Claude Code). Both lead to `agent.md`. Grok Build also loads
+  `CLAUDE.md`.
 - **tinker**: a compute-side Claude agent that changes code on its own branch (`inv-<name>/<id>` by default).
   It is Claude Code whichever platform runs the orchestrator.
 - **standby**: a long-running placeholder job that holds a node, so a tinker or check can start at

@@ -17,8 +17,8 @@ code is pinned, and how tinkers and standby work.
       (code only)
 ```
 
-The laptop agent is Codex, Claude Code or Antigravity (`docs/PLATFORMS.md`); scoped tinkers on the
-cluster use Codex or Claude Code. Only **git** carries code (and the tracked research workspaces, which
+The laptop agent is Codex, Claude Code, Antigravity or Grok Build (`docs/PLATFORMS.md`); scoped
+tinkers on the cluster use Codex or Claude Code. Only **git** carries code (and the tracked research workspaces, which
 pinned worktrees leave out) between the places. Only **small distillates** come home. Job status
 is never copied anywhere: the harness asks Slurm for it each time.
 
@@ -91,10 +91,11 @@ The agent's context is a budget. Three rules keep it small without losing a requ
   read when the routing table says so. Nothing imports a procedure.
 - **One contract, thin entry points.** Each platform reads its own entry point, and each entry
   point leads to `agent.md`. `CLAUDE.md` (Claude Code) imports only `agent.md`. `AGENTS.md`
-  (Codex, Antigravity) routes by role: research orchestrator, harness maintainer, delegated
-  reviewer, compute tinker. It tells the agent to read `agent.md` in full whenever its full text
-  is not in context; Antigravity also inlines it with an include. Claude Code ignores
-  `AGENTS.md` while a `CLAUDE.md` exists, so no platform loads the routing twice. The skills in
+  (Codex, Antigravity, Grok Build) routes by role: research orchestrator, harness maintainer,
+  delegated reviewer, compute tinker. It tells the agent to read `agent.md` in full whenever its
+  full text is not in context; Antigravity also inlines it with an include. Claude Code ignores
+  `AGENTS.md` while a `CLAUDE.md` exists. Grok Build loads `AGENTS.md`, `CLAUDE.md` and, on a
+  case-insensitive filesystem, `agent.md`. The skills in
   `.agents/skills/` only route to the contract and the procedures, and the reviewer agents
   (`.codex/agents/`, `.agents/agents/`, `.claude/agents/`) only read and report; no engine code
   reads either.
