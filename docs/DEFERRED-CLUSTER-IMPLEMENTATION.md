@@ -579,8 +579,8 @@ self-tests of that step before real use. Mocked tests do not prove such a change
 
 ## D23. Grok Build as a scoped compute worker
 
-1. **Current behaviour.** `--provider grok` stops with a clear error. Codex and Claude workers
-   are unchanged. The default tinker is unchanged.
+1. **Current behaviour.** `--provider grok` stops with a clear error before ssh. Codex and
+   Claude workers are unchanged. The default tinker is unchanged.
 2. **Desired behaviour.** A Grok worker runs inspect and edit turns inside the same isolation as
    Codex and Claude: bubblewrap, a private credential mount, no credential exposure to the
    model's tools, restricted tools, and strict event validation.

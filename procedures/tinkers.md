@@ -4,8 +4,9 @@ Read this before preparing a brief or running `ae tinker`, `ae launch`, `ae repo
 `ae worker-stop`, `ae checkpoint`, or `ae accept`.
 
 A scoped Tinker works on one investigation inside a running workspace standby.
-Select Codex or Claude Code. `--provider grok` stops: Grok worker isolation is
-not qualified (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, D23). The laptop keeps
+Select Codex or Claude Code. `--provider grok` stops before cluster contact:
+Grok worker isolation is not qualified (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`,
+D23). The laptop keeps
 its Git credentials and publishes the verified changes for review. The study
 owner retains approval over research operations and acceptance.
 

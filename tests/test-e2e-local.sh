@@ -402,6 +402,18 @@ out=$(PATH="$T/nofetch:$PATH" "$AE" -w research/ws1 launch ts --jobid 4242 2>&1)
 expect "launch stops when it cannot fetch the tinker branch (never a worktree with every workspace)" '[ $rc -ne 0 ] && grep -q "cannot fetch" <<<"$out" && ! grep -q "^srun" "$MOCK_SLURM/ctl-calls"'
 out=$("$AE" -w research/ws1 launch ts --jobid 4242 2>&1); rc=$?; expect "a launch whose srun succeeds exits 0" '[ $rc -eq 0 ] && grep -q "agent running" <<<"$out"'
 out=$(MOCK_SRUN_FAIL=1 "$AE" -w research/ws1 launch ts --jobid 4242 2>&1); rc=$?; expect "a launch whose srun fails exits non-zero" '[ $rc -ne 0 ] && grep -q "tinker did not start" <<<"$out"'
+: > "$T/ssh-grok.log"
+out=$(MOCK_SSH_LOG="$T/ssh-grok.log" "$AE" -w research/ws1 launch ts --provider grok --jobid 4242 2>&1); rc=$?
+expect "launch --provider grok stops before ssh" '[ $rc -ne 0 ] && grep -q "Grok worker isolation is not qualified" <<<"$out" && [ ! -s "$T/ssh-grok.log" ]'
+: > "$T/ssh-grok.log"
+out=$(MOCK_SSH_LOG="$T/ssh-grok.log" "$AE" -w research/ws1 tinker grokstop --provider grok --jobid 4242 <<<'# brief' 2>&1); rc=$?
+expect "tinker --provider grok stops before investigate or ssh" '[ $rc -ne 0 ] && grep -q "Grok worker isolation is not qualified" <<<"$out" && [ ! -s "$T/ssh-grok.log" ] && [ ! -e "$WS/artifacts/inv/grokstop/brief.md" ]'
+: > "$T/ssh-codex.log"
+out=$(MOCK_SSH_LOG="$T/ssh-codex.log" "$AE" -w research/ws1 launch ts --provider codex --jobid 4242 2>&1); rc=$?
+expect "launch --provider codex still contacts the cluster before it stops" '[ $rc -ne 0 ] && grep -q "scoped worker requires" <<<"$out" && [ -s "$T/ssh-codex.log" ]'
+: > "$T/ssh-claude.log"
+out=$(MOCK_SSH_LOG="$T/ssh-claude.log" "$AE" -w research/ws1 launch ts --jobid 4242 2>&1); rc=$?
+expect "the default Claude tinker launch still contacts the cluster" '[ $rc -eq 0 ] && grep -q "agent running" <<<"$out" && [ -s "$T/ssh-claude.log" ]'
 
 echo "== exact expids, --replace order, failed copies and cancels, ssh drops, final states, handover line"
 cp "$HC/selftest/ae-smoke.sh" "$WS/artifacts/exp/run.1.sh"; cp "$HC/selftest/ae-smoke.sh" "$WS/artifacts/exp/runx1.sh"

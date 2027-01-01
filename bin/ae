@@ -1901,7 +1901,7 @@ cmd_worker_action() {
 }
 
 cmd_launch() {
-    load_config; ensure_link
+    load_config
     local id="" j="" tier="$AE_DBG_CPU_NAME" ptier="cpu" topup=0
     local provider="${AE_WORKER_PROVIDER:-}" retry=0
     while [ $# -gt 0 ]; do
@@ -1923,6 +1923,9 @@ cmd_launch() {
     [ -n "$id" ] || die "usage: ae launch <id> [--gpu|--gen|--preempt] [--jobid J] [--topup]"
     valid_name "tinker id" "$id"
     case "$provider" in ''|codex|claude|grok) ;; *) die "worker provider must be codex, claude or grok";; esac
+    # Isolation is not qualified. Stop before ssh, scp or a standby lookup.
+    [ "$provider" != grok ] || die "Grok worker isolation is not qualified (docs/DEFERRED-CLUSTER-IMPLEMENTATION.md, D23)"
+    ensure_link
     [ "$retry" = 0 ] || [ -n "$provider" ] || die "--retry requires a scoped worker provider"
     local brief="$INV_DIR/$id/brief.md"
     [ -f "$brief" ] || die "no brief at $brief (run: ae investigate $id)"
@@ -1939,7 +1942,6 @@ cmd_launch() {
             grok) auth_file="${AE_GROK_WORKER_AUTH_FILE:-$auth_file}";;
         esac
         [ -n "$auth_file" ] || die "set the remote credential file for the $provider worker"
-        [ "$provider" != grok ] || die "Grok worker isolation is not qualified (docs/DEFERRED-CLUSTER-IMPLEMENTATION.md, D23)"
     else
         worker_has_attempt "$id" && die "investigation $id uses a scoped worker; specify its provider"
         [ -n "${AE_AGENT_CMD:-}" ] || die "select a scoped worker with --provider codex or --provider claude (see procedures/tinkers.md)"
@@ -2171,15 +2173,18 @@ cmd_tinker() {
     ws_require
     local id="${1:-}"; [ -n "$id" ] || die "usage: ae tinker <id> [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md"; shift
     valid_name "tinker id" "$id"
-    local lflags=()
+    local lflags=() tprovider=""
     while [ $# -gt 0 ]; do
         case "$1" in --gpu|--gen|--preempt|--topup|--retry) lflags+=("$1"); shift;;
                      --provider) [ "$#" -ge 2 ] || die "--provider needs codex, claude or grok"
-                                 lflags+=("$1" "$2"); shift 2;;
+                                 tprovider="$2"; lflags+=("$1" "$2"); shift 2;;
                      --jobid) [ $# -ge 2 ] && valid_jobid "$2" || die "--jobid needs a numeric job id"
                               lflags+=("$1" "$2"); shift 2;;
                      *) break;; esac
     done
+    load_config
+    [ -n "$tprovider" ] || tprovider="${AE_WORKER_PROVIDER:-}"
+    [ "$tprovider" != grok ] || die "Grok worker isolation is not qualified (docs/DEFERRED-CLUSTER-IMPLEMENTATION.md, D23)"
     # Read stdin completely BEFORE writing the brief: stdin may be artifacts/inv/<id>/brief.md
     # itself, and `cat > brief.md` would truncate it before it is read.
     local tmpb; tmpb=$(mktemp)

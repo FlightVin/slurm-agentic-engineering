@@ -47,7 +47,7 @@ ControlMaster and the round trip. A stale ControlMaster hangs rather than fails;
 re-establish it. If ssh to Babel fails, report it to the owner. Re-arm the watcher when Slurm is
 readable again.
 
-## A command blocked by the sandbox (Codex, Antigravity)
+## A command blocked by the sandbox (Codex, Antigravity, Grok Build)
 
 A command that fails inside a sandbox usually did not reach the cluster. Typical causes: no
 network, no access to `~/.ssh`, or a read-only `.git`. It is not a Slurm, ssh or job failure,
