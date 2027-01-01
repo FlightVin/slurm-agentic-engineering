@@ -141,10 +141,6 @@ class GitFixture(unittest.TestCase):
             self.assertRegex(directory, r"^/fixture/root/worker-v2/one/[a-f0-9]{32}$")
 
         endpoint.copy.side_effect = record
-        grok = SimpleNamespace(id="one", provider="grok", auth_file="/fixture/auth", provider_bin="")
-        with self.assertRaisesRegex(ValueError, "Grok worker isolation is not qualified"):
-            workflow.launch(grok, endpoint, "/fixture/server")
-        endpoint.script.assert_not_called()
         args = SimpleNamespace(id="one", provider="codex", auth_file="/fixture/auth", provider_bin="", authoritative="main",
                                repo=self.repo, remote="publication", branch=BRANCH, brief=brief,
                                exclude=[], route=[ROUTE], job=42, retry=False, account="approved", node="allowed-node")
@@ -164,6 +160,30 @@ class GitFixture(unittest.TestCase):
         dispatch = endpoint.script.call_args
         self.assertEqual(dispatch.args[1:5], ("one", "dispatch", manifest["attempt"], "new"))
         self.assertEqual(dispatch.kwargs["step"], allocation)
+
+    def test_grok_launch_is_accepted(self):
+        self.dirty_local()
+        brief = self.root / "brief.md"
+        brief.write_text("Change the scoped value only.\n")
+        (self.root / "worker.json").write_text(json.dumps(edit_plan()))
+        allocation = dict(job_id=42, restart=2, node="allowed-node", route=ROUTE, account="approved")
+        endpoint = Mock(root="/fixture/root")
+        endpoint.script.side_effect = [allocation, {"state": "running"}]
+        uploaded = {}
+
+        def record(paths, directory):
+            uploaded.update({path.name: path.read_bytes() for path in paths})
+
+        endpoint.copy.side_effect = record
+        args = SimpleNamespace(id="one", provider="grok", auth_file="/fixture/auth", provider_bin="",
+                               authoritative="main", repo=self.repo, remote="publication", branch=BRANCH,
+                               brief=brief, exclude=[], route=[ROUTE], job=42, retry=False,
+                               account="approved", node="allowed-node")
+        with redirect_stdout(StringIO()):
+            workflow.launch(args, endpoint, "/fixture/server")
+        manifest = json.loads(uploaded["manifest.json"])
+        self.assertEqual(manifest["provider"], "grok")
+        self.assertIn("relay.py", uploaded)
 
     def test_checkpoint_preserves_staging_worktree_and_local_only_commits(self):
         git(self.repo, "commit", "--allow-empty", "-qm", "local-only parent")

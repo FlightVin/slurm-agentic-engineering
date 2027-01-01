@@ -347,6 +347,10 @@ class RuntimeScopeTest(unittest.TestCase):
                     self.assertIn(provider.GROK_TOKEN_PATH, prefix)
                     self.assertEqual(tools, frozenset((*provider.GROK_INSPECT_TOOLS, *provider.GROK_EDIT_TOOLS)))
                     self.assertIn("search_replace,write", args[args.index("--tools") + 1])
+                    self.assertEqual(args[args.index("--permission-mode") + 1], "dontAsk")
+                    self.assertEqual(args[args.index("--allow") + 1], "Write")
+                    self.assertEqual(args[args.index("--allow", args.index("--allow") + 1) + 1], "Edit")
+                    self.assertNotIn("acceptEdits", args)
                     self.assertIn("run_terminal_cmd", args[args.index("--disallowed-tools") + 1])
                     self.assertIn("web_search", args[args.index("--disallowed-tools") + 1])
                     self.assertEqual(probes[0][1], ["--version"])
@@ -364,6 +368,29 @@ class RuntimeScopeTest(unittest.TestCase):
         self.assertEqual(provider.grok_tools("inspect"), list(provider.GROK_INSPECT_TOOLS))
         self.assertNotIn("write", provider.grok_tools("inspect"))
         self.assertNotIn("run_terminal_cmd", provider.grok_tools("edit"))
+
+    def test_inspect_runtime_keeps_dontAsk(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            auth = root / "grok-api-key"
+            auth.write_text(PLANTED + "\n")
+            auth.chmod(0o600)
+            tree = root / "tree"
+            tree.mkdir()
+            dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                     start_new_session=True)
+            self.addCleanup(lambda: dummy.poll() is None and dummy.kill())
+            manifest = {"provider": "grok", "mode": "inspect", "provider_bin": sys.executable,
+                        "auth_file": str(auth)}
+            with patch.object(provider.sys, "platform", "linux"), \
+                    patch.object(provider, "BWRAP", sys.executable), \
+                    patch.object(provider, "start_relay", return_value=(dummy, 54321)):
+                with provider.grok_runtime(root, tree, manifest) as (_prefix, args, _probes, _fds, tools, _alive):
+                    self.assertEqual(tools, frozenset(provider.GROK_INSPECT_TOOLS))
+                    self.assertEqual(args[args.index("--permission-mode") + 1], "dontAsk")
+                    self.assertNotIn("--allow", args)
+                    self.assertNotIn("write", args[args.index("--tools") + 1])
+            self.assertIsNotNone(dummy.poll())
 
 
 if __name__ == "__main__":

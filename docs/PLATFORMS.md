@@ -15,7 +15,7 @@ for the outstanding interactive and cross-vendor tests.
 | layer | what | platform |
 |---|---|---|
 | laptop orchestration | plans, submits, watches, harvests, decides, writes the workspace documents | Codex, Claude Code, Antigravity or Grok Build |
-| compute tinker | edits code on its own branch on a standby node (`ae tinker`) | Claude Code only, unchanged |
+| compute tinker | edits code on its own branch on a standby node (`ae tinker`) | Codex, Claude Code or Grok Build |
 | Slurm engine | `bin/`, `lib/`, job scripts, ledger, harvest | platform-independent |
 
 All platforms follow one contract, [`agent.md`](../agent.md), and its procedures. Only the
@@ -358,11 +358,12 @@ asks.
 
 ### Compute worker
 
-`--provider grok` is not qualified. Launch and tinker stop before ssh.
-The intended worker uses a relay. The relay reads a dedicated xAI API key from
+`--provider grok` runs a scoped inspect or edit turn.
+The worker uses a relay. The relay reads a dedicated xAI API key from
 `AE_GROK_WORKER_AUTH_FILE`. Grok runs in bubblewrap with a temporary token.
 Do not use `~/.grok/auth.json` or a subscription session token.
-Keep the stop until live inspect, edit and isolation checks pass.
+Inspect allows read and search tools. Edit also allows file writes.
+Shell, web, MCP, subagents, plugins, hooks and memory stay off.
 
 ### Context and recovery
 
@@ -491,9 +492,6 @@ owner names it.
 
 - Codex or Antigravity as the compute tinker. `ae tinker` starts Claude Code
   (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, items D2 and D3).
-- Grok Build as a scoped compute worker. `--provider grok` stops
-  (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`, D23). See "Grok Build".
-  The worker needs a dedicated xAI API key file. Do not use `~/.grok/auth.json`.
 - A qualified automatic wake-up of a Codex session, a Grok Build session, or an Antigravity App
   or IDE session, when a watcher exits. Attended mode replaces it (item D9).
 - Hooks, MCP servers, Codex rules and project configuration files: none is needed, and none is

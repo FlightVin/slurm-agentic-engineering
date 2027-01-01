@@ -4,11 +4,10 @@ Read this before preparing a brief or running `ae tinker`, `ae launch`, `ae repo
 `ae worker-stop`, `ae checkpoint`, or `ae accept`.
 
 A scoped Tinker works on one investigation inside a running workspace standby.
-Select Codex or Claude Code. `--provider grok` stops before cluster contact:
-Grok worker isolation is not qualified (`docs/DEFERRED-CLUSTER-IMPLEMENTATION.md`,
-D23). The laptop keeps
-its Git credentials and publishes the verified changes for review. The study
-owner retains approval over research operations and acceptance.
+Select Codex or Claude Code. `--provider grok` is also available.
+The laptop keeps its Git credentials and publishes the verified changes for
+review. The study owner retains approval over research operations and
+acceptance.
 
 ## Prepare the investigation
 
@@ -41,8 +40,8 @@ owner retains approval over research operations and acceptance.
    `AE_CLAUDE_WORKER_AUTH_FILE` to the private absolute file path on compute.
    `AE_WORKER_AUTH_FILE` is a common fallback. `AE_GROK_WORKER_AUTH_FILE` must
    name a dedicated xAI API key file. Do not use `~/.grok/auth.json` or a
-   session token. `--provider grok` still stops. A Grok relay would read that
-   key outside the namespace. Codex and Claude mount only their own file.
+   session token. The Grok relay reads that key outside the namespace.
+   Codex and Claude mount only their own file.
    Use dedicated provider credentials when available. Avoid placing credentials
    in the repository or brief.
 
@@ -50,7 +49,8 @@ owner retains approval over research operations and acceptance.
 
 - Start or reuse a workspace standby as described in [Slurm operations](slurm.md).
   Launch with `ae launch <id> --provider codex --gen`, with `--provider claude`,
-  or with `--jobid <J>` to choose an already running workspace standby.
+  with `--provider grok`, or with `--jobid <J>` to choose an already running
+  workspace standby.
   `AE_WORKER_PROVIDER` sets the default. `--topup` explicitly authorizes filling
   the selected standby tier. A workspace with no configured provider requires
   an explicit selection.

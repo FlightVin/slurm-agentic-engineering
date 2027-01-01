@@ -18,8 +18,7 @@ code is pinned, and how tinkers and standby work.
 ```
 
 The laptop agent is Codex, Claude Code, Antigravity or Grok Build (`docs/PLATFORMS.md`); scoped
-tinkers on the cluster use Codex or Claude Code. `--provider grok` stops until isolation is
-qualified. Only **git** carries code (and the tracked research workspaces, which
+tinkers on the cluster use Codex, Claude Code or Grok Build. Only **git** carries code (and the tracked research workspaces, which
 pinned worktrees leave out) between the places. Only **small distillates** come home. Job status
 is never copied anywhere: the harness asks Slurm for it each time.
 

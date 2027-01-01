@@ -109,6 +109,19 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual((rc, outcome["state"], self.calls), (1, "failed", []))
         self.assertIn("tool or MCP scope", outcome["reason"])
 
+    def test_grok_repeated_available_commands_are_accepted(self):
+        events = [GROK[0], GROK[0], *GROK[1:]]
+        rc, outcome = self.run_provider(code_for(events), name="grok")
+        self.assertEqual((rc, outcome["state"], self.calls), (0, "complete", [b"Verified locally.\n"]))
+
+    def test_grok_repeated_available_commands_still_reject_extra_tools(self):
+        events = [GROK[0],
+                  {"type": "available_commands", "tools": ["read_file", "run_terminal_cmd"], "commands": []},
+                  *GROK[1:]]
+        rc, outcome = self.run_provider(code_for(events), name="grok")
+        self.assertEqual((rc, outcome["state"], self.calls), (1, "failed", []))
+        self.assertIn("tool or MCP scope", outcome["reason"])
+
     def test_grok_max_turns_fails_closed(self):
         events = [GROK[0], {"type": "max_turns_reached"}]
         rc, outcome = self.run_provider(code_for(events), name="grok")
@@ -290,7 +303,7 @@ class ScopeTest(unittest.TestCase):
                     self.assertEqual(len(fds), 1)
                     self.assertEqual(probes[0][1][-2:], ["auth", "status"])
 
-    def test_grok_runtime_checks_credentials_then_refuses_unqualified_isolation(self):
+    def test_grok_runtime_checks_credentials_then_requires_linux_bubblewrap(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             missing = root / "missing.json"
@@ -311,15 +324,16 @@ class ScopeTest(unittest.TestCase):
             with patch.object(provider, "execute") as execution:
                 with self.assertRaises(provider.ProviderError) as isolation:
                     with provider.runtime(root, root, {"provider": "grok", "mode": "inspect",
+                                                       "provider_bin": sys.executable,
                                                        "auth_file": str(secret)}):
                         pass
-            self.assertIn("isolation is not qualified", str(isolation.exception))
+            self.assertIn("bubblewrap", str(isolation.exception))
             execution.assert_not_called()
 
     def test_help_lists_grok_without_changing_the_default_tinker(self):
         help_text = Path(__file__).resolve().parents[1].joinpath("bin/ae").read_text()
         self.assertIn("--provider codex|claude|grok", help_text)
-        self.assertIn("Grok worker isolation is not qualified", help_text)
+        self.assertNotIn("Grok worker isolation is not qualified", help_text)
         self.assertNotIn("AE_WORKER_PROVIDER=grok", Path(__file__).resolve().parents[1].joinpath("config.example.sh").read_text())
 
     def test_codex_and_claude_runtime_still_require_linux_bubblewrap(self):

@@ -1923,8 +1923,6 @@ cmd_launch() {
     [ -n "$id" ] || die "usage: ae launch <id> [--gpu|--gen|--preempt] [--jobid J] [--topup]"
     valid_name "tinker id" "$id"
     case "$provider" in ''|codex|claude|grok) ;; *) die "worker provider must be codex, claude or grok";; esac
-    # Isolation is not qualified. Stop before ssh, scp or a standby lookup.
-    [ "$provider" != grok ] || die "Grok worker isolation is not qualified (docs/DEFERRED-CLUSTER-IMPLEMENTATION.md, D23)"
     ensure_link
     [ "$retry" = 0 ] || [ -n "$provider" ] || die "--retry requires a scoped worker provider"
     local brief="$INV_DIR/$id/brief.md"
@@ -1944,7 +1942,7 @@ cmd_launch() {
         [ -n "$auth_file" ] || die "set the remote credential file for the $provider worker"
     else
         worker_has_attempt "$id" && die "investigation $id uses a scoped worker; specify its provider"
-        [ -n "${AE_AGENT_CMD:-}" ] || die "select a scoped worker with --provider codex or --provider claude (see procedures/tinkers.md)"
+        [ -n "${AE_AGENT_CMD:-}" ] || die "select a scoped worker with --provider codex, --provider claude or --provider grok (see procedures/tinkers.md)"
     fi
     # Default: the OLDEST running standby (safest under youngest_first preemption).
     # --jobid reuses an allocation you already hold instead of waiting.
@@ -2184,7 +2182,6 @@ cmd_tinker() {
     done
     load_config
     [ -n "$tprovider" ] || tprovider="${AE_WORKER_PROVIDER:-}"
-    [ "$tprovider" != grok ] || die "Grok worker isolation is not qualified (docs/DEFERRED-CLUSTER-IMPLEMENTATION.md, D23)"
     # Read stdin completely BEFORE writing the brief: stdin may be artifacts/inv/<id>/brief.md
     # itself, and `cat > brief.md` would truncate it before it is read.
     local tmpb; tmpb=$(mktemp)

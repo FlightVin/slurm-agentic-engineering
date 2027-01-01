@@ -27,7 +27,6 @@ HOME = "/home/worker"
 CODEX_AUTH = f"{HOME}/.codex/auth.json"
 CLAUDE_AUTH = f"{HOME}/.claude/.credentials.json"
 CLAUDE_KEY = f"{HOME}/.claude/api-key"
-GROK_ISOLATION = "Grok worker isolation is not qualified"
 GROK_HOME = f"{HOME}/.grok"
 GROK_TOKEN_PATH = f"{HOME}/.ae-grok-relay-token"
 GROK_TOKEN_ENV = "AE_GROK_RELAY_TOKEN"
@@ -289,11 +288,15 @@ def grok_runtime(attempt_dir, worktree, manifest):
             denied = list(GROK_DENIED_TOOLS)
             if manifest["mode"] != "edit":
                 denied.extend(GROK_EDIT_TOOLS)
+            # dontAsk runs only pre-approved tools. Native grok -p ignores
+            # acceptEdits, so edit mode pre-approves Write and Edit.
             args = ["--cwd", WORK, "-m", GROK_CATALOG, "--tools", ",".join(tools),
                     "--disallowed-tools", ",".join(denied), "--no-subagents",
                     "--disable-web-search", "--no-memory", "--no-plan",
-                    "--permission-mode", "dontAsk", "--output-format", "streaming-json",
-                    "--verbatim", "-p"]
+                    "--permission-mode", "dontAsk"]
+            if manifest["mode"] == "edit":
+                args.extend(["--allow", "Write", "--allow", "Edit"])
+            args.extend(["--output-format", "streaming-json", "--verbatim", "-p"])
             probes = [("Grok version check failed", ["--version"])]
 
             def alive():
@@ -312,9 +315,12 @@ def runtime(attempt_dir, worktree, manifest):
     if provider not in ("codex", "claude", "grok") or mode not in ("inspect", "edit"):
         raise ProviderError("unsupported provider or worker mode")
     if provider == "grok":
-        # Isolation is not qualified. Check the credential, then refuse to launch.
+        # Check the dedicated key, then run Grok through the loopback relay.
         with credential(manifest.get("auth_file")):
-            raise ProviderError(GROK_ISOLATION)
+            pass
+        with grok_runtime(attempt_dir, worktree, manifest) as grok:
+            yield grok
+        return
     binary = provider_path(provider, manifest.get("provider_bin"))
     client = f"/ae/{provider}"
     box = namespace(worktree, manifest, binary, client)
@@ -453,7 +459,9 @@ class Turn:
             raise ProviderError("Grok reported a failed turn")
         if kind == "available_commands":
             tools = event.get("tools")
-            if (self.started or not isinstance(tools, list)
+            # Grok 1.0.122 emits this startup event twice. A repeat is harmless
+            # when the advertised tools stay inside the allowlist.
+            if (not isinstance(tools, list)
                     or any(not isinstance(tool, str) for tool in tools)
                     or set(tools) - self.allowed_tools):
                 raise ProviderError("Grok initialized with an unexpected tool or MCP scope")

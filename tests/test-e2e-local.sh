@@ -404,10 +404,10 @@ out=$("$AE" -w research/ws1 launch ts --jobid 4242 2>&1); rc=$?; expect "a launc
 out=$(MOCK_SRUN_FAIL=1 "$AE" -w research/ws1 launch ts --jobid 4242 2>&1); rc=$?; expect "a launch whose srun fails exits non-zero" '[ $rc -ne 0 ] && grep -q "tinker did not start" <<<"$out"'
 : > "$T/ssh-grok.log"
 out=$(MOCK_SSH_LOG="$T/ssh-grok.log" "$AE" -w research/ws1 launch ts --provider grok --jobid 4242 2>&1); rc=$?
-expect "launch --provider grok stops before ssh" '[ $rc -ne 0 ] && grep -q "Grok worker isolation is not qualified" <<<"$out" && [ ! -s "$T/ssh-grok.log" ]'
+expect "launch --provider grok contacts the cluster before it stops" '[ $rc -ne 0 ] && grep -q "scoped worker requires" <<<"$out" && [ -s "$T/ssh-grok.log" ]'
 : > "$T/ssh-grok.log"
 out=$(MOCK_SSH_LOG="$T/ssh-grok.log" "$AE" -w research/ws1 tinker grokstop --provider grok --jobid 4242 <<<'# brief' 2>&1); rc=$?
-expect "tinker --provider grok stops before investigate or ssh" '[ $rc -ne 0 ] && grep -q "Grok worker isolation is not qualified" <<<"$out" && [ ! -s "$T/ssh-grok.log" ] && [ ! -e "$WS/artifacts/inv/grokstop/brief.md" ]'
+expect "tinker --provider grok no longer stops before investigate" '! grep -q "Grok worker isolation is not qualified" <<<"$out"'
 : > "$T/ssh-codex.log"
 out=$(MOCK_SSH_LOG="$T/ssh-codex.log" "$AE" -w research/ws1 launch ts --provider codex --jobid 4242 2>&1); rc=$?
 expect "launch --provider codex still contacts the cluster before it stops" '[ $rc -ne 0 ] && grep -q "scoped worker requires" <<<"$out" && [ -s "$T/ssh-codex.log" ]'

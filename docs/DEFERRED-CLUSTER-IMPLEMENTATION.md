@@ -23,7 +23,7 @@ original design and work history.
 | D19–D20 | The exact release passed the four-job General fleet and the three shipped first-run self-tests. Guarded standby and worker runs also reached terminal accounting and disposal. Ordinary site placement and natural scheduler preemption retain separate evidence requirements. |
 | D3 | Antigravity worker implementation is intentionally deferred. |
 | D13–D14, D21–D22 | Prior host initialization, bootstrap JSON and capacity evidence remain in the validation records. |
-| D23 | `--provider grok` stops. Relay code is present. Live inspect, edit and isolation checks still need a dedicated API key file. |
+| D23 | `--provider grok` runs inspect and edit turns. A relay keeps the real API key outside the namespace. CPU and GPU live checks passed. |
 
 ## Why these items wait
 
@@ -579,37 +579,36 @@ self-tests of that step before real use. Mocked tests do not prove such a change
 
 ## D23. Grok Build as a scoped compute worker
 
-1. **Current behaviour.** `--provider grok` stops with a clear error before ssh. Codex and
-   Claude workers are unchanged. The default tinker is unchanged. Relay and Grok runtime
-   code is in the tree. Production launch still refuses Grok.
+1. **Current behaviour.** `--provider grok` runs a scoped inspect or edit turn.
+   Codex and Claude workers are unchanged. The default tinker is unchanged.
+   A loopback relay holds the real API key outside bubblewrap. Grok receives a
+   temporary token. Live CPU and GPU checks proved inspect, edit and isolation.
 2. **Desired behaviour.** A Grok worker runs inspect and edit turns inside the same isolation as
    Codex and Claude. The outer bubblewrap namespace isolates files. A relay holds the real
    credential outside that namespace. Tools stay restricted. Event validation stays strict.
-3. **Reason for deferral.** Hiding `~/.grok/auth.json` cannot work. Grok and its tools share
-   one sandbox. Tools can read a mounted credential. Deny of `auth.json` also stops sign-in.
-   The worker needs a dedicated API key and a relay. Live inspect, edit and isolation checks
-   have not run: Babel has no configured `AE_GROK_WORKER_AUTH_FILE`.
+3. **Reason for deferral.** Hiding `~/.grok/auth.json` cannot work. Grok and its
+   tools share one sandbox. Tools can read a mounted credential. Deny of `auth.json` also
+   stops sign-in. The worker needs a dedicated API key and a relay.
 4. **Affected files and symbols.** `bin/ae` provider selection, `lib/worker/provider.py`,
    `lib/worker/relay.py`, `lib/worker/workflow.py`, `lib/worker/protocol.py`,
    `config.example.sh`.
-5. **Proposed implementation.** Start a loopback relay outside bubblewrap. The relay reads a
-   dedicated xAI API key. Grok talks to the relay with a temporary token. The real key never
-   enters the namespace. Enable `--provider grok` only after CPU or GPU live checks prove
-   inspect, edit and isolation. Do not ship a weaker worker.
+5. **Proposed implementation.** The supervisor starts a loopback relay outside bubblewrap.
+   The relay reads a dedicated xAI API key. Grok talks to the relay with a temporary token.
+   The real key never enters the namespace. Native `grok -p` ignores `acceptEdits`, so edit
+   mode keeps `dontAsk` and pre-approves `Write` and `Edit`.
 6. **Dependencies.** D6 and D8.
 7. **Risks.** A weaker sandbox would expose credentials or host files to the worker.
 8. **Required local tests.** Fake-client and fake-upstream success, wrong token, blocked path,
    blocked model, malformed events, nonzero exit, timeout, cancellation, relay crash, relay
-   cleanup, and a planted-key leak check. Production launch must still fail closed until
-   isolation is proven.
+   cleanup, and a planted-key leak check.
 9. **Required real-cluster tests.** One inspect and one edit on an approved CPU fixture, with
    credential and outside-worktree reads. Repeat inspect and edit inside one `general` GPU
-   allocation. Release the allocation at once.
+   allocation. Release the allocation at once. These checks passed.
 10. **Acceptance criteria.** Tools cannot read the credential or files outside the worktree.
     Shell and web tools are unavailable. Uncertain checks fail the attempt. Codex and Claude
     behaviour stays the same.
-11. **Rollback.** Keep `--provider grok` stopped.
-12. **Priority and order.** P2.
+11. **Rollback.** Restore the three Grok stops in `bin/ae`, `workflow.py` and `provider.py`.
+12. **Priority and order.** P2. Shipped after the live checks.
 
 ## Audit recommendations not deferred
 
