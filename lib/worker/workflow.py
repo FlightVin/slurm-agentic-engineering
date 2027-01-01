@@ -12,10 +12,11 @@ import time
 import uuid
 from pathlib import Path
 
-from protocol import ATTEMPT, SHA, decode_entry, digest, encoded, git, load, read_plan, snapshot, validate_changes
+from protocol import ATTEMPT, SHA, decode_entry, digest, encoded, git, load, read_plan, roots_for, snapshot, validate_changes
 from runner import NAME, read_input
 
-FILES = ("attempt.py", "protocol.py", "provider.py", "relay.py", "runner.py")
+FILES = ("attempt.py", "protocol.py", "provider.py", "runner.py")
+GROK_FILES = (*FILES, "relay.py")
 SOURCE = Path(__file__).resolve().parent
 
 
@@ -106,7 +107,7 @@ def launch(args, endpoint, server):
     destination, fingerprint = destination_for(args.repo, args.remote)
     if remote_sha(args.repo, destination, args.branch) != base:
         raise ValueError("configured fetch and push destinations disagree on the investigation base")
-    roots = workspace_roots(args.repo, base, args.exclude)
+    roots = roots_for(args.provider, workspace_roots(args.repo, base, args.exclude))
     plan = read_plan(load(args.brief.with_name("worker.json")), roots)
     brief = read_input(args.brief, 32_768)
     if not brief.decode("utf-8").strip():
@@ -135,7 +136,7 @@ def launch(args, endpoint, server):
         files = {"brief.txt": brief, "manifest.json": encoded(manifest), "snapshot.json": content}
         for name, data in files.items():
             (directory / name).write_bytes(data)
-        endpoint.copy([*(directory / name for name in files), *(SOURCE / name for name in FILES)], remote_dir)
+        endpoint.copy([*(directory / name for name in files), *(SOURCE / name for name in (GROK_FILES if model else FILES))], remote_dir)
     result = endpoint.script(f"{remote_dir}/attempt.py", args.id, "dispatch", attempt,
                              "retry" if args.retry else "new", step=allocation)
     print(f"worker {result['state']}: attempt {attempt}, job {args.job}, restart {allocation['restart']}")
@@ -155,7 +156,7 @@ def remote_sha(repo, destination, branch):
 
 def commit_for(repo, manifest, edits):
     plan, base = manifest["plan"], manifest["base_sha"]
-    roots = workspace_roots(repo, base, manifest["roots"])
+    roots = roots_for(manifest.get("provider"), workspace_roots(repo, base, manifest["roots"]))
     validate_changes(edits, read_plan(plan, roots), roots)
     ref = f"refs/ae/worker-checkpoint/{manifest['attempt']}"
     identity = {

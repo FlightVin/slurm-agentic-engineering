@@ -94,10 +94,62 @@ class GitFixture(unittest.TestCase):
         self.assertEqual(protocol.decode_entry(bundle[VALUE]), b"3\n")
         self.assertEqual(protocol.decode_entry(bundle["outside.txt"]), b"outside file\n")
         for path in ("team/nested/project/state.txt", "src/.ClAuDe/settings.json",
-                     "src/AGENTS.override.md", "research/private/result.txt",
-                     "src/.grok/config.toml", "src/agent.md"):
+                     "src/AGENTS.override.md", "research/private/result.txt"):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "protected path"):
                 protocol.read_plan(edit_plan(read=["."], write=[path]), self.roots)
+
+    def test_grok_instruction_paths_are_protected_only_for_grok(self):
+        paths = ("src/.grok/config.toml", "src/agent.md", "src/AGENT.md", ".cursorrules",
+                 "src/.cursor/rules/a.mdc", ".grok-plugin/plugin.json", ".claude-plugin/plugin.json",
+                 ".envrc", ".lsp.json")
+        grok = protocol.roots_for("grok", self.roots)
+        for path in paths:
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "protected path"):
+                protocol.read_plan(edit_plan(read=["."], write=[path]), grok)
+            for other in ("codex", "claude", None):
+                roots = protocol.roots_for(other, self.roots)
+                self.assertIs(roots, self.roots)
+                protocol.read_plan(edit_plan(read=["."], write=[path]), roots)
+
+    def launch_with(self, provider, **extra):
+        brief = self.root / "brief.md"
+        brief.write_text("Change the scoped value only.\n")
+        (self.root / "worker.json").write_text(json.dumps(edit_plan()))
+        allocation = dict(job_id=42, restart=2, node="allowed-node", route=ROUTE, account="approved")
+        endpoint = Mock(root="/fixture/root")
+        endpoint.script.side_effect = [allocation, {"state": "running"}]
+        uploaded = {}
+        endpoint.copy.side_effect = lambda paths, _d: uploaded.update({p.name: p.read_bytes() for p in paths})
+        args = SimpleNamespace(id="one", provider=provider, auth_file="/fixture/auth", provider_bin="",
+                               authoritative="main", repo=self.repo, remote="publication", branch=BRANCH,
+                               brief=brief, exclude=[], route=[ROUTE], job=42, retry=extra.pop("retry", False),
+                               account="approved", node="allowed-node", **extra)
+        with redirect_stdout(StringIO()):
+            workflow.launch(args, endpoint, "/fixture/server")
+        return uploaded, endpoint.script.call_args
+
+    def test_launch_and_checkpoint_apply_grok_rules_only_to_grok(self):
+        self.write("src/agent.md", b"notes\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "notes")
+        git(self.repo, "push", "-q", "publication", f"HEAD:refs/heads/{BRANCH}")
+        for other in ("codex", "claude"):
+            uploaded, _ = self.launch_with(other)
+            self.assertIn("src/agent.md", json.loads(uploaded["snapshot.json"]))
+            self.assertNotIn("relay.py", uploaded)
+            self.assertNotIn("model", json.loads(uploaded["manifest.json"]))
+        self.assertNotIn("relay.py", workflow.FILES)
+        uploaded, dispatch = self.launch_with("grok", model="grok-4.5", retry=True)
+        manifest = json.loads(uploaded["manifest.json"])
+        self.assertNotIn("src/agent.md", json.loads(uploaded["snapshot.json"]))
+        self.assertEqual(manifest["model"], "grok-4.5")
+        self.assertEqual(dispatch.args[4], "retry")
+        self.assertTrue(workflow.commit_for(self.repo, manifest, self.edits))
+        forged = dict(manifest, plan=edit_plan(write=["src/agent.md"]))
+        with self.assertRaisesRegex(ValueError, "protected path"):
+            workflow.commit_for(self.repo, forged, {"src/agent.md": protocol.entry("100644", b"x")})
+        with self.assertRaisesRegex(ValueError, "model is invalid"):
+            self.launch_with("grok", model="grok-5")
 
     def test_snapshot_refuses_tracked_symlink_in_a_read_scope(self):
         (self.repo / "src/link").symlink_to("../outside.txt")
@@ -389,6 +441,47 @@ class AttemptTest(unittest.TestCase):
         (self.path / "report.txt").write_bytes(b"changed claim\n")
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             attempt.request(self.directory, "show")
+
+    def supervise(self, provider_name, bundle, edit=None):
+        import provider
+        brief, content = b"brief\n", protocol.encoded(bundle)
+        manifest = dict(self.manifest, provider=provider_name, brief_sha256=protocol.digest(brief),
+                        snapshot_sha256=protocol.digest(content))
+        attempt.store(self.path / "manifest.json", manifest)
+        (self.path / "brief.txt").write_bytes(brief)
+        (self.path / "snapshot.json").write_bytes(content)
+        attempt.set_status(self.path, manifest, "queued")
+
+        def run(_path, tree, _manifest, _prompt, verify, _cancelled):
+            if edit:
+                (tree / edit).write_text("changed\n")
+            verify(b"report\n")
+            return 0
+
+        env = {"SLURM_JOB_ID": "42", "SLURM_RESTART_COUNT": "2", "SLURMD_NODENAME": "allowed-node"}
+        with patch.object(attempt.signal, "signal"), patch.dict(os.environ, env), \
+                patch.object(attempt, "binding", return_value=self.allocation), \
+                patch.object(attempt, "run_verifier", return_value=b"ok"), patch.object(provider, "run", run):
+            return attempt.run(self.root, self.directory, self.path)
+
+    def test_attempt_refuses_grok_instruction_input(self):
+        bundle = {VERIFY: protocol.entry("100644", b""), "src/agent.md": protocol.entry("100644", b"x")}
+        with self.assertRaisesRegex(ValueError, "protected input"):
+            self.supervise("grok", bundle)
+
+    def test_attempt_refuses_grok_instruction_output(self):
+        with self.assertRaisesRegex(ValueError, "protected file"):
+            self.supervise("grok", {VERIFY: protocol.entry("100644", b"")}, edit="agent.md")
+
+    def test_attempt_refuses_a_grok_plan_for_an_instruction_path(self):
+        attempt.store(self.path / "manifest.json",
+                      dict(self.manifest, provider="grok", plan=edit_plan(write=["src/agent.md"])))
+        with self.assertRaisesRegex(ValueError, "protected path"):
+            attempt.manifest_at(self.path, self.directory, self.root)
+
+    def test_attempt_keeps_other_providers_unchanged(self):
+        bundle = {VERIFY: protocol.entry("100644", b""), "src/agent.md": protocol.entry("100644", b"x")}
+        self.assertEqual(self.supervise("codex", bundle, edit=VALUE), 0)
 
     def test_inspect_or_interrupted_attempt_cannot_claim_publication(self):
         inspect = dict(self.manifest, plan=edit_plan(mode="inspect", write=[]))

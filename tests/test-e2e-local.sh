@@ -408,6 +408,18 @@ expect "launch --provider grok contacts the cluster before it stops" '[ $rc -ne 
 : > "$T/ssh-grok.log"
 out=$(MOCK_SSH_LOG="$T/ssh-grok.log" "$AE" -w research/ws1 tinker grokstop --provider grok --jobid 4242 <<<'# brief' 2>&1); rc=$?
 expect "tinker --provider grok no longer stops before investigate" '! grep -q "Grok worker isolation is not qualified" <<<"$out"'
+expect "tinker --provider grok reaches the scoped launch" '[ $rc -ne 0 ] && grep -q "scoped worker requires" <<<"$out" && [ -f "$I/grokstop/brief.md" ]'
+echo '{}' > "$I/ts/worker.json"
+out=$(AE_WORKER_AUTH_FILE=/shared/key "$AE" -w research/ws1 launch ts --provider grok --jobid 4242 2>&1); rc=$?
+expect "a Grok worker never uses the shared credential file" '[ $rc -ne 0 ] && grep -q "set AE_GROK_WORKER_AUTH_FILE" <<<"$out"'
+out=$(AE_GROK_WORKER_AUTH_FILE=/own/key AE_GROK_WORKER_MODEL=grok-5 "$AE" -w research/ws1 launch ts --provider grok --jobid 4242 2>&1); rc=$?
+expect "an unsupported Grok model stops the launch" '[ $rc -ne 0 ] && grep -q "not a supported Grok worker model" <<<"$out"'
+out=$("$AE" -w research/ws1 launch ts --provider codex --jobid 4242 2>&1); rc=$?
+expect "a Codex worker keeps its credential message" '[ $rc -ne 0 ] && grep -q "set the remote credential file for the codex worker" <<<"$out"'
+rm -f "$I/ts/worker.json"
+: > "$T/ssh-order.log"
+out=$(MOCK_SSH_LOG="$T/ssh-order.log" "$AE" -w research/ws1 launch ts --bogus 2>&1); rc=$?
+expect "launch still opens the link before it parses options" '[ $rc -ne 0 ] && grep -q "unknown launch option" <<<"$out" && [ -s "$T/ssh-order.log" ]'
 : > "$T/ssh-codex.log"
 out=$(MOCK_SSH_LOG="$T/ssh-codex.log" "$AE" -w research/ws1 launch ts --provider codex --jobid 4242 2>&1); rc=$?
 expect "launch --provider codex still contacts the cluster before it stops" '[ $rc -ne 0 ] && grep -q "scoped worker requires" <<<"$out" && [ -s "$T/ssh-codex.log" ]'

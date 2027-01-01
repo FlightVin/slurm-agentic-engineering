@@ -1901,7 +1901,7 @@ cmd_worker_action() {
 }
 
 cmd_launch() {
-    load_config
+    load_config; ensure_link
     local id="" j="" tier="$AE_DBG_CPU_NAME" ptier="cpu" topup=0
     local provider="${AE_WORKER_PROVIDER:-}" retry=0
     while [ $# -gt 0 ]; do
@@ -1923,7 +1923,6 @@ cmd_launch() {
     [ -n "$id" ] || die "usage: ae launch <id> [--gpu|--gen|--preempt] [--jobid J] [--topup]"
     valid_name "tinker id" "$id"
     case "$provider" in ''|codex|claude|grok) ;; *) die "worker provider must be codex, claude or grok";; esac
-    ensure_link
     [ "$retry" = 0 ] || [ -n "$provider" ] || die "--retry requires a scoped worker provider"
     local brief="$INV_DIR/$id/brief.md"
     [ -f "$brief" ] || die "no brief at $brief (run: ae investigate $id)"
@@ -1937,10 +1936,11 @@ cmd_launch() {
         case "$provider" in
             codex) auth_file="${AE_CODEX_WORKER_AUTH_FILE:-$auth_file}";;
             claude) auth_file="${AE_CLAUDE_WORKER_AUTH_FILE:-$auth_file}";;
-            grok) auth_file="${AE_GROK_WORKER_AUTH_FILE:-$auth_file}";;
+            grok) auth_file="${AE_GROK_WORKER_AUTH_FILE:-}"   # never the shared credential
+                  [ -n "$auth_file" ] || die "set AE_GROK_WORKER_AUTH_FILE to the remote file that holds the dedicated Grok worker key";;
         esac
         [ -n "$auth_file" ] || die "set the remote credential file for the $provider worker"
-        grok_model=""
+        local grok_model=""
         if [ "$provider" = grok ]; then
             grok_model="${AE_GROK_WORKER_MODEL:-grok-4.7}"
             [[ "$grok_model" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] \
@@ -2184,17 +2184,15 @@ cmd_tinker() {
     ws_require
     local id="${1:-}"; [ -n "$id" ] || die "usage: ae tinker <id> [--gpu|--gen|--preempt] [--jobid J] [--topup] < brief.md"; shift
     valid_name "tinker id" "$id"
-    local lflags=() tprovider=""
+    local lflags=()
     while [ $# -gt 0 ]; do
         case "$1" in --gpu|--gen|--preempt|--topup|--retry) lflags+=("$1"); shift;;
                      --provider) [ "$#" -ge 2 ] || die "--provider needs codex, claude or grok"
-                                 tprovider="$2"; lflags+=("$1" "$2"); shift 2;;
+                                 lflags+=("$1" "$2"); shift 2;;
                      --jobid) [ $# -ge 2 ] && valid_jobid "$2" || die "--jobid needs a numeric job id"
                               lflags+=("$1" "$2"); shift 2;;
                      *) break;; esac
     done
-    load_config
-    [ -n "$tprovider" ] || tprovider="${AE_WORKER_PROVIDER:-}"
     # Read stdin completely BEFORE writing the brief: stdin may be artifacts/inv/<id>/brief.md
     # itself, and `cat > brief.md` would truncate it before it is read.
     local tmpb; tmpb=$(mktemp)

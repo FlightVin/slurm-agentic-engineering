@@ -550,7 +550,7 @@ class ShortProbeSafety(unittest.TestCase):
         (self.root / "standby.sh").write_text("#!/bin/bash\nexit 0\n")
         sources = self.root / "worker-files"
         sources.mkdir(mode=0o700)
-        for name in ("attempt.py", "protocol.py", "provider.py", "relay.py", "runner.py"):
+        for name in ("attempt.py", "protocol.py", "provider.py", "runner.py"):
             (sources / name).write_text("# synthetic worker code\n")
         return sources
 

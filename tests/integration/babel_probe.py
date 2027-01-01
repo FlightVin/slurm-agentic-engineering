@@ -22,7 +22,7 @@ ROUTES = {"general-gpu": ("general", "normal", 1, 5),
           "preempt-gpu": ("preempt", "preempt_qos", 1, 5),
           "preempt-cpu": ("preempt", "preempt_cpu_qos", 0, 3)}
 STANDBY_CPUS, STANDBY_MEMORY, STANDBY_MINUTES = 4, "4G", 8
-WORKER_FILES = ("attempt.py", "protocol.py", "provider.py", "relay.py", "runner.py")
+WORKER_FILES = ("attempt.py", "protocol.py", "provider.py", "runner.py")
 ATTEMPT = re.compile(r"[0-9a-f]{32}")
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
 

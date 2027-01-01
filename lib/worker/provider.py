@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import posixpath
 import pwd
 import re
 import secrets
@@ -37,6 +38,19 @@ GROK_CONTEXT = {
     "grok-4.7-latest": 500_000,
     "grok-4.5": 500_000,
 }
+# `grok inspect` can disagree with a real turn about folder trust. Accept only
+# builds that passed tests/integration/grok_canary.py.
+GROK_VERSIONS = {"1.0.122": "6601fc1d2a9d"}
+GROK_VERSION_LINE = re.compile(r"grok ([0-9.]+) \(([0-9a-f]+)\)(?: \[[a-z]+\])?", re.ASCII)
+GROK_TRUST = '[folders."{work}"]\ntrusted = false\ndecided_at = {now}\n'
+GROK_OUTSIDE = ("/ae", "/bin", "/dev", "/etc", "/home", "/lib", "/lib64", "/proc", "/sbin", "/tmp", "/usr")
+# `Read(/*)` would also deny /workspace, so deny each top-level entry instead.
+GROK_DENY = (
+    *(f"{tool}({path}{suffix})" for path in GROK_OUTSIDE
+      for tool in ("Read", "Grep", "Edit", "Write") for suffix in ("", "/**")),
+    "Read(/)", "Grep(/)", "Edit(/*)", "Write(/*)", "Bash", "WebFetch", "MCPTool",
+)
+GROK_PATH_ARGS = ("target_file", "target_directory", "file_path", "path")
 GROK_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", re.ASCII)
 GROK_INSPECT_TOOLS = ("read_file", "grep", "list_dir", "glob")
 GROK_EDIT_TOOLS = ("search_replace", "write")
@@ -56,6 +70,10 @@ auto_update = false
 
 [features]
 telemetry = false
+web_fetch = false
+feedback = false
+image_gen = false
+lsp_tools = false
 
 [models]
 default = "{catalog}"
@@ -66,6 +84,7 @@ base_url = "http://127.0.0.1:{port}/v1"
 env_key = "{env_key}"
 api_backend = "chat_completions"
 context_window = {context_window}
+supports_backend_search = false
 
 [compat.claude]
 skills = false
@@ -88,8 +107,31 @@ hooks = false
 [memory]
 enabled = false
 
+[memory_v2]
+enabled = false
+
 [subagents]
 enabled = false
+
+[workflows]
+enabled = false
+
+[goal]
+enabled = false
+
+[managed_mcps]
+enabled = false
+gateway_tools_enabled = false
+
+[telemetry]
+trace_upload = false
+otel_enabled = false
+
+[experiments]
+enabled = false
+
+[permission]
+deny = {deny}
 '''
 GROK_TOKEN_EXPORT = (
     'IFS= read -r AE_GROK_RELAY_TOKEN < "$1" || [ -n "$AE_GROK_RELAY_TOKEN" ]; '
@@ -242,22 +284,26 @@ def start_relay(auth_file, token, model):
         env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
     os.close(token_r)
     os.close(ready_w)
-    try:
-        os.write(token_w, token.encode("ascii") + b"\n")
-    finally:
-        os.close(token_w)
     ready = b""
-    deadline = time.monotonic() + 5
-    with selectors.DefaultSelector() as waiter:
-        waiter.register(ready_r, selectors.EVENT_READ)
-        while b"\n" not in ready and time.monotonic() < deadline:
-            if not waiter.select(max(0.0, deadline - time.monotonic())):
-                break
-            chunk = os.read(ready_r, 128)
-            if not chunk:
-                break
-            ready += chunk
-    os.close(ready_r)
+    try:
+        try:
+            os.write(token_w, token.encode("ascii") + b"\n")
+        finally:
+            os.close(token_w)
+        deadline = time.monotonic() + 5
+        with selectors.DefaultSelector() as waiter:
+            waiter.register(ready_r, selectors.EVENT_READ)
+            while b"\n" not in ready and time.monotonic() < deadline:
+                if not waiter.select(max(0.0, deadline - time.monotonic())):
+                    break
+                chunk = os.read(ready_r, 128)
+                if not chunk:
+                    break
+                ready += chunk
+    except OSError:
+        ready = b""
+    finally:
+        os.close(ready_r)
     if proc.poll() is not None or b"\n" not in ready:
         stop_group(proc)
         raise ProviderError("Grok credential relay failed to start")
@@ -272,27 +318,102 @@ def start_relay(auth_file, token, model):
     return proc, port
 
 
+class CheckedProbe(list):
+    """Probe arguments whose standard output must pass a check."""
+
+    def __init__(self, args, check):
+        super().__init__(args)
+        self.check = check
+
+
+def check_grok_version(output):
+    match = GROK_VERSION_LINE.fullmatch(output.decode("ascii", "replace").strip())
+    if not match or GROK_VERSIONS.get(match[1]) != match[2]:
+        accepted = ", ".join(f"{version} ({build})" for version, build in sorted(GROK_VERSIONS.items()))
+        raise ProviderError(f"Grok version has not passed the worker canary test; accepted: {accepted}")
+
+
+def check_grok_scope(output):
+    """Require the worker's own policy and no project or extension sources."""
+    try:
+        found = json.loads(output, object_pairs_hook=strict_object)
+        policy = found["permissions"]
+        clean = (found["grokVersion"] in GROK_VERSIONS and found["cwd"] == WORK
+                 and all(found[name] == [] for name in (
+                     "projectInstructions", "hooks", "skills", "plugins", "mcpServers", "lspServers"))
+                 and all(agent["source"]["type"] == "builtin" for agent in found["agents"])
+                 and not found.get("configWarnings")
+                 and [layer["path"] for layer in found["configSources"]["layers"]] == [f"{GROK_HOME}/config.toml"]
+                 and policy["sources"] == [f"{GROK_HOME}/config.toml (config)"]
+                 and policy["loaded"] == len(GROK_DENY) and policy["skipped"] == []
+                 and policy["managedSettingsActive"] is False)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        clean = False
+    if not clean:
+        raise ProviderError("Grok isolation check found an unexpected configuration or project source")
+
+
+def check_grok_tree(worktree):
+    from protocol import protected, roots_for
+    roots = roots_for("grok", [])
+
+    def fail(error):
+        raise error
+
+    for directory, directories, files in os.walk(worktree, onerror=fail):
+        for name in (*directories, *files):
+            target = Path(directory) / name
+            if target.is_symlink() or protected(target.relative_to(worktree).as_posix(), roots):
+                raise ProviderError("Grok worker tree contains a project instruction, configuration or link")
+
+
+def grok_inside(path):
+    if not isinstance(path, str) or path.startswith("~"):
+        return False
+    resolved = posixpath.normpath("/" + posixpath.join(WORK, path).lstrip("/"))
+    return resolved == WORK or resolved.startswith(WORK + "/")
+
+
+def grok_result_paths(output):
+    """Collect the resolved paths that Grok reports for a finished tool call."""
+    if isinstance(output, dict):
+        for key, value in output.items():
+            if key == "absolute_path" and isinstance(value, str):
+                yield value
+            elif isinstance(value, dict):
+                yield from grok_result_paths(value)
+
+
 @contextmanager
 def grok_runtime(attempt_dir, worktree, manifest):
     binary = provider_path("grok", manifest.get("provider_bin"))
     client = "/ae/grok"
     box = namespace(worktree, manifest, binary, client)
+    model = grok_model(manifest.get("model"))
+    check_grok_tree(Path(worktree))
     token = secrets.token_hex(32)
     grok_home = Path(attempt_dir) / "grok-home"
     grok_home.mkdir(mode=0o700)
-    model = grok_model(manifest.get("model"))
     relay, port = start_relay(manifest["auth_file"], token, model)
     try:
         config = grok_home / "config.toml"
         config.write_text(GROK_CONFIG.format(catalog=GROK_CATALOG, model=model, port=port,
                                              env_key=GROK_TOKEN_ENV,
-                                             context_window=GROK_CONTEXT[model]), encoding="utf-8")
+                                             context_window=GROK_CONTEXT[model],
+                                             deny=json.dumps(list(GROK_DENY))), encoding="utf-8")
         config.chmod(0o600)
+        # Record an explicit refusal, so that no default can trust the tree.
+        trust = grok_home / "trusted_folders.toml"
+        trust.write_text(GROK_TRUST.format(work=WORK, now=int(time.time())), encoding="utf-8")
+        trust.chmod(0o600)
         with tempfile.TemporaryFile() as token_file:
             token_file.write(token.encode("ascii") + b"\n")
             token_file.seek(0)
             prefix = [*box, "--bind", str(grok_home), GROK_HOME,
+                      "--ro-bind", str(config), f"{GROK_HOME}/config.toml",
+                      "--ro-bind", str(trust), f"{GROK_HOME}/trusted_folders.toml",
                       "--ro-bind-data", str(token_file.fileno()), GROK_TOKEN_PATH,
+                      "--remount-ro", "/",
                       "--setenv", "GROK_HOME", GROK_HOME,
                       "--setenv", "GROK_DISABLE_AUTOUPDATER", "1",
                       "--setenv", "GROK_FOLDER_TRUST", "1",
@@ -313,7 +434,9 @@ def grok_runtime(attempt_dir, worktree, manifest):
             if manifest["mode"] == "edit":
                 args.extend(["--allow", "Write", "--allow", "Edit"])
             args.extend(["--output-format", "streaming-json", "--verbatim", "-p"])
-            probes = [("Grok version check failed", ["--version"])]
+            probes = [("Grok version check failed", CheckedProbe(["--version"], check_grok_version)),
+                      ("Grok isolation check failed",
+                       CheckedProbe(["--cwd", WORK, "inspect", "--json"], check_grok_scope))]
 
             def alive():
                 return relay.poll() is None
@@ -402,6 +525,8 @@ class Turn:
         self.completed = False
         self.report = None
         self.partial = b""
+        self.grok_outside = set()
+        self.grok_break = False
 
     def feed(self, data):
         *lines, self.partial = (self.partial + data).split(b"\n")
@@ -487,20 +612,43 @@ class Turn:
             data = event.get("data")
             if not isinstance(data, str):
                 raise ProviderError("Grok sent an invalid text event")
+            if self.grok_break and self.report and data:
+                self.report = self.report.rstrip() + "\n\n"
+            if data:
+                self.grok_break = False
             self.report = (self.report or "") + data
         elif kind == "tool_call":
             name = event.get("toolName")
             if not isinstance(name, str) or name not in self.allowed_tools:
                 raise ProviderError("Grok initialized with an unexpected tool or MCP scope")
+            self.grok_break = True
+            self.grok_scope(event)
         elif kind == "tool_call_update":
             name = event.get("toolName")
             if name is not None and (not isinstance(name, str) or name not in self.allowed_tools):
                 raise ProviderError("Grok initialized with an unexpected tool or MCP scope")
+            self.grok_scope(event)
         elif kind == "end":
             if event.get("stopReason") != "end_turn":
                 raise ProviderError("Grok reported an invalid or failed turn")
             self.start_session(event.get("sessionId"))
             self.completed = True
+
+    def grok_scope(self, event):
+        """Backstop for the deny rules: a finished call outside the tree fails the turn."""
+        call = event.get("toolCallId")
+        call = call if isinstance(call, str) else ""
+        given = event.get("rawInput")
+        paths = [given[key] for key in GROK_PATH_ARGS
+                 if isinstance(given, dict) and given.get(key) not in (None, "")]
+        locations = event.get("locations")
+        if isinstance(locations, list):
+            paths.extend(item.get("path") for item in locations if isinstance(item, dict) and "path" in item)
+        paths.extend(grok_result_paths(event.get("rawOutput")))
+        if not all(map(grok_inside, paths)):
+            self.grok_outside.add(call)
+        if event.get("status") == "completed" and call in self.grok_outside:
+            raise ProviderError("Grok used a path outside the worker tree")
 
     def start_session(self, identity):
         if self.session or not isinstance(identity, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", identity):
@@ -580,13 +728,18 @@ def run(attempt_dir, worktree, manifest, prompt, verify, cancelled):
                 if manifest["provider"] == "codex" and args[0] == "sandbox":
                     invocation = [*prefix[:-1], "/bin/sh", "-ec", CODEX_NAMESPACE_PROBE,
                                   "ae-codex-sandbox-probe", prefix[-1], *args]
-                phase, rc = execute(invocation, fds, subprocess.DEVNULL, (None, errors), lambda _line: None,
+                check = args.check if isinstance(args, CheckedProbe) else None
+                seen = bytearray()
+                phase, rc = execute(invocation, fds, subprocess.DEVNULL, (None, errors),
+                                    seen.extend if check else (lambda _line: None),
                                     min(deadline, time.monotonic() + PROBE_SECONDS), stopped, lambda: None)
                 if phase == "interrupted" or (phase == "timed_out" and time.monotonic() >= deadline):
                     state = phase
                     break
                 if phase != "exited" or rc != 0:
                     raise ProviderError(diagnostic)
+                if check:
+                    check(bytes(seen))
             else:
                 for fd in fds:
                     os.lseek(fd, 0, os.SEEK_SET)

@@ -573,6 +573,22 @@ class RelayLifetimeTest(unittest.TestCase):
         server = Mock()
         with patch.object(relay, "LIFETIME_LIMIT", 0):
             relay.watch_parent(server, os.getppid())
+        server.shutdown.assert_called_once_with()
+
+    def test_startup_pipe_error_stops_the_relay(self):
+        started = []
+        real = subprocess.Popen
+
+        def spawn(*args, **kwargs):
+            started.append(real(*args, **kwargs))
+            return started[-1]
+
+        with patch.object(provider.subprocess, "Popen", spawn), \
+                patch.object(provider.os, "write", side_effect=BrokenPipeError()):
+            with self.assertRaises(provider.ProviderError):
+                provider.start_relay(str(self.key), "tok", MODEL)
+        self.assertIsNotNone(started[0].poll())
+
 
 class FakeClientTest(unittest.TestCase):
     def setUp(self):
@@ -776,6 +792,174 @@ class RuntimeScopeTest(unittest.TestCase):
                     self.assertNotIn("--allow", args)
                     self.assertNotIn("write", args[args.index("--tools") + 1])
             self.assertIsNotNone(dummy.poll())
+
+
+def scope_report(**changes):
+    config = f"{provider.GROK_HOME}/config.toml"
+    found = {"grokVersion": "1.0.122", "cwd": "/workspace", "projectTrusted": True, "projectInstructions": [],
+             "hooks": [], "skills": [], "plugins": [], "mcpServers": [], "lspServers": [],
+             "agents": [{"name": "explore", "source": {"type": "builtin"}}],
+             "configSources": {"layers": [{"role": "user", "path": config}]},
+             "permissions": {"sources": [f"{config} (config)"], "loaded": len(provider.GROK_DENY),
+                             "skipped": [], "managedSettingsActive": False}}
+    found.update(changes)
+    return json.dumps(found).encode()
+
+
+class SupervisedGrokTest(unittest.TestCase):
+    """Run provider.run through the real grok_runtime, with a stand-in for bubblewrap."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.key = self.root / "grok-api-key"
+        self.key.write_text(PLANTED + "\n")
+        self.key.chmod(0o600)
+        self.tree = self.root / "tree"
+        self.tree.mkdir()
+        (self.tree / "a.txt").write_text("a\n")
+        self.attempt = self.root / "attempt"
+        self.attempt.mkdir()
+        self.manifest = {"provider": "grok", "mode": "inspect", "provider_bin": sys.executable,
+                         "auth_file": str(self.key), "timeout_seconds": 20}
+
+    def supervise(self, version="grok 1.0.122 (6601fc1d2a9d) [stable]", scope=None, events=None, tail=""):
+        events = events or [{"type": "available_commands", "tools": ["read_file"]},
+                            {"type": "text", "data": "Verified."},
+                            {"type": "end", "stopReason": "end_turn", "sessionId": "s1"}]
+        box = self.root / "bwrap"
+        box.write_text(
+            f"#!{sys.executable}\nimport json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "fd = int(args[args.index('--ro-bind-data') + 1])\n"
+            "assert len(os.read(fd, 200).strip()) == 64, 'token was not rewound'\n"
+            "client = args[args.index('/ae/grok', args.index('--')) + 1:]\n"
+            f"open({str(self.root / 'calls')!r}, 'a').write(json.dumps(args) + '\\n')\n"
+            f"if client == ['--version']: print({version!r})\n"
+            f"elif 'inspect' in client: sys.stdout.write({(scope or scope_report()).decode()!r})\n"
+            "else:\n"
+            f"    sys.stdout.write({''.join(json.dumps(row) + chr(10) for row in events)!r}); sys.stdout.flush()\n"
+            f"    {tail or 'pass'}\n")
+        box.chmod(0o700)
+        self.relays = []
+        real = provider.start_relay
+
+        def start(*args):
+            self.relays.append(real(*args))
+            return self.relays[-1]
+
+        with patch.object(provider.sys, "platform", "linux"), patch.object(provider, "BWRAP", str(box)), \
+                patch.object(provider, "start_relay", start):
+            provider.run(self.attempt, self.tree, self.manifest, b"brief\n", lambda _r: {"ok": True},
+                         getattr(self, "cancelled", lambda: False))
+        for proc, port in self.relays:
+            self.assertIsNotNone(proc.poll())
+            with self.assertRaises(OSError):
+                request(port, "GET", "/v1/models")
+        self.assertEqual(scan_for_secret(self.attempt, PLANTED), [])
+        return json.loads((self.attempt / "status.json").read_text())
+
+    def calls(self):
+        path = self.root / "calls"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_qualified_build_runs_with_explicit_distrust_and_deny_rules(self):
+        status = self.supervise()
+        self.assertEqual((status["state"], status.get("reason")), ("complete", None))
+        home = self.attempt / "grok-home"
+        self.assertIn('[folders."/workspace"]\ntrusted = false', (home / "trusted_folders.toml").read_text())
+        config = (home / "config.toml").read_text()
+        for rule in ("Read(/home/**)", "Grep(/)", "Read(/etc/**)", "Write(/tmp/**)", "Bash", "WebFetch", "MCPTool"):
+            self.assertIn(f'"{rule}"', config)
+        for setting in ("supports_backend_search = false", "[memory_v2]\nenabled = false",
+                        "[workflows]\nenabled = false", "[managed_mcps]\nenabled = false"):
+            self.assertIn(setting, config)
+        args = self.calls()[-1]
+        self.assertEqual(args[args.index("--remount-ro") + 1], "/")
+        self.assertIn(f"{provider.GROK_HOME}/config.toml", args)
+        self.assertNotIn(PLANTED, json.dumps(self.calls()))
+
+    def test_unqualified_build_stops_before_the_turn(self):
+        status = self.supervise(version="grok 2.0.31 (0123456789ab) [stable]")
+        self.assertEqual(status["state"], "failed")
+        self.assertIn("has not passed the worker canary test", status["reason"])
+        self.assertIn("1.0.122", status["reason"])
+        self.assertEqual(len(self.calls()), 1)
+        for line in (b"grok 1.0.122 (ffffffffffff)", b"", b"grok 1.0.1220 (6601fc1d2a9d)"):
+            with self.assertRaises(provider.ProviderError):
+                provider.check_grok_version(line)
+
+    def test_unexpected_scope_stops_before_the_turn(self):
+        status = self.supervise(scope=scope_report(projectInstructions=[{"path": "/workspace/X.md"}]))
+        self.assertIn("isolation check", status["reason"])
+        self.assertEqual(len(self.calls()), 2)
+        policy = json.loads(scope_report())["permissions"]
+        for change in ({"hooks": [{}]}, {"skills": [{}]}, {"plugins": [{}]}, {"mcpServers": [{}]},
+                       {"agents": [{"source": {"type": "project"}}]}, {"configWarnings": [{}]},
+                       {"permissions": dict(policy, loaded=0)}, {"permissions": None},
+                       {"configSources": {"layers": [{"path": "/workspace/c.toml"}]}}):
+            with self.subTest(change=change), self.assertRaises(provider.ProviderError):
+                provider.check_grok_scope(scope_report(**change))
+
+    def test_project_files_in_the_tree_stop_before_the_relay_starts(self):
+        for name in ("sub/AGENT.md", ".cursorrules", ".cursor/rules/a.md", ".grok/config.toml", "AGENTS.md"):
+            target = self.tree / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("x")
+            with self.subTest(name=name), self.assertRaises(provider.ProviderError):
+                provider.check_grok_tree(self.tree)
+            target.unlink()
+        (self.tree / "AGENTS.md").write_text("x")
+        status = self.supervise()
+        self.assertIn("project instruction", status["reason"])
+        self.assertEqual(self.relays, [])
+
+    def test_relay_stops_after_failure(self):
+        self.assertEqual(self.supervise(tail="sys.exit(3)")["state"], "failed")
+        self.assertEqual(len(self.relays), 1)
+
+    def test_relay_stops_after_timeout(self):
+        self.manifest["timeout_seconds"] = 3
+        self.assertEqual(self.supervise(tail="__import__('time').sleep(30)")["state"], "timed_out")
+        self.assertEqual(len(self.relays), 1)
+
+    def test_relay_stops_after_cancellation(self):
+        self.cancelled = lambda: len(self.calls()) >= 3
+        self.assertEqual(self.supervise(tail="__import__('time').sleep(30)")["state"], "interrupted")
+        self.assertEqual(len(self.relays), 1)
+
+
+class GrokTurnTest(unittest.TestCase):
+    def turn(self, *events):
+        turn = provider.Turn("grok", frozenset(provider.grok_tools("edit")))
+        rows = [{"type": "available_commands", "tools": ["read_file"]}, *events,
+                {"type": "end", "stopReason": "end_turn", "sessionId": "s1"}]
+        turn.feed("".join(json.dumps(row) + "\n" for row in rows).encode())
+        return turn.finish()
+
+    @staticmethod
+    def call(path, status="completed", resolved=None):
+        output = {"type": "ReadFile", "FileContent": {"absolute_path": resolved}} if resolved else None
+        return [{"type": "tool_call", "toolCallId": "c1", "toolName": "read_file", "rawInput": {"target_file": path}},
+                {"type": "tool_call_update", "toolCallId": "c1", "status": None, "locations": [{"path": path}]},
+                {"type": "tool_call_update", "toolCallId": "c1", "status": status, "rawOutput": output}]
+
+    def test_completed_access_outside_the_tree_fails(self):
+        text = {"type": "text", "data": "ok"}
+        for path in ("/etc/hosts", "../home/worker/x", "~/.grok/config.toml", "/", "//etc/hosts", "/workspace2/a"):
+            with self.subTest(path=path), self.assertRaisesRegex(provider.ProviderError, "outside"):
+                self.turn(*self.call(path), text)
+        with self.assertRaisesRegex(provider.ProviderError, "outside"):
+            self.turn(*self.call("a.txt", resolved="/etc/hosts"), text)
+        for path in ("a.txt", "/workspace/sub/../a.txt", ".", "/workspace/"):
+            self.assertEqual(self.turn(*self.call(path, resolved="/workspace/a.txt"), text), b"ok\n")
+        self.assertEqual(self.turn(*self.call("/etc/hosts", "failed"), text), b"ok\n")
+
+    def test_text_around_tool_calls_stays_separate(self):
+        report = self.turn({"type": "text", "data": "Be"}, {"type": "text", "data": "fore"}, *self.call("a"),
+                           {"type": "text", "data": "After"})
+        self.assertEqual(report, b"Before\n\nAfter\n")
 
 
 if __name__ == "__main__":

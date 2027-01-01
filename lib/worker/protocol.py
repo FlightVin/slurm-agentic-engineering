@@ -15,9 +15,22 @@ FILE_LIMIT = 4 * 1024 * 1024
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", re.ASCII)
 ATTEMPT = re.compile(r"[0-9a-f]{32}", re.ASCII)
 FORBIDDEN = {
-    ".git", ".gitmodules", ".codex", ".claude", ".agents", ".grok", ".mcp.json", ".ae-workspace",
-    "agents.md", "agents.override.md", "claude.md", "claude.local.md", "agent.md",
+    ".git", ".gitmodules", ".codex", ".claude", ".agents", ".mcp.json", ".ae-workspace",
+    "agents.md", "agents.override.md", "claude.md", "claude.local.md",
 }
+# Further names from which Grok loads instructions, settings or code.
+GROK_FORBIDDEN = {
+    ".grok", ".grok-plugin", ".claude-plugin", ".cursor", ".cursorrules", ".envrc",
+    ".lsp.json", "agent.md",
+}
+
+
+class GrokRoots(list):
+    """Excluded roots of a Grok attempt. Other providers keep plain lists."""
+
+
+def roots_for(provider, roots):
+    return GrokRoots(roots) if provider == "grok" else roots
 
 
 def digest(data):
@@ -43,6 +56,8 @@ def path_parts(path):
 
 def protected(path, roots):
     parts = path_parts(path)
+    if isinstance(roots, GrokRoots) and any(part.casefold() in GROK_FORBIDDEN for part in parts):
+        return True
     return any(within(path.casefold(), root.casefold()) for root in roots) or any(part.casefold() in FORBIDDEN for part in parts)
 
 
