@@ -340,3 +340,29 @@ shipped to compute, `CLAUDE.md`, `agent.md`, `.claude/`, `.codex/` and `.agents/
 The real Grok 2.0.31 client ran against a scripted model, with Always-approve as the personal
 default. Started through `bin/ae-grok` and through a link on `PATH` in the host root, it opened
 in the harness directory, loaded the contract and asked in ask mode before `ae submit`.
+
+## 15. Long-lived Claude worker token and ae-codex (2027-01-01)
+
+Tested commit: `46755596ef321fb30d8f87a0299710cc9fee3dfa`. The live results are in
+`LIVE-COMPATIBILITY-VALIDATION.md`.
+
+All 15 suites of `tests/run-all.sh` passed on `6ffd97e`, with the same single `tomllib` skip.
+The suites ran in parallel, each in its own clone with the environment of that runner. Four
+timing checks in three suites failed under that load and passed when the suites ran again.
+`4675559` changes only `bin/ae-codex`, its test and one doc line. The five suites that cover
+them or had failed passed on it. `tests/test_claude_token.py` adds 15 tests and
+`tests/test_ae_codex.py` adds 6.
+
+The 59 observations of the Codex and Claude workers with their existing credentials are
+identical to `78ec5b7`. `CLAUDE.md`, `agent.md`, `AGENTS.md`, `.claude/`, `.codex/` and
+`.agents/` are unchanged. `bin/ae` has one more help line and `.grok/config.toml` one more ask
+rule, both for `ae-codex`.
+
+The real Codex CLI 0.180.0 ran in a private home whose configuration set full access, no
+approvals and automatic review. Started through `bin/ae-codex` and through a link on `PATH` in
+the host root, it opened in the harness directory and loaded `AGENTS.md`. Each turn recorded
+`workspace-write` with the host root writable, no network, `on-request` approval and the user
+as reviewer. `--last` and `--resume=SESSION` gave the same values to a session that began with
+full access. `--resume` opened the session picker. Codex refused `--add-dir` on resume, so
+`ae-codex` sets `sandbox_workspace_write.writable_roots` there. That value replaced an extra
+root of the earlier session.

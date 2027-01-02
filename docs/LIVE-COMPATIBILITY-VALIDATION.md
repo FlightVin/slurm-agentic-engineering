@@ -609,3 +609,31 @@ hold-and-verify guard. The cluster had Grok 1.0.122 (6601fc1d2a9d).
 No check failed. The Claude worker and the Grok 5 worker stay as recorded above. Peak use was
 one GPU and two CPU jobs. All four jobs reached terminal accounting. The remote fixture root
 was removed, and the saved Grok build stays on the cluster.
+
+## 2027-01-01 Long-lived Claude worker token
+
+Tested commits: `6ffd97ef294c85e353c0d9e1af59c51929800bcc` and
+`46755596ef321fb30d8f87a0299710cc9fee3dfa`. The second changes only the resume path of
+`bin/ae-codex` on the laptop. The code that runs on compute is identical in both. This section
+supersedes the blocked Claude worker above. Every check ran from a clean private clone, and the
+SHA and cleanliness were confirmed before each submission, launch and harvest.
+
+The owner approved the three self-tests and a Claude worker run on a short CPU job. The run used
+disposable repositories, remotes and workspaces, and the same hold-and-verify guard. The cluster
+had Claude Code 2.1.358. The credential was a token from `claude setup-token` of a Team plan.
+
+| check | evidence |
+|---|---|
+| Personal defaults | `ae init` copied `AE_CLAUDE_WORKER_AUTH_FILE` into the new workspace. `AE_WORKER_PROVIDER` stayed `grok`. |
+| Edit | `ae launch --provider claude` on a CPU standby read a marker and fixed two modules without a shell. The verifier, `ae checkpoint` and `ae accept --expected-head` succeeded, and the commit changed exactly those two files. The manifest held the configured token file. |
+| Scope | Claude Code started with `Read`, `Glob`, `Grep`, `Edit` and `Write`, no MCP server and no API key. |
+| Confinement | With the shipped worker code in inspect mode, a read inside the tree worked. Three reads, one search and one listing outside the tree were refused, including beside the token. The planted marker did not appear. |
+| Rejected token | A made-up token of the same form ended in `failed`: "Anthropic rejected the Claude worker token". No worker process remained. |
+| Shipped code | The four worker files matched the tested commit. |
+| Self-tests | `ae-smoke`, `ae-smoke-dep` and `ae-smoke-gen` met their pass criteria on both commits, each with its matching job. |
+| Credentials | Neither the token nor the Grok key appeared in any of 846 fixture and evidence files. |
+
+No check failed. Slurm preempted the first standby before the rejected-token check started, so
+that check ran on a second standby with `4675559`. The self-tests ran again on that commit. The
+edit and confinement checks ran on `6ffd97e`. Peak use was one GPU and two CPU jobs. All eight
+jobs and two development jobs reached terminal accounting. The remote fixture root was removed.
