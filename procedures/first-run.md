@@ -85,6 +85,11 @@ Step 1 gets no line.
    writes this workspace's `AE_REMOTE_ROOT`, `AE_INV_PREFIX` and standby names into
    `project/config.sh`. It never overwrites a file. Call `ae` by its relative path, so the
    pre-approved permissions match.
+
+   `ae init` also copies the owner's personal worker defaults into a new workspace
+   (`docs/REFERENCE.md`, "Personal defaults"). They sit under the `PERSONAL DEFAULTS` comment in
+   `project/config.sh`. If `ae init` refuses that file, show the owner the error. Offer to
+   continue with `--no-defaults`. Never edit the owner's defaults file yourself.
 3. **Ask the owner (one message)**, with these defaults, leaving out what the specification
    already decides:
    - Study branch (`AE_BRANCH`, the authoritative branch): default a new branch
@@ -111,6 +116,9 @@ Step 1 gets no line.
      Grok Build at the host root also needs the host copy of its ask rules from that section.
    - Pool preference: `preempt`, `general`, or "choose the fastest by measurement" (default:
      choose by measurement; show the suggestions in `project/cluster/CARD.md`, "Choosing a pool").
+   - Only with a `PERSONAL DEFAULTS` block in `project/config.sh`: the worker settings for this
+     study. Show each setting in the block. Default: keep them. Alternatives: change one, or
+     remove the block.
 
    Before you send the message, record the open questions under "Open" in `logs/DECISIONS.md`.
    Configuration answers (branch, clone path, files, settings) go to DECISIONS. An answer that
@@ -120,7 +128,8 @@ Step 1 gets no line.
    keeps them. If the specification settles every question, send no message: log step 3 and go
    on. Steps 8, 9 and 10 run side by side; each has its own log line.
 4. **Apply the answers** and the decisions the specification settles. Set `AE_REMOTE_REPO` and
-   `AE_BRANCH` in `project/config.sh` (keep the single quotes). Clean the tree as agreed. Create the branch if one was chosen, commit the new
+   `AE_BRANCH` in `project/config.sh` (keep the single quotes). Change or remove the
+   `PERSONAL DEFAULTS` lines there as agreed. Clean the tree as agreed. Create the branch if one was chosen, commit the new
    workspace (agent.md, invariant 5), then push the branch. In a host repository without commits
    (`ae paths` shows `(no commits)`), a branch can only be pushed after a commit: commit the
    project code first (in its own commit, as agreed in step 3), then the workspace.
@@ -131,7 +140,9 @@ Step 1 gets no line.
 6. **Clone on Babel** if the clone is absent:
    `ssh babel 'test -d <path> || { mkdir -p "$(dirname <path>)" && git clone -b <branch> <origin-url> <path>; }'`.
 7. **`ae setup`** (it runs `ae doctor`). Require `held:` for all three QOSes, `repo:` present,
-   and `remote:` showing the branch. Report the `home:` free space.
+   and `remote:` showing the branch. Report the `home:` free space. With a Grok worker
+   configured, report the result of the `grok worker` section. If it is not `ready`, tell the
+   owner the failed check. Experiments can still run.
 8. **Self-tests.** Before submission, record the full harness SHA (`git -C <harness> rev-parse HEAD`)
    and confirm a clean harness tree (`git -C <harness> status --porcelain`). Keep this checkout
    fixed through harvest. Recheck the SHA and cleanliness before each submission and harvest.

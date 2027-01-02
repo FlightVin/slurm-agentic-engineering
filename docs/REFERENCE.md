@@ -14,7 +14,8 @@ The agent's rules are in `agent.md` and `procedures/`; the design is in `ARCHITE
   Build) or `CLAUDE.md` (Claude Code). Both lead to `agent.md`. Grok Build also loads
   `CLAUDE.md`.
 - **tinker**: a compute-side agent that changes code on its own branch (`inv-<name>/<id>` by default).
-  Select Codex, Claude Code or Grok with `--provider`. A new workspace has no default.
+  Select Codex, Claude Code or Grok with `--provider`. A new workspace has no default, unless
+  your personal defaults set one.
 - **standby**: a long-running placeholder job that holds a node, so a tinker or check can start at
   once (`AE_DBG_*` settings).
 - **pool**: a partition + QOS pair: `preempt`/`preempt_qos`, `general`/`normal`, and CPU-only
@@ -153,7 +154,7 @@ the harness, so a pull never touches research state.
 
 **Code changes on compute go through tinkers.** Start a tinker with
 `ae tinker <id> --provider codex < brief.md`, `--provider claude`, or `--provider grok`.
-A new workspace has no default. The tinker works on a standby node, on branch
+A new workspace has no default, unless your personal defaults set one. The tinker works on a standby node, on branch
 `<AE_INV_PREFIX>/<id>`. A scoped tinker cannot submit jobs, push to `AE_BRANCH`,
 force-push, or use ssh. Read its result with `ae report <id>`. Merge it with
 `ae accept <id>`. A tinker needs a RUNNING standby: start one with `ae pool <tier>`, pass
@@ -210,7 +211,7 @@ checkpoints there.
 | `AE_GROK_WORKER_AUTH_FILE` | for Grok | dedicated xAI API key file on compute; no fallback to `AE_WORKER_AUTH_FILE`; do not use `~/.grok/auth.json` |
 | `AE_GROK_WORKER_MODEL` | no | `grok-4.7` (default), `grok-4.7-latest` or `grok-4.5` |
 | `AE_GROK_WORKER_EFFORT` | no | reasoning effort: `low`, `medium`, `high` (default) or `xhigh` |
-| `AE_GROK_WORKER_BIN` | no | absolute path of a pinned Grok binary on compute; falls back to `AE_WORKER_BIN`, then `PATH` |
+| `AE_GROK_WORKER_BIN` | no | `auto` (a saved qualified build, below) or the absolute path of a pinned Grok binary on compute; falls back to `AE_WORKER_BIN`, then `PATH` |
 
 `<name>` is the workspace path inside the host repository without `research/` (`/` becomes
 `-`); `<hash>` is 6 hex digits of its absolute path. When the name loses characters (spaces,
@@ -220,13 +221,64 @@ refuses to run while two workspaces share one (for example after copying a works
 
 Environment settings: `AE_BRIEF_MAX` (lines per group in `ae status --brief`, default 15);
 `AE_WATCH_FULL_EVERY` (every how many checks `ae-watch` asks for the whole ledger, default 10);
-`AE_WATCH_SSH_TIMEOUT` (seconds before `ae-watch` stops a hung ssh call, default 120).
+`AE_WATCH_SSH_TIMEOUT` (seconds before `ae-watch` stops a hung ssh call, default 120);
+`AE_DEFAULTS_FILE` (another personal defaults file, below).
+
+### Personal defaults
+
+Personal defaults give every new workspace the same worker settings. Put them in
+`~/.config/ae/defaults.sh` on the laptop:
+
+```sh
+AE_WORKER_PROVIDER=grok
+AE_GROK_WORKER_AUTH_FILE=/home/<user>/.config/ae/grok-worker-api-key
+AE_GROK_WORKER_BIN=auto
+```
+
+`ae init` copies these lines to the end of a new workspace's `project/config.sh`, under a
+`PERSONAL DEFAULTS` comment, and prints them. The first run asks you to confirm them. Every
+other command reads only `project/config.sh`, so each session and agent sees the same values.
+
+| accepted setting | value |
+|---|---|
+| `AE_WORKER_PROVIDER` | `codex`, `claude` or `grok` (`grok` needs `AE_GROK_WORKER_AUTH_FILE`) |
+| `AE_CODEX_WORKER_AUTH_FILE`, `AE_CLAUDE_WORKER_AUTH_FILE`, `AE_GROK_WORKER_AUTH_FILE` | absolute path of the credential file on the cluster |
+| `AE_GROK_WORKER_MODEL`, `AE_GROK_WORKER_EFFORT` | the values in the table above |
+| `AE_GROK_WORKER_BIN` | `auto` or an absolute path on the cluster |
+| `AE_WORKER_BIN` | absolute path on the cluster |
+
+- Write one `KEY=value` per line. Comments, `export` and quotes are allowed. `$HOME` and `~`
+  are not expanded.
+- Give paths only. The host repository tracks `project/config.sh`. `ae init` refuses text that
+  looks like an API key.
+- The file must be yours, at most 16 KB, and not writable by others (use mode 0600).
+- `ae init` parses the file and never runs it. Any other setting or an invalid value stops
+  `ae init` before it writes anything.
+- Existing and migrated workspaces never get these settings. Add them to such a workspace by
+  hand. A later change to the file affects only new workspaces.
+- `ae init --no-defaults` skips the file once. `AE_DEFAULTS_FILE` names another file by its
+  absolute path; an empty value turns personal defaults off.
+
+### Saved Grok builds
+
+With `AE_GROK_WORKER_BIN=auto`, the harness keeps its own copy of a qualified Grok build in
+`~/.local/share/ae/grok-builds/` on the cluster. All your workspaces there share that copy.
+
+- `ae setup` looks for a usable saved copy. If none exists, it checks `grok` on `PATH`, in
+  `~/.local/bin` and in `~/.grok/bin`, and saves the first qualified build. A failure here does
+  not stop `ae setup`.
+- `ae launch` does the same on the standby and records the copy's path in the manifest.
+- `ae doctor` reports the build and saves nothing.
+- A usable saved copy stays in use. To move to a newer qualified build, install that build and
+  delete the old copy. The next `ae setup` or `ae launch` saves the new one.
+- Each copy is named `grok-<version>-<build>` and is never replaced. The worker checks the
+  build again at every start. One copy takes a few hundred MB in your home directory.
 
 ## Commands
 
 Every command except `help`, `paths` and `bootstrap` needs the workspace: `ae -w <workspace> <command>`.
 ```
-ae bootstrap [--index-stamp | --json] | paths | init [--no-claude-md | --instructions=none|agents|claude|both] [--spec <file>] | setup | doctor
+ae bootstrap [--index-stamp | --json] | paths | init [--no-claude-md | --instructions=none|agents|claude|both] [--spec <file>] [--no-defaults] | setup | doctor
 ae pool [cpu|gpu|gen|all] | pool <ncpu> [ngpu] | attach [cpu|gpu|gen]
 ae submit <expid> [--after a,b] [--replace] [--allow-dirty]
 ae status [--brief|--changed] | logs <expid> [n] [--width W] [--bytes B] [--full]
@@ -237,6 +289,7 @@ ae tinker <id> [--provider codex|claude|grok] [--gpu|--gen|--preempt] [--jobid J
 ae investigate <id> [question] | launch <id> [--provider codex|claude|grok] [--gpu|--gen] [--jobid J] [--topup] | report <id> [--full] | accept <id> [--expected-head SHA]
 ae-watch -w <ws> [--once] [--suppress-done RE] [--when-complete RE:N:LABEL] [--max-errors N]
 ae-capacity -w <ws> [hours] | ae-topup -w <ws> <queue-file> [interval]
+ae-grok [-m MODEL] [--effort E] [-c] ["prompt"]
 ```
 `ae help` prints the full list. `ae pool cpu` holds CPU standby only. Plain `ae pool` also holds
 2 GPU standby in each GPU pool, which is 4 GPUs of quota with the default sizes.
@@ -268,8 +321,8 @@ Run them after any change to the engine (`procedures/harness.md`, step 4).
 After separate live qualification approval, the opt-in Babel fixture exercises two throwaway
 workspaces, a general GPU parent and dependency, harvest and phase reuse. Supply the private
 policy file described in `procedures/harness.md`. The validation record tracks pool qualification.
-`tests/test_worker_provider.py` also runs `tests/test_grok_worker.py` and
-`tests/test_grok_isolation.py`. On an approved compute allocation,
+`tests/test_worker_provider.py` also runs `tests/test_grok_worker.py`,
+`tests/test_grok_isolation.py` and `tests/test_personal_defaults.py`. On an approved compute allocation,
 `tests/integration/grok_canary.py` qualifies one Grok build for the worker
 (`procedures/tinkers.md`).
 

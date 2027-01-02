@@ -39,6 +39,7 @@ for you (`procedures/first-run.md`).
 4. **`ae setup`** creates `$AE_REMOTE_ROOT/{jobs,code,work,out,results,inv,run}` on the cluster
    (`~/ae/<repo>-<name>-<hash>/`). It verifies ssh,
    git remote access, the QOSes you hold, live quotas against `config.sh`, and /home space.
+   With `AE_GROK_WORKER_BIN=auto` it also saves a qualified Grok build on the cluster.
 5. **`ae pool cpu`** (optional, when tinkers will run) starts CPU standby capacity.
 6. **Self-tests:** `ae submit ae-smoke && ae submit ae-smoke-dep --after ae-smoke`, and
    `ae submit ae-smoke-gen` for the general pool.
@@ -46,7 +47,7 @@ for you (`procedures/first-run.md`).
 ## 3. What command starts the orchestrator?
 Start one agent in `<repo>/slurm-agentic-engineering`: `claude` for Claude Code, or Codex,
 Antigravity or Grok Build with the command lines in `docs/PLATFORMS.md` ("Start"), which also
-explains their approvals and limits. Then say *"Resume the research workspace `research/<name>/`."*
+explains their approvals and limits. `bin/ae-grok` starts Grok Build there in ask mode. Then say *"Resume the research workspace `research/<name>/`."*
 (or *"Create the research workspace `research/<name>/` from my specification `<file>`."* for a new
 one). There is no server. The harness's `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex,
 Antigravity, Grok Build) leads to `agent.md`, the short operating contract; the agent reads the
@@ -81,7 +82,8 @@ ae tinker <id> --gpu < brief.md    # GPU standby; scoped workers still see no GP
 The brief (from `templates/inv.md`, saved in `artifacts/inv/<id>/brief.md`) states the Objective, the Scope, a **Do NOT** section, a
 Success criterion as an exact command, and the report format. Select the compute client with
 `--provider codex`, `--provider claude` or `--provider grok`, or set `AE_WORKER_PROVIDER`. A new
-workspace has no default. `procedures/tinkers.md` explains the setup of each client and the
+workspace has no default, unless your personal defaults set one (`docs/REFERENCE.md`,
+"Personal defaults"). `procedures/tinkers.md` explains the setup of each client and the
 Grok worker. `ae doctor` checks a configured Grok worker.
 A scoped tinker receives the brief and a private snapshot. It cannot submit jobs, push to the
 authoritative branch, force-push, or ssh out. An existing `AE_AGENT_CMD` keeps the legacy

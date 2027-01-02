@@ -36,7 +36,7 @@ class Delivery(unittest.TestCase):
 cat "$TEST_WATCH_DATA"
 """)
         shim.chmod(0o700)
-        self.env = dict(os.environ, AE_REPO=str(self.host), PATH=f"{self.scratch}:{os.environ['PATH']}",
+        self.env = dict(os.environ, AE_REPO=str(self.host), AE_DEFAULTS_FILE="", PATH=f"{self.scratch}:{os.environ['PATH']}",
                         TEST_WATCH_DATA=str(self.data), TEST_WATCH_MARKER=str(self.marker))
         self.env.pop("AE_HOME", None)
         self.workspace = self.add_workspace("a")

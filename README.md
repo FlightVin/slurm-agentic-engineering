@@ -42,7 +42,7 @@ grok --permission-mode default
 The four lines start OpenAI Codex, Claude Code, the Antigravity CLI and Grok Build. In Antigravity,
 press Shift+Tab until the status bar shows no mode name (`default` mode), so it asks before
 commands. Grok Build asks before each `ae` command, because `.grok/config.toml` holds ask rules
-([`docs/PLATFORMS.md`](docs/PLATFORMS.md#grok-build)).
+([`docs/PLATFORMS.md`](docs/PLATFORMS.md#grok-build)). `bin/ae-grok` is a shortcut for that start.
 
 Codex defaults to supervised execution with approval for Babel commands and workspace commits.
 For unattended CLI work in an isolated environment, see [Full access for one study](docs/PLATFORMS.md#full-access-for-one-study).
@@ -96,6 +96,8 @@ Codex, Antigravity or Grok Build, first install the host `AGENTS.md` (`docs/PLAT
    CLI, Claude Code, Antigravity or Grok Build. Babel: git (≥ 2.35, for the sparse pinned worktrees; Babel
    has 2.52) and tmux are already installed. Install the compute-side client for the tinker
    you select: Claude Code, Codex or Grok. A new workspace has no default tinker.
+5. **Personal defaults (optional).** To give every new workspace the same tinker settings, put
+   them in `~/.config/ae/defaults.sh` (`docs/REFERENCE.md`, "Personal defaults").
 
 ## Permissions
 

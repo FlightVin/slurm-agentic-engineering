@@ -94,9 +94,11 @@ def destination_for(repo, remote):
 def launch(args, endpoint, server):
     if args.provider not in ("codex", "claude", "grok") or not Path(args.auth_file).is_absolute():
         raise ValueError("scoped workers require a supported provider and absolute remote AE_WORKER_AUTH_FILE")
-    if args.provider == "grok" and args.provider_bin and not Path(args.provider_bin).is_absolute():
+    auto = args.provider == "grok" and args.provider_bin == "auto"
+    provider_bin = "" if auto else args.provider_bin
+    if args.provider == "grok" and provider_bin and not Path(provider_bin).is_absolute():
         raise ValueError("AE_GROK_WORKER_BIN (or AE_WORKER_BIN) must be an absolute remote executable path")
-    if args.provider_bin and not Path(args.provider_bin).is_absolute():
+    if provider_bin and not Path(provider_bin).is_absolute():
         raise ValueError("AE_WORKER_BIN must be an absolute remote executable path")
     model = effort = ""
     if args.provider == "grok":
@@ -120,6 +122,11 @@ def launch(args, endpoint, server):
     allocation = endpoint.script(server, args.id, "binding", str(args.job), json.dumps(routes))
     if (args.account and allocation["account"] != args.account) or (args.node and allocation["node"] != args.node):
         raise ValueError("running standby differs from the configured account or node pins")
+    if auto:
+        # The manifest records the exact saved build. The worker checks that build again.
+        from grok_doctor import kept_build
+        provider_bin, build, new = kept_build(endpoint.host, allocation["job_id"], allocation["node"])
+        print(f"grok build: {'saved' if new else 'using saved'} {build} at {provider_bin}")
     git(args.repo, "update-ref", f"refs/ae/scoped/{args.branch}", base)
     attempt = uuid.uuid4().hex
     manifest = {
@@ -127,7 +134,7 @@ def launch(args, endpoint, server):
         "attempt": attempt, "allocation": allocation, "branch": args.branch, "base_sha": base,
         "destination_sha256": fingerprint, "authoritative": args.authoritative,
         "brief_sha256": digest(brief), "snapshot_sha256": digest(content), "plan": plan, "roots": roots,
-        "provider": args.provider, "auth_file": args.auth_file, "provider_bin": args.provider_bin,
+        "provider": args.provider, "auth_file": args.auth_file, "provider_bin": provider_bin,
         "mode": plan["mode"], "timeout_seconds": plan["timeout_seconds"], "created": int(time.time()),
     }
     if model:

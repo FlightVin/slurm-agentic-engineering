@@ -949,7 +949,7 @@ cmd_init() {    # create the workspace, or add its missing documents (never over
     [ -n "$AE_HOME" ] || die "ae init needs the workspace to create or complete: ae -w research/<name> init"
     ws_is_legacy "$AE_HOME" && die "$AE_HOME uses the legacy layout. Migrate it instead:
     $(ws_migrate_hint "$AE_HOME")"
-    local a args=() want_spec=0 vpn=ask new_config=0
+    local a args=() want_spec=0 vpn=ask new_config=0 defaults=1
     [ -e "$AE_HOME/project/config.sh" ] || new_config=1
     for a in "$@"; do
         if [ "$want_spec" = 1 ]; then args+=("$a"); want_spec=0; continue; fi
@@ -962,7 +962,8 @@ cmd_init() {    # create the workspace, or add its missing documents (never over
                     vpn="host:${a#*=}"
                 fi;;
             --no-claude-md|--instructions=*) args+=("$a");; --spec) args+=("$a"); want_spec=1;;
-            *) die "ae init: unknown option '$a' (--no-claude-md, --instructions=none|agents|claude|both, --spec <file>)";; esac
+            --no-defaults) defaults=0;;
+            *) die "ae init: unknown option '$a' (--no-claude-md, --instructions=none|agents|claude|both, --spec <file>, --no-defaults)";; esac
     done
     [ "$want_spec" = 0 ] || die "ae init: --spec needs the owner's specification file"
     ws_require_git
@@ -978,6 +979,13 @@ $(sed 's/^/    /' <<<"$ign")
     and in a deeper .gitignore the same path relative to its folder. Or anchor a rule that is
     meant for the project only (for example /logs/). Nothing was written."
     command -v python3 >/dev/null || die "python3 is required for ae init"
+    # Personal defaults reach only a new workspace's config.sh. No other command reads them.
+    local dfile="${AE_DEFAULTS_FILE-${HOME:+$HOME/.config/ae/defaults.sh}}"
+    if [ "$defaults" = 1 ] && [ -n "$dfile" ]; then
+        case "$dfile" in /*) ;; *) die "AE_DEFAULTS_FILE must be an absolute path, or empty for none";; esac
+        if [ -n "${AE_DEFAULTS_FILE:-}" ] && [ ! -e "$dfile" ]; then die "AE_DEFAULTS_FILE names a missing file: $dfile"; fi
+        args+=(--defaults "$dfile")
+    fi
     # reset_project.py checks the rest: no nesting, no remote names that another workspace uses,
     # never adopting a directory with other content. It writes nothing when a check fails.
     python3 "$AE_DIR/scripts/reset_project.py" --target "$REPO" --workspace "$AE_HOME" --apply --missing-only ${args[@]+"${args[@]}"} || return $?
@@ -994,6 +1002,11 @@ cmd_setup() {
     rsh "mkdir -p $RROOT/{jobs,code,work,out,results,inv,run}" || die "mkdir failed"
     info "compute-side repo: $RREPO"
     rsh "cd $RREPO && git fetch -q $AE_REMOTE && echo '  fetch ok'" || die "remote git fetch failed (clone the project to $AE_REMOTE_REPO first)"
+    if [ "${AE_GROK_WORKER_BIN:-${AE_WORKER_BIN:-}}" = auto ] && { [ -n "${AE_GROK_WORKER_AUTH_FILE:-}" ] || [ "${AE_WORKER_PROVIDER:-}" = grok ]; }; then
+        local kjob
+        kjob=$(oldest_dbg "$AE_DBG_CPU_NAME,$AE_DBG_NAME${AE_DBG_GEN_NAME:+,$AE_DBG_GEN_NAME}" 2>/dev/null) || kjob=""
+        python3 -E -s -B "$AE_DIR/lib/worker/grok_doctor.py" --keep --host "$AE_HOST" --job "$kjob" || true
+    fi
     cmd_doctor
 }
 
@@ -2287,11 +2300,13 @@ SETUP / HEALTH
                                  (offline, read-only; never initialises, repairs or selects anything)
   ae paths                       where harness, repo, workspace and config resolve (offline)
   ae connect                       reuse or open an interactive shared SSH login
-  ae init [--vpn=SSH_ALIAS | --no-vpn] [--no-claude-md | --instructions=none|agents|claude|both] [--spec <file>]
+  ae init [--vpn=SSH_ALIAS | --no-vpn] [--no-claude-md | --instructions=none|agents|claude|both] [--spec <file>] [--no-defaults]
                                  create the workspace, or add its missing documents (never overwrites);
                                  --spec keeps a verbatim copy of the owner's specification in
-                                 project/owner/ (a relative path is relative to the host repository)
+                                 project/owner/ (a relative path is relative to the host repository);
+                                 a new workspace gets the worker settings in ~/.config/ae/defaults.sh
   ae setup                       one-time: create the remote layout, verify everything
+                                 (with AE_GROK_WORKER_BIN=auto, also save a qualified Grok build)
   ae doctor                      health check (ssh, git, slurm, quota, standby)
 
 STANDBY CAPACITY
@@ -2340,6 +2355,9 @@ MONITORING (no agent tokens; procedures/monitoring.md)
   ae-watch -w <ws> [--once]      print one event line when a job fails or completes
   ae-capacity -w <ws> [hours]    measured GPU-hours, waits, preemptions per partition
   ae-topup -w <ws> <queue> [s]   ordered fleet submitter (queue path relative to the workspace)
+
+START
+  ae-grok [-m MODEL] [--effort E] [-c] ["prompt"]   start Grok Build in this harness, in ask mode
 H
 }
 

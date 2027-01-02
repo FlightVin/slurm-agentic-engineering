@@ -34,7 +34,7 @@ class Topup(unittest.TestCase):
         for directory in ("bin", "lib"):
             shutil.copytree(ROOT / directory, self.harness / directory)
         self.workspace = self.host / "research" / "ws"
-        self.env = dict(os.environ, AE_REPO=str(self.host))
+        self.env = dict(os.environ, AE_REPO=str(self.host), AE_DEFAULTS_FILE="")
         subprocess.run([ROOT / "bin/ae", "-w", self.workspace, "init", "--no-claude-md"], env=self.env,
                        check=True, capture_output=True)
         self.ledger = self.workspace / "logs/LEDGER.jsonl"

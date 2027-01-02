@@ -41,7 +41,8 @@ acceptance.
    `AE_WORKER_AUTH_FILE` is a common fallback. The scoped worker mounts only
    that file into its provider namespace. Use dedicated provider credentials
    when available. Avoid placing credentials in the repository or brief.
-   For Grok, follow "Grok workers" below.
+   For Grok, follow "Grok workers" below. `ae init` may have set these values already
+   (`docs/REFERENCE.md`, "Personal defaults").
 
 ## Launch and verify
 
@@ -100,16 +101,17 @@ for the tested clients, any remaining gates and availability.
    Make the file private (mode 0600). Set `AE_GROK_WORKER_AUTH_FILE` in the workspace config
    to its absolute path. Grok never uses `AE_WORKER_AUTH_FILE`. Do not use `~/.grok/auth.json`
    or a session token.
-2. Keep a copy of a qualified Grok build on compute. Set `AE_GROK_WORKER_BIN` to its absolute
-   path. Without it the worker uses `AE_WORKER_BIN`, then `grok` on the compute `PATH` or in
-   `~/.local/bin`. A pinned copy keeps working when the installed Grok updates itself.
+2. Set `AE_GROK_WORKER_BIN=auto`. `ae setup` then saves a copy of a qualified Grok build on the
+   cluster, and every Grok worker uses that copy. The copy keeps working when the installed
+   Grok updates itself. To pin your own copy, set its absolute path instead. Without either,
+   the worker uses `AE_WORKER_BIN`, then `grok` on the compute `PATH` or in `~/.local/bin`.
 3. Optionally set `AE_GROK_WORKER_MODEL` and `AE_GROK_WORKER_EFFORT`. `docs/REFERENCE.md`
-   lists the accepted values. Grok 5 is not supported (D24).
+   lists the accepted values and explains saved builds. Grok 5 is not supported (D24).
 4. Start a standby and run `ae doctor`. Its `grok worker` section must end with `ready`.
    Without a standby the check runs on the login node, which can differ from compute.
 
 The manifest of each attempt records the model and the effort. The relay applies that effort
-to every API call.
+to every API call. With `auto`, the manifest also records the path of the saved build.
 
 ### Write the brief
 
@@ -149,6 +151,8 @@ fixed reason. The harness never shows raw API error text.
 | relay stopped | check the standby, then retry |
 | outside its write scope | add the path to `write` or correct the brief |
 
+If `ae launch` stops with "no saved Grok build", ask the owner for a qualified build.
+
 `events.jsonl` in the attempt directory is a digest of at most 2 MiB: the start and the end of
 the turn, tool calls with clipped input and output, and totals. Treat it as the worker's own
 account. Only the verifier result is independent.
@@ -165,6 +169,7 @@ build stops with "Grok version has not passed the worker canary test".
    It needs no key and takes a few minutes.
 4. When every check passes, the last line is the entry for `GROK_VERSIONS`. A person adds it
    as a harness change. Never add an entry for a build that failed a check.
+   Add a new model or effort to `DEFAULT_CHOICES` in `scripts/reset_project.py` as well.
 
 ## Legacy Claude workspaces
 

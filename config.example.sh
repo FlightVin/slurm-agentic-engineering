@@ -93,6 +93,7 @@ AE_HARVEST_MAX_KB=20480              # per-experiment cap on what comes back to 
 
 # --- tinkering agent ------------------------------------------------------
 # Scoped mode requires artifacts/inv/<id>/worker.json. See procedures/tinkers.md.
+# ae init can copy these settings from ~/.config/ae/defaults.sh (docs/REFERENCE.md).
 # AE_WORKER_PROVIDER=codex           # or claude or grok, also selectable with --provider
 # AE_CODEX_WORKER_AUTH_FILE=/absolute/remote/path/to/codex-auth.json
 # AE_CLAUDE_WORKER_AUTH_FILE=/absolute/remote/path/to/claude-credentials.json
@@ -101,6 +102,7 @@ AE_HARVEST_MAX_KB=20480              # per-experiment cap on what comes back to 
 # AE_GROK_WORKER_MODEL=grok-4.7      # or grok-4.7-latest or grok-4.5
 # AE_GROK_WORKER_EFFORT=high         # low, medium, high or xhigh
 # AE_GROK_WORKER_BIN=/absolute/remote/path/to/pinned/grok   # falls back to AE_WORKER_BIN
+# AE_GROK_WORKER_BIN=auto uses a saved copy of a qualified build. ae setup saves the copy.
 # Select the Grok worker with --provider grok. `ae doctor` checks these settings.
 # AE_WORKER_BIN=/absolute/remote/path/to/provider
 # Existing workspaces with AE_AGENT_CMD retain the attended legacy Claude launcher.

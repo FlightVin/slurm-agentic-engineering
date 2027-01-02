@@ -145,8 +145,8 @@ rsh "git clone --template= -q -b it-study '$AE_IT_ROOT/origin.git' '$AE_IT_ROOT/
 mkdir -p "$P/.git/info" && printf '%s\n' '/slurm-agentic-engineering/' >> "$P/.git/info/exclude" || exit 2
 hc_before=$(tree_sum "$HC")
 echo "== create two workspaces (from different working directories) and commit them"
-(cd "$HC" && "$AE" -w research/ws-a init --no-claude-md) >/dev/null || exit 1
-(cd / && "$AE" -w research/ws-b init --no-claude-md) >/dev/null || exit 1
+(cd "$HC" && "$AE" -w research/ws-a init --no-claude-md --no-defaults) >/dev/null || exit 1
+(cd / && "$AE" -w research/ws-b init --no-claude-md --no-defaults) >/dev/null || exit 1
 for w in "$WA" "$WB"; do
     remote_workspace="$RRA"
     [ "$w" != "$WB" ] || remote_workspace="$RRB"

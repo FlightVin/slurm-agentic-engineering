@@ -6,6 +6,7 @@ bad()    { echo "  FAIL  $*"; fail=1; }
 expect() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 finish() { [ $fail -eq 0 ] && echo "PASS" || { echo "FAIL"; exit 1; }; }
 G="git -c user.email=t@t -c user.name=t"
+export AE_DEFAULTS_FILE=""   # never read the personal defaults of the person who runs the tests
 
 # mk_project <dir>: a host repository on branch `work` with a bare origin ($T/origin.git), its
 # cluster-side clone ($MOCK_REMOTE_HOME/projrepo), and a copy of the harness's own files in

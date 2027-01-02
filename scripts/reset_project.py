@@ -25,6 +25,9 @@ Modes:
                    in project/owner/ (byte for byte; never edited afterwards). When <file> is the
                    workspace's own project/PROJECT.md, an unmarked directory that holds only that
                    file (and folders) is adopted, and the file stays in place as the owner wrote it.
+  --defaults <file> with --missing-only: when this run creates a new workspace, add the owner's
+                   personal worker defaults from <file> to its new project/config.sh. A missing
+                   file adds nothing. An existing workspace never gets them.
 Create-only files (never overwritten, even without --missing-only): the workspace marker,
 .gitignore, project/config.sh (rendered from config.example.sh with this workspace's remote root,
 tinker branch prefix and standby names), and <target>/CLAUDE.md pointing at agent.md.
@@ -48,6 +51,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -284,6 +288,87 @@ def render_config(target, workspace):
         text = f.read()
     return (text.replace("inv-{{WORKSPACE_NAME}}", inv_prefix(target, workspace))
                 .replace("{{WORKSPACE_ID}}", wid).replace("{{WORKSPACE_NAME}}", name).encode())
+
+
+# Personal defaults: worker settings only. Guards, quotas and per-workspace names stay out.
+# tests/test_personal_defaults.py keeps the Grok values equal to lib/worker/provider.py.
+DEFAULTS_MAX_BYTES = 16 * 1024
+DEFAULTS_HEADER = "# --- PERSONAL DEFAULTS (copied by ae init; edit them here for this workspace) ---"
+DEFAULT_PATH = re.compile(r"/[A-Za-z0-9_./+@-]{1,1000}", re.ASCII)
+DEFAULT_CHOICES = {
+    "AE_WORKER_PROVIDER": ("codex", "claude", "grok"),
+    "AE_GROK_WORKER_MODEL": ("grok-4.7", "grok-4.7-latest", "grok-4.5"),
+    "AE_GROK_WORKER_EFFORT": ("low", "medium", "high", "xhigh"),
+}
+DEFAULT_PATHS = ("AE_CODEX_WORKER_AUTH_FILE", "AE_CLAUDE_WORKER_AUTH_FILE", "AE_GROK_WORKER_AUTH_FILE",
+                 "AE_GROK_WORKER_BIN", "AE_WORKER_BIN")
+DEFAULT_LINE = re.compile(r"""[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=(?:'([^']*)'|"([^"]*)"|([^'" \t#;]*))"""
+                          r"""(?:[ \t]+#.*|[ \t]*)""")
+SECRET_LIKE = re.compile(r"(?:^|[^A-Za-z0-9])(?:xai-|sk-)[A-Za-z0-9_-]{8,}", re.ASCII)
+
+
+def read_defaults(path):
+    """[(key, value)] of a personal defaults file. The file is parsed, never run.
+    Errors name the line and never repeat a value, which could be a pasted key."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        if os.path.lexists(path):
+            raise ValueError(f"{path} is a broken link")
+        return []
+    except OSError as error:
+        raise ValueError(f"cannot read {path} ({error.strerror})")
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError(f"{path} must be a regular file that you own and that others cannot write")
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            raw = f.read(DEFAULTS_MAX_BYTES + 1)
+    except OSError as error:
+        raise ValueError(f"cannot read {path} ({error.strerror})")
+    finally:
+        os.close(fd)
+    if len(raw) > DEFAULTS_MAX_BYTES:
+        raise ValueError(f"{path} is larger than {DEFAULTS_MAX_BYTES // 1024} KB")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"{path} is not UTF-8 text")
+    found = {}
+    for number, line in enumerate(text.split("\n"), 1):
+        line = line[:-1] if line.endswith("\r") else line
+        where = f"{path}, line {number}"
+        if SECRET_LIKE.search(line):
+            raise ValueError(f"{where} holds what looks like an API key. Remove it and give the path "
+                             "of the key file on the cluster")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = DEFAULT_LINE.fullmatch(line)
+        if not m:
+            raise ValueError(f"{where}: write one KEY=value setting per line")
+        key, value = m.group(1), next(v for v in m.groups()[1:] if v is not None)
+        if key not in DEFAULT_CHOICES and key not in DEFAULT_PATHS:
+            raise ValueError(f"{where}: this setting is not accepted. Accepted: "
+                             + ", ".join([*DEFAULT_CHOICES, *DEFAULT_PATHS]))
+        if key in found:
+            raise ValueError(f"{where}: {key} is set twice")
+        if key in DEFAULT_CHOICES:
+            if value not in DEFAULT_CHOICES[key]:
+                raise ValueError(f"{where}: {key} must be one of {', '.join(DEFAULT_CHOICES[key])}")
+        elif not (key == "AE_GROK_WORKER_BIN" and value == "auto"):
+            if not DEFAULT_PATH.fullmatch(value) or ".." in value.split("/"):
+                extra = ", or auto" if key == "AE_GROK_WORKER_BIN" else ""
+                raise ValueError(f"{where}: {key} must be an absolute path on the cluster{extra}")
+        found[key] = value
+    if found.get("AE_WORKER_PROVIDER") == "grok" and "AE_GROK_WORKER_AUTH_FILE" not in found:
+        raise ValueError(f"{path}: AE_WORKER_PROVIDER=grok also needs AE_GROK_WORKER_AUTH_FILE")
+    return list(found.items())
+
+
+def defaults_block(defaults):
+    if not defaults:
+        return b""
+    return ("\n" + DEFAULTS_HEADER + "\n" + "".join(f"{k}='{v}'\n" for k, v in defaults)).encode()
 
 
 class Plan:
@@ -544,7 +629,7 @@ def build(a, target, workspace, others, stamp, apply, spec=None):
                data=MARKER_TEXT.encode())
     if not a.no_config:
         cfg = os.path.join(workspace, LAYOUT["CONFIG"])
-        data = render_config(target, workspace)
+        data = render_config(target, workspace) + defaults_block(getattr(a, "personal", ()))
         clash = [] if os.path.exists(cfg) else collisions(data, others)
         for k, v, other in clash:
             plan.errors.append(f"{k}={v} is already used by the workspace {other}; "
@@ -609,7 +694,10 @@ def main(argv=None):
                               help="host instruction files to create (ae init only)")
     ap.add_argument("--spec", help="the owner's research specification: keep a verbatim copy in "
                     "project/owner/ (with --missing-only; a relative path is relative to --target)")
+    ap.add_argument("--defaults", help="personal defaults file for a new workspace (ae init only)")
     a = ap.parse_args(argv)
+    if a.defaults and not a.missing_only:
+        ap.error("--defaults is for creating a workspace (ae init)")
     if a.instructions and not a.missing_only:
         ap.error("--instructions is for creating a workspace (ae init)")
     if a.instructions is not None:
@@ -644,6 +732,17 @@ def main(argv=None):
         spec, err = spec_source(target, workspace, a.spec)
         if err:
             print(f"reset_project: {err}", file=sys.stderr)
+            return 2
+
+    # Decide before build() writes the marker: only a new workspace gets personal defaults.
+    a.personal = []
+    if (a.defaults and not a.no_config and not os.path.lexists(os.path.join(workspace, LAYOUT["MARKER"]))
+            and not os.path.lexists(os.path.join(workspace, LAYOUT["CONFIG"]))):
+        try:
+            a.personal = read_defaults(a.defaults)
+        except ValueError as error:
+            print(f"reset_project: personal defaults refused: {error}. Nothing was written. "
+                  "Fix the file, or run ae init --no-defaults", file=sys.stderr)
             return 2
 
     others = other_workspaces(target, workspace)
@@ -687,6 +786,10 @@ def main(argv=None):
         print(claude_note)
     if agents_note:
         print(agents_note)
+    if a.personal and not plan.errors:
+        print(f"  defaults:  from {a.defaults} into {LAYOUT['CONFIG']} (confirm them with the owner):")
+        for k, v in a.personal:
+            print(f"               {k}={v}")
     if spec and not plan.errors:
         print(f"  spec:      {shown(spec[0])} -> {spec[1]} (verbatim)"
               + (f"; the owner's {SPEC_ADOPTABLE} stays as written" if spec[2] else ""))

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# ==========================================================================
+# ae-grok -- start Grok Build in this harness directory, in ask mode.
+#
+# Usage: ae-grok [-m MODEL] [--effort EFFORT] [-c | --resume[=SESSION]]
+#                [--no-memory] [--fullscreen] [--no-alt-screen] ["initial prompt"]
+#
+# It runs `grok --permission-mode default` and accepts only the options above.
+# It selects no workspace, sets no variable and trusts no folder.
+# Called through a link on PATH, it starts in the harness of the current directory.
+# ==========================================================================
+set -uo pipefail
+die() { echo "ae-grok: $*" >&2; exit 2; }
+usage() { sed -n '5,10p' "$_s" | sed 's/^# \{0,1\}//'; }
+
+# Follow symlinks to this script, but keep a symlinked harness directory logical (as bin/ae does).
+_s="${BASH_SOURCE[0]}"
+_linked=0
+while [ -L "$_s" ]; do _linked=1; _t=$(readlink "$_s"); case "$_t" in /*) _s="$_t";; *) _s="$(dirname "$_s")/$_t";; esac; done
+AE_DIR="$(cd "$(dirname "$_s")/.." && pwd)" || die "cannot find the harness directory"
+
+is_harness() { [ -f "$1/bin/ae" ] && [ -f "$1/lib/workspace.sh" ] && [ -f "$1/agent.md" ]; }
+
+if [ "$_linked" = 1 ]; then
+    # One link serves every project: use the harness here, never another project's.
+    if is_harness "$PWD/slurm-agentic-engineering"; then AE_DIR="$PWD/slurm-agentic-engineering"
+    elif is_harness "$PWD"; then AE_DIR="$PWD"
+    else die "run this in a project root that holds slurm-agentic-engineering/, or in a harness directory"; fi
+fi
+is_harness "$AE_DIR" || die "$AE_DIR is not a harness directory"
+[ -f "$AE_DIR/.grok/config.toml" ] && [ -x "$AE_DIR/bin/ae-grok" ] \
+    || die "the harness in $AE_DIR is too old for ae-grok or lacks .grok/config.toml; update it"
+
+value() { [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$ ]] || die "$1 needs a plain value"; }
+
+args=(--permission-mode default)
+prompt=""
+bare_resume=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0;;
+        -m|--model|--effort|--reasoning-effort)
+            [ $# -ge 2 ] || die "$1 needs a value"
+            value "$1" "$2"; args+=("$1" "$2"); shift 2;;
+        --model=*|--effort=*|--reasoning-effort=*|--resume=*)
+            value "${1%%=*}" "${1#*=}"; args+=("$1"); shift;;
+        -r|--resume) bare_resume=1; args+=("$1"); shift;;
+        -c|--continue|--no-memory|--fullscreen|--no-alt-screen)
+            args+=("$1"); shift;;
+        -w|--workspace|--workspace=*)
+            die "ae-grok takes no workspace; name it to Grok, for example: ae-grok \"Resume research/<name>\"";;
+        -*) die "option $1 is not accepted here. ae-grok always starts in ask mode in the harness. See ae-grok --help";;
+        *)
+            # A single word could be a Grok subcommand.
+            case "$1" in *[[:space:]]*) ;; *) die "give the initial prompt as one quoted sentence";; esac
+            [ -z "$prompt" ] || die "give the initial prompt as one quoted argument"
+            [[ "$1" =~ ^[[:space:]]*$ ]] && die "the initial prompt is empty"
+            prompt="$1"; shift;;
+    esac
+done
+[ -z "$prompt" ] || [ "$bare_resume" = 0 ] || die "use --resume=SESSION with an initial prompt"
+[ -z "$prompt" ] || args+=("$prompt")
+
+command -v grok >/dev/null 2>&1 || die "grok is not on PATH; install Grok Build first"
+cd "$AE_DIR" || die "cannot enter $AE_DIR"
+exec grok "${args[@]}"

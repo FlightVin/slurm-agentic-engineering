@@ -217,6 +217,19 @@ turns exceed the 2 MiB log of the other providers. `grok inspect` can disagree w
 turn about folder trust, so only canary-tested builds run. Only Grok attempts ship the Grok
 modules, and `provider.py` imports them only on the Grok path.
 
+Grok updates itself, which would break a worker that accepts only qualified builds. With
+`AE_GROK_WORKER_BIN=auto`, `lib/worker/grok_build.py` keeps a copy of a qualified build in one
+per-user store on the cluster. The laptop resolves that copy on the standby before launch and
+writes its path into the manifest. The shipped worker code is therefore unchanged and checks
+the build again. Copies are named by build and never replaced, so harness versions with
+different allowlists can share the store. `ae doctor` stays read-only.
+
+Personal defaults reach a workspace only through `ae init`, which copies them into
+`project/config.sh`. No later command reads the defaults file. A workspace therefore behaves
+the same in every session, and a change to the file cannot alter a running study.
+`scripts/reset_project.py` parses the file without running it and accepts worker settings
+only, so the file cannot weaken a guard or share one workspace's names with another.
+
 ## Standby capacity — the tradeoff, stated
 
 Warm standby removes queue latency but consumes quota. The time each tier takes to start is not

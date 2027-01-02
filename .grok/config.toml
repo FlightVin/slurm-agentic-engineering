@@ -11,6 +11,7 @@ ask = [
   "Bash(ae-capacity:*)",
   "Bash(ae-topup:*)",
   "Bash(ae-relay:*)",
+  "Bash(ae-grok:*)",
   "Bash(bin/ae*)",
   "Bash(*/bin/ae*)",
   # Remote access.

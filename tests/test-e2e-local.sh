@@ -437,6 +437,23 @@ out=$(AE_GROK_WORKER_AUTH_FILE=/own/missing-key AE_GROK_WORKER_BIN=/pin/missing-
 expect "doctor checks a configured Grok worker" '[ $rc -eq 0 ] && grep -q "== grok worker ==" <<<"$out" && grep -q "grok worker: NOT READY" <<<"$out"'
 out=$("$AE" -w research/ws1 launch ts --provider codex --jobid 4242 2>&1); rc=$?
 expect "a Codex worker keeps its credential message" '[ $rc -ne 0 ] && grep -q "set the remote credential file for the codex worker" <<<"$out"'
+out=$(wargs AE_WORKER_PROVIDER=grok AE_GROK_WORKER_BIN=auto "$AE" -w research/ws1 launch ts --jobid 4242)
+expect "launch passes AE_GROK_WORKER_BIN=auto to the Grok workflow" 'grep -q -- "--provider grok .*--provider-bin auto --model" <<<"$out"'
+out=$(wargs AE_GROK_WORKER_BIN=auto "$AE" -w research/ws1 launch ts --provider codex --jobid 4242)
+expect "a Codex worker ignores AE_GROK_WORKER_BIN=auto" 'grep -q -- "--provider-bin  --account" <<<"$out"'
+mkdir -p "$T/kargs"; cat > "$T/kargs/python3" <<EOF
+#!/bin/sh
+case "\$*" in *grok_doctor.py*) printf '%s\n' "\$*" >> "$T/kargs/out"; exit 0;; esac
+exec $(command -v python3) "\$@"
+EOF
+chmod +x "$T/kargs/python3"
+kargs() { rm -f "$T/kargs/out"; env PATH="$T/kargs:$PATH" AE_GROK_WORKER_AUTH_FILE=/own/key "$@" >/dev/null 2>&1 || echo failed; cat "$T/kargs/out" 2>/dev/null; }
+out=$(kargs AE_GROK_WORKER_BIN=auto "$AE" -w research/ws1 setup)
+expect "setup saves a Grok build with auto, then checks it" '[ "$(grep -c -- "--keep" <<<"$out")" = 1 ] && head -1 <<<"$out" | grep -q -- "--keep" && tail -1 <<<"$out" | grep -q -- "--bin auto "'
+out=$(kargs AE_GROK_WORKER_BIN=auto "$AE" -w research/ws1 doctor)
+expect "doctor never saves a Grok build" 'grep -q -- "--bin auto " <<<"$out" && ! grep -q -- "--keep" <<<"$out"'
+out=$(kargs AE_GROK_WORKER_BIN=/pin/grok "$AE" -w research/ws1 setup)
+expect "setup saves no Grok build without auto" 'grep -q -- "--bin /pin/grok " <<<"$out" && ! grep -q -- "--keep" <<<"$out"'
 rm -f "$I/ts/worker.json"
 : > "$T/ssh-order.log"
 out=$(MOCK_SSH_LOG="$T/ssh-order.log" "$AE" -w research/ws1 launch ts --bogus 2>&1); rc=$?

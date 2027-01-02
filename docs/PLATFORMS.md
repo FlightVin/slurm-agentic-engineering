@@ -6,7 +6,8 @@ monitoring, recovery, switching platforms, and what each platform cannot do yet.
 
 The [live compatibility record](LIVE-COMPATIBILITY-VALIDATION.md) documents the latest
 Codex CLI and Babel fixture qualification. A supervised synthetic Codex worker ran on
-Babel. Scoped tinkers can use Codex, Claude Code or Grok, by explicit selection. Only an
+Babel. Scoped tinkers can use Codex, Claude Code or Grok, by explicit selection or by a
+default that the owner set. Only an
 existing `AE_AGENT_CMD` keeps the legacy Claude Code launcher. Check the live record and
 [offline acceptance checklist](OFFLINE-COMPATIBILITY-VALIDATION.md#8-manual-vendor-runtime-acceptance-checks)
 for the outstanding interactive and cross-vendor tests.
@@ -301,6 +302,13 @@ cd "/path/to/host/slurm-agentic-engineering"
 grok --permission-mode default
 ```
 
+`bin/ae-grok` does the same from any directory, for example
+`./slurm-agentic-engineering/bin/ae-grok` at the host root. It accepts `-m`, `--effort`, `-c`,
+`--resume`, a few display options and one quoted prompt. It refuses options that change the
+permission mode or the folder. To type only `ae-grok` in every project, link it once into a
+folder on your `PATH`: `ln -s "$PWD/bin/ae-grok" ~/.local/bin/ae-grok` from a harness. The link
+uses the harness of the current directory.
+
 CLI, at the host root (only with the host `AGENTS.md` and the host copy of the ask rules installed, see "Host-root start"):
 
 ```bash
@@ -342,7 +350,7 @@ is Claude Code's permission set.
 The rules cover:
 
 - every program in `bin/`: `"Bash(ae:*)"`, `"Bash(ae-watch:*)"`, `"Bash(ae-capacity:*)"`,
-  `"Bash(ae-topup:*)"` and `"Bash(ae-relay:*)"`. This includes `ae help` and `ae bootstrap`.
+  `"Bash(ae-topup:*)"`, `"Bash(ae-relay:*)"` and `"Bash(ae-grok:*)"`. This includes `ae help` and `ae bootstrap`.
 - `ssh`, `scp`, `sftp`, `rsync`, the Slurm commands and `tests/test-babel-integration.sh`.
 - each path form: bare, relative, absolute, quoted, and with `//`, `./` or `../`.
 - the same commands in a chain, a pipe or a subshell, and behind launchers that Grok looks
@@ -386,6 +394,10 @@ still run only when the owner asks.
 worker has its own Grok home, credential and process on the compute node. Edit turns can run
 commands and tests in a sandbox without network. `procedures/tinkers.md` gives the setup and
 use. `docs/REFERENCE.md`, "Scoped workers", compares the workers and lists the limits.
+
+To make Grok the worker of every new study, set personal defaults once on the laptop
+(`docs/REFERENCE.md`, "Personal defaults"). `ae` reads worker settings on the laptop, so
+`export` lines in a shell startup file on the cluster have no effect.
 
 ### Context and recovery
 
