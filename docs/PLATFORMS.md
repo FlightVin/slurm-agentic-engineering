@@ -109,7 +109,7 @@ codex --sandbox workspace-write --ask-for-approval on-request -c approvals_revie
 `bin/ae-codex` does the same from any directory, for example
 `./slurm-agentic-engineering/bin/ae-codex` at the host root. It accepts `-m`, `--effort`,
 `--last`, `--resume`, `--no-alt-screen` and one quoted prompt. A resumed session gets the same
-supervised values. It refuses options that change the sandbox, the approvals or the folder, so
+supervised values and write access, also when it began with full access. It refuses options that change the sandbox, the approvals or the folder, so
 it cannot start the full-access mode below. To type only `ae-codex` in every project, link it
 once into a folder on your `PATH`: `ln -s "$PWD/bin/ae-codex" ~/.local/bin/ae-codex` from a
 harness. The link uses the harness of the current directory.

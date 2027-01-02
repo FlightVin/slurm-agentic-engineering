@@ -61,9 +61,15 @@ class CodexStartTest(unittest.TestCase):
                          [*self.base, "--model=gpt-6", "-c", "model_reasoning_effort=low"])
 
     def test_resume_keeps_the_supervised_values(self):
-        self.assertEqual(self.started("--resume"), ["resume", *self.base])
-        self.assertEqual(self.started("--last", "Go on"), ["resume", *self.base, "--last", "--", "Go on"])
-        self.assertEqual(self.started("--resume=abc-1", "Go on"), ["resume", *self.base, "abc-1", "--", "Go on"])
+        roots = ["-c", f'sandbox_workspace_write.writable_roots=["{self.harness.parent}"]']
+        self.assertEqual(self.started("--resume"), ["resume", *SUPERVISED, *roots])
+        self.assertEqual(self.started("--last", "Go on"),
+                         ["resume", *SUPERVISED, *roots, "--last", "--", "Go on"])
+        self.assertEqual(self.started("--resume=abc-1", "Go on"),
+                         ["resume", *SUPERVISED, *roots, "abc-1", "--", "Go on"])
+        odd = self.copy(self.root / 'a"b')
+        done = self.start("--last", command=odd / "bin/ae-codex")
+        self.assertEqual((done.returncode, done.stdout), (2, ""))
 
     def test_refuses_options_that_change_mode_or_folder(self):
         for args in (["--sandbox", "danger-full-access"], ["-s", "danger-full-access"],

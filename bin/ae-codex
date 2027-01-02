@@ -37,7 +37,10 @@ again() { [ -z "$mode" ] || die "give only one of --last and --resume"; mode=$1;
 
 # The same values as the documented supervised start.
 args=(--sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user
-      -c sandbox_workspace_write.network_access=false --add-dir "$(dirname "$AE_DIR")")
+      -c sandbox_workspace_write.network_access=false)
+host="$(dirname "$AE_DIR")"
+fixed=("${args[@]}")
+args=()
 prompt=""
 mode=""
 session=""
@@ -68,9 +71,15 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -z "$prompt" ] || [ "$mode" != pick ] || die "use --last or --resume=SESSION with an initial prompt"
-[ -z "$session" ] || args+=("$session")
+if [ -z "$mode" ]; then
+    args=("${fixed[@]}" --add-dir "$host" ${args[@]+"${args[@]}"})
+else
+    # Codex 0.180.0 refuses --add-dir on resume. This value also replaces the roots of the old session.
+    case "$host" in *[\"[:cntrl:]]*) die "cannot resume with this folder name: $host";; esac
+    args=(resume "${fixed[@]}" -c "sandbox_workspace_write.writable_roots=[\"$host\"]" ${args[@]+"${args[@]}"})
+    [ -z "$session" ] || args+=("$session")
+fi
 [ -z "$prompt" ] || args+=(-- "$prompt")
-[ -z "$mode" ] || args=(resume "${args[@]}")
 
 command -v codex >/dev/null 2>&1 || die "codex is not on PATH; install Codex CLI first"
 cd "$AE_DIR" || die "cannot enter $AE_DIR"
