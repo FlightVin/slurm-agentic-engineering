@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# ==========================================================================
+# ae-codex -- start Codex CLI in this harness directory, in supervised mode.
+#
+# Usage: ae-codex [-m MODEL] [--effort EFFORT] [--last | --resume[=SESSION]]
+#                 [--no-alt-screen] ["initial prompt"]
+#
+# It runs the supervised `codex` start of docs/PLATFORMS.md and accepts only the options above.
+# It selects no workspace, sets no variable and trusts no folder.
+# Called through a link on PATH, it starts in the harness of the current directory.
+# ==========================================================================
+set -uo pipefail
+die() { echo "ae-codex: $*" >&2; exit 2; }
+usage() { sed -n '5,10p' "$_s" | sed 's/^# \{0,1\}//'; }
+
+# Follow symlinks to this script, but keep a symlinked harness directory logical (as bin/ae does).
+_s="${BASH_SOURCE[0]}"
+_linked=0
+while [ -L "$_s" ]; do _linked=1; _t=$(readlink "$_s"); case "$_t" in /*) _s="$_t";; *) _s="$(dirname "$_s")/$_t";; esac; done
+AE_DIR="$(cd "$(dirname "$_s")/.." && pwd)" || die "cannot find the harness directory"
+
+is_harness() { [ -f "$1/bin/ae" ] && [ -f "$1/lib/workspace.sh" ] && [ -f "$1/agent.md" ]; }
+
+if [ "$_linked" = 1 ]; then
+    # One link serves every project: use the harness here, never another project's.
+    if is_harness "$PWD/slurm-agentic-engineering"; then AE_DIR="$PWD/slurm-agentic-engineering"
+    elif is_harness "$PWD"; then AE_DIR="$PWD"
+    else die "run this in a project root that holds slurm-agentic-engineering/, or in a harness directory"; fi
+fi
+is_harness "$AE_DIR" || die "$AE_DIR is not a harness directory"
+[ -f "$AE_DIR/AGENTS.md" ] && [ -x "$AE_DIR/bin/ae-codex" ] \
+    || die "the harness in $AE_DIR is too old for ae-codex or lacks AGENTS.md; update it"
+
+value() { [[ "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$ ]] || die "$1 needs a plain value"; }
+effort() { [[ "$1" =~ ^[a-z]{1,16}$ ]] || die "--effort needs a plain word, such as high"; args+=(-c "model_reasoning_effort=$1"); }
+again() { [ -z "$mode" ] || die "give only one of --last and --resume"; mode=$1; }
+
+# The same values as the documented supervised start.
+args=(--sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user
+      -c sandbox_workspace_write.network_access=false --add-dir "$(dirname "$AE_DIR")")
+prompt=""
+mode=""
+session=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0;;
+        -m|--model)
+            [ $# -ge 2 ] || die "$1 needs a value"
+            value "$1" "$2"; args+=("$1" "$2"); shift 2;;
+        --model=*) value --model "${1#*=}"; args+=("$1"); shift;;
+        --effort)
+            [ $# -ge 2 ] || die "$1 needs a value"
+            effort "$2"; shift 2;;
+        --effort=*) effort "${1#*=}"; shift;;
+        --last) again last; args+=(--last); shift;;
+        --resume) again pick; shift;;
+        --resume=*) again session; session="${1#*=}"; value --resume "$session"; shift;;
+        --no-alt-screen) args+=("$1"); shift;;
+        -w|--workspace|--workspace=*)
+            die "ae-codex takes no workspace; name it to Codex, for example: ae-codex \"Resume research/<name>\"";;
+        -*) die "option $1 is not accepted here. ae-codex always starts in supervised mode in the harness. See ae-codex --help";;
+        *)
+            # A single word could be a Codex subcommand.
+            case "$1" in *[[:space:]]*) ;; *) die "give the initial prompt as one quoted sentence";; esac
+            [ -z "$prompt" ] || die "give the initial prompt as one quoted argument"
+            [[ "$1" =~ ^[[:space:]]*$ ]] && die "the initial prompt is empty"
+            prompt="$1"; shift;;
+    esac
+done
+[ -z "$prompt" ] || [ "$mode" != pick ] || die "use --last or --resume=SESSION with an initial prompt"
+[ -z "$session" ] || args+=("$session")
+[ -z "$prompt" ] || args+=(-- "$prompt")
+[ -z "$mode" ] || args=(resume "${args[@]}")
+
+command -v codex >/dev/null 2>&1 || die "codex is not on PATH; install Codex CLI first"
+cd "$AE_DIR" || die "cannot enter $AE_DIR"
+exec codex "${args[@]}"

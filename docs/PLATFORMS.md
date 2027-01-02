@@ -106,6 +106,14 @@ cd "/path/to/host/slurm-agentic-engineering"
 codex --sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer=user -c sandbox_workspace_write.network_access=false --add-dir "$(dirname "$PWD")"
 ```
 
+`bin/ae-codex` does the same from any directory, for example
+`./slurm-agentic-engineering/bin/ae-codex` at the host root. It accepts `-m`, `--effort`,
+`--last`, `--resume`, `--no-alt-screen` and one quoted prompt. A resumed session gets the same
+supervised values. It refuses options that change the sandbox, the approvals or the folder, so
+it cannot start the full-access mode below. To type only `ae-codex` in every project, link it
+once into a folder on your `PATH`: `ln -s "$PWD/bin/ae-codex" ~/.local/bin/ae-codex` from a
+harness. The link uses the harness of the current directory.
+
 CLI, at the host root (only with the host `AGENTS.md` installed, see "Host-root start"):
 
 ```bash
@@ -350,7 +358,7 @@ is Claude Code's permission set.
 The rules cover:
 
 - every program in `bin/`: `"Bash(ae:*)"`, `"Bash(ae-watch:*)"`, `"Bash(ae-capacity:*)"`,
-  `"Bash(ae-topup:*)"`, `"Bash(ae-relay:*)"` and `"Bash(ae-grok:*)"`. This includes `ae help` and `ae bootstrap`.
+  `"Bash(ae-topup:*)"`, `"Bash(ae-relay:*)"`, `"Bash(ae-grok:*)"` and `"Bash(ae-codex:*)"`. This includes `ae help` and `ae bootstrap`.
 - `ssh`, `scp`, `sftp`, `rsync`, the Slurm commands and `tests/test-babel-integration.sh`.
 - each path form: bare, relative, absolute, quoted, and with `//`, `./` or `../`.
 - the same commands in a chain, a pipe or a subshell, and behind launchers that Grok looks

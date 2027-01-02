@@ -361,5 +361,9 @@ if __name__ == "__main__":
     suite.addTests(loader.loadTestsFromModule(test_grok_isolation))
     import test_personal_defaults
     suite.addTests(loader.loadTestsFromModule(test_personal_defaults))
+    import test_claude_token
+    suite.addTests(loader.loadTestsFromModule(test_claude_token))
+    import test_ae_codex
+    suite.addTests(loader.loadTestsFromModule(test_ae_codex))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     sys.exit(0 if result.wasSuccessful() else 1)

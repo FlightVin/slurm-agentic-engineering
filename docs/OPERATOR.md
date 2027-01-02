@@ -47,7 +47,7 @@ for you (`procedures/first-run.md`).
 ## 3. What command starts the orchestrator?
 Start one agent in `<repo>/slurm-agentic-engineering`: `claude` for Claude Code, or Codex,
 Antigravity or Grok Build with the command lines in `docs/PLATFORMS.md` ("Start"), which also
-explains their approvals and limits. `bin/ae-grok` starts Grok Build there in ask mode. Then say *"Resume the research workspace `research/<name>/`."*
+explains their approvals and limits. `bin/ae-grok` starts Grok Build there in ask mode, and `bin/ae-codex` starts Codex CLI there in supervised mode. Then say *"Resume the research workspace `research/<name>/`."*
 (or *"Create the research workspace `research/<name>/` from my specification `<file>`."* for a new
 one). There is no server. The harness's `CLAUDE.md` (Claude Code) or `AGENTS.md` (Codex,
 Antigravity, Grok Build) leads to `agent.md`, the short operating contract; the agent reads the

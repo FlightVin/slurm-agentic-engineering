@@ -191,6 +191,15 @@ index. The configured investigation ref receives a fast-forward. The authoritati
 changes through explicit exact-SHA acceptance. Each attempt keeps its private worktree
 for recovery. A standby signal reaches only supervisors of its own batch generation.
 
+A Claude credential file that holds one `sk-ant-oat` token, and whose name does not end in
+`.json`, selects the long-lived token of `claude setup-token`. The supervisor exports it as
+`CLAUDE_CODE_OAUTH_TOKEN` only inside the namespace and keeps the tool scope of a normal login.
+Bare mode is off, because it ignores that token. The startup check confirms only that Claude
+Code uses the token, so a revoked token fails during the turn with a fixed reason. The token
+is inside the namespace, as a normal login is. Claude's restricted file tools keep it out of
+reach, and the Claude worker has no shell. As a backstop, the supervisor fails the attempt and
+erases its logs and the affected files when the token appears in a log or in the tree.
+
 Grok and its tools share one namespace, so a mounted credential would be within reach. The
 supervisor therefore starts a loopback relay (`lib/worker/relay.py`) outside the namespace.
 The relay holds a dedicated xAI key. Grok gets a random token for one attempt. The relay

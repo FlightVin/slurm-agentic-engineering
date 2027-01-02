@@ -16,7 +16,7 @@ export AE_REPO="$P" AE_HOME="$W" AE_DEFAULTS_FILE=""
 AE="$H/bin/ae"
 
 echo "== syntax"
-for f in "$H"/bin/ae "$H"/bin/ae-grok "$H"/bin/ae-watch "$H"/bin/ae-capacity "$H"/bin/ae-topup "$H"/lib/*.sh \
+for f in "$H"/bin/ae "$H"/bin/ae-grok "$H"/bin/ae-codex "$H"/bin/ae-watch "$H"/bin/ae-capacity "$H"/bin/ae-topup "$H"/lib/*.sh \
          "$H"/selftest/*.sh "$H"/templates/exp.sh "$H"/tests/*.sh "$H"/config.example.sh; do
     bash -n "$f" 2>/dev/null && ok "bash -n $(basename "$f")" || bad "bash -n $f"
 done

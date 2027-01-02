@@ -2358,6 +2358,7 @@ MONITORING (no agent tokens; procedures/monitoring.md)
 
 START
   ae-grok [-m MODEL] [--effort E] [-c] ["prompt"]   start Grok Build in this harness, in ask mode
+  ae-codex [-m MODEL] [--effort E] [--last] ["prompt"]   start Codex CLI in this harness, in supervised mode
 H
 }
 

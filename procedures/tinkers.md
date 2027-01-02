@@ -41,6 +41,7 @@ acceptance.
    `AE_WORKER_AUTH_FILE` is a common fallback. The scoped worker mounts only
    that file into its provider namespace. Use dedicated provider credentials
    when available. Avoid placing credentials in the repository or brief.
+   For Claude, see "Claude credentials" below.
    For Grok, follow "Grok workers" below. `ae init` may have set these values already
    (`docs/REFERENCE.md`, "Personal defaults").
 
@@ -92,6 +93,39 @@ policy still applies to them. The worker and broker share the owner's Unix UID o
 their process namespaces. A process already running under that UID has the
 owner's filesystem authority. See the [qualification record](../docs/LIVE-COMPATIBILITY-VALIDATION.md)
 for the tested clients, any remaining gates and availability.
+
+## Claude credentials
+
+The worker recognizes three kinds of file in `AE_CLAUDE_WORKER_AUTH_FILE`. The first match applies.
+
+| file | credential |
+|---|---|
+| name ends in `.json` | normal Claude login, such as `~/.claude/.credentials.json` |
+| one token that starts with `sk-ant-oat` | long-lived token from `claude setup-token` (Claude subscription) |
+| any other content | Anthropic API key |
+
+Prefer the long-lived token for a subscription. It lasts one year. The worker gets a read-only
+copy of a normal login and cannot renew it, so that login stops working after some hours.
+
+To set up a long-lived token, the owner does this once:
+
+1. Run `claude setup-token` and approve access in the browser.
+2. Put the token alone on one line in a file on compute, outside every repository.
+   Do not end the file name in `.json`. Make the file private (mode 0600).
+3. Set `AE_CLAUDE_WORKER_AUTH_FILE` to its absolute path, in the workspace config or in the
+   personal defaults.
+
+Do not export `CLAUDE_CODE_OAUTH_TOKEN` in a shell startup file. The worker ignores it there
+and sets it only inside its own namespace.
+
+A failed attempt shows a fixed reason in `ae report`:
+
+| reason mentions | action |
+|---|---|
+| rejected the Claude worker token | ask the owner to replace the token; it expired, was revoked or is wrong |
+| must hold one token | ask the owner to remove other text and line breaks from the file |
+| did not accept the worker token | check the Claude Code version and any site policy on compute |
+| output held the worker token | stop using Claude workers and tell the owner, who should revoke the token |
 
 ## Grok workers
 

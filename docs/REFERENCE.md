@@ -208,6 +208,7 @@ checkpoints there.
 | `AE_MAX_GPUS_PER_USER`, `AE_MAX_SUBMIT` | no | 24, 100 (`preempt_qos`) |
 | `AE_HARVEST_MAX_KB` | no | per-experiment harvest cap, 20480 (20 MB) |
 | `AE_AGENT_CMD` | no | tinker agent command (default `claude --permission-mode acceptEdits`) |
+| `AE_CLAUDE_WORKER_AUTH_FILE` | for Claude | credential file on compute: a long-lived `sk-ant-oat` token from `claude setup-token`, a `.json` login, or an Anthropic API key; falls back to `AE_WORKER_AUTH_FILE` |
 | `AE_GROK_WORKER_AUTH_FILE` | for Grok | dedicated xAI API key file on compute; no fallback to `AE_WORKER_AUTH_FILE`; do not use `~/.grok/auth.json` |
 | `AE_GROK_WORKER_MODEL` | no | `grok-4.7` (default), `grok-4.7-latest` or `grok-4.5` |
 | `AE_GROK_WORKER_EFFORT` | no | reasoning effort: `low`, `medium`, `high` (default) or `xhigh` |
@@ -290,6 +291,7 @@ ae investigate <id> [question] | launch <id> [--provider codex|claude|grok] [--g
 ae-watch -w <ws> [--once] [--suppress-done RE] [--when-complete RE:N:LABEL] [--max-errors N]
 ae-capacity -w <ws> [hours] | ae-topup -w <ws> <queue-file> [interval]
 ae-grok [-m MODEL] [--effort E] [-c] ["prompt"]
+ae-codex [-m MODEL] [--effort E] [--last] ["prompt"]
 ```
 `ae help` prints the full list. `ae pool cpu` holds CPU standby only. Plain `ae pool` also holds
 2 GPU standby in each GPU pool, which is 4 GPUs of quota with the default sizes.

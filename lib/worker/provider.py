@@ -28,6 +28,16 @@ HOME = "/home/worker"
 CODEX_AUTH = f"{HOME}/.codex/auth.json"
 CLAUDE_AUTH = f"{HOME}/.claude/.credentials.json"
 CLAUDE_KEY = f"{HOME}/.claude/api-key"
+CLAUDE_TOKEN = f"{HOME}/.claude/oauth-token"
+CLAUDE_TOKEN_MARK = b"sk-ant-oat"
+CLAUDE_TOKEN_FORM = re.compile(rb"sk-ant-oat[0-9]{2}-[A-Za-z0-9_-]{32,512}")
+CLAUDE_TOKEN_EXPORT = (
+    'IFS= read -r CLAUDE_CODE_OAUTH_TOKEN < "$1" || [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; '
+    'test -n "$CLAUDE_CODE_OAUTH_TOKEN"; export CLAUDE_CODE_OAUTH_TOKEN; shift; exec "$@"'
+)
+CLAUDE_TOKEN_REJECTED = ("Anthropic rejected the Claude worker token; create a new one with "
+                         "`claude setup-token` and replace the token in AE_CLAUDE_WORKER_AUTH_FILE")
+CLAUDE_TOKEN_LEAKED = "Claude Code output held the worker token; the attempt was stopped and its output removed"
 GROK_HOME = f"{HOME}/.grok"
 GROK_TOKEN_PATH = f"{HOME}/.ae-grok-relay-token"
 GROK_TOKEN_ENV = "AE_GROK_RELAY_TOKEN"
@@ -565,6 +575,94 @@ def grok_runtime(attempt_dir, worktree, manifest):
             bridge.close()
 
 
+class ClaudeTokenScope(frozenset):
+    """Tools of a Claude turn that signs in with a long-lived OAuth token."""
+
+    def __new__(cls, tools, token):
+        scope = super().__new__(cls, tools)
+        # A part of the secret is enough to recognize the token in output.
+        scope.mark = token[13:45]
+        return scope
+
+
+def claude_token(handle):
+    """Return the long-lived OAuth token in a credential file, or None for an API key."""
+    data = os.pread(handle.fileno(), 65_537, 0)
+    if CLAUDE_TOKEN_MARK not in data:
+        return None
+    token = data.strip()
+    if not CLAUDE_TOKEN_FORM.fullmatch(token):
+        raise ProviderError("the Claude credential file must hold one token from `claude setup-token` "
+                            "on one line, with no other text")
+    return token
+
+
+def check_claude_token(output):
+    try:
+        found = json.loads(output, object_pairs_hook=strict_object)
+        ready = found["loggedIn"] is True and found["authMethod"] == "oauth_token"
+    except (ValueError, KeyError, TypeError, RecursionError):
+        ready = False
+    if not ready:
+        raise ProviderError("Claude Code did not accept the worker token from AE_CLAUDE_WORKER_AUTH_FILE")
+
+
+class GuardedLog:
+    """A log that refuses to store the Claude worker token."""
+
+    def __init__(self, output, mark):
+        self.output, self.mark, self.tail = output, mark, b""
+
+    def tell(self):
+        return self.output.tell()
+
+    def erase(self):
+        self.output.seek(0)
+        self.output.truncate()
+
+    def write(self, data):
+        seen = self.tail + data
+        if self.mark in seen:
+            self.erase()
+            raise ProviderError(CLAUDE_TOKEN_LEAKED)
+        self.tail = seen[-(len(self.mark) - 1):]
+        self.output.write(data)
+
+
+def remove_claude_token(worktree, mark):
+    """Delete worker files that hold the token. True when one did."""
+    found = False
+
+    def fail(error):
+        raise error
+
+    for directory, directories, files in os.walk(worktree, onerror=fail):
+        for name in list(directories):
+            if mark in os.fsencode(name):
+                target = os.path.join(directory, name)
+                (os.unlink if os.path.islink(target) else shutil.rmtree)(target)
+                directories.remove(name)
+                found = True
+        for name in files:
+            target = os.path.join(directory, name)
+            if mark in os.fsencode(name):
+                found = True
+            elif stat.S_ISREG(os.lstat(target).st_mode):
+                with open(target, "rb") as handle:
+                    tail = b""
+                    while chunk := handle.read(1 << 20):
+                        if mark in tail + chunk:
+                            break
+                        tail = chunk[-(len(mark) - 1):]
+                    else:
+                        continue
+                found = True
+            else:
+                continue
+            os.unlink(target)
+    return found
+
+
 @contextmanager
 def runtime(attempt_dir, worktree, manifest):
     provider, mode = manifest["provider"], manifest["mode"]
@@ -607,11 +705,20 @@ def runtime(attempt_dir, worktree, manifest):
             # single-line API key file selects bare mode instead.
             native = Path(manifest["auth_file"]).suffix == ".json"
             mounted_auth = CLAUDE_AUTH if native else CLAUDE_KEY
+            token = None if native else claude_token(auth)
+            if token:
+                # A long-lived OAuth token needs the same mode as a native login.
+                policy.write(token + b"\n")
+                policy.flush()
+                policy.seek(0)
+                fd, native, mounted_auth = policy.fileno(), True, CLAUDE_TOKEN
             prefix = [*box, "--ro-bind-data", str(fd), mounted_auth,
                       "--setenv", "CLAUDE_CONFIG_DIR", f"{HOME}/.claude",
                       "--setenv", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1",
                       "--setenv", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", "1", "--"]
-            if native:
+            if token:
+                prefix.extend(("/bin/sh", "-ec", CLAUDE_TOKEN_EXPORT, "ae-claude", CLAUDE_TOKEN, client))
+            elif native:
                 prefix.append(client)
             else:
                 # The credential is mounted only inside the namespace. Keep its
@@ -630,7 +737,11 @@ def runtime(attempt_dir, worktree, manifest):
                     "--allowed-tools", ",".join(tools), "--disallowed-tools", "mcp__*",
                     "--no-session-persistence", "--print", "--verbose", "--output-format", "stream-json"]
             probes = [("Claude Code credential status check failed", [*scope, "auth", "status"])]
-            yield prefix, args, probes, (fd,), frozenset(tools)
+            if token:
+                probes[0] = (probes[0][0], CheckedProbe(probes[0][1], check_claude_token))
+                yield prefix, args, probes, (fd,), ClaudeTokenScope(tools, token)
+            else:
+                yield prefix, args, probes, (fd,), frozenset(tools)
 
 
 class Turn:
@@ -651,6 +762,8 @@ class Turn:
         self.grok_omitted = False
         self.grok_excess = False
         self.grok_unknown = set()
+        self.claude_token = isinstance(allowed_tools, ClaudeTokenScope)
+        self.claude_rejected = False
 
     def accept(self, event):
         """Validate one parsed Grok event."""
@@ -717,11 +830,16 @@ class Turn:
         elif kind == "result":
             if (not self.started or event.get("session_id") != self.session
                     or event.get("is_error") is not False or subtype != "success"):
+                if self.claude_token and (self.claude_rejected or event.get("api_error_status") == 401):
+                    raise ProviderError(CLAUDE_TOKEN_REJECTED)
                 raise ProviderError("Claude Code reported an invalid or failed turn")
             self.report = event.get("result")
             self.completed = True
         elif kind == "error":
             raise ProviderError("Claude Code reported a failed turn")
+        elif kind == "assistant" and self.claude_token:
+            # Only the last message counts: Claude can recover from an earlier error.
+            self.claude_rejected = event.get("error") == "authentication_failed"
 
     def grok_event(self, event):
         kind = event["type"]
@@ -979,11 +1097,32 @@ def grok_finish(turn, session):
         raise
 
 
+def claude_token_turn(command, fds, input_file, events, errors, turn, worktree, deadline, stopped, tick):
+    """Run one turn and keep the long-lived token out of its logs and its tree."""
+    leaked = False
+    try:
+        return execute(command, fds, input_file, (events, errors), turn.feed, deadline, stopped, tick)
+    except ProviderError as error:
+        leaked = str(error) == CLAUDE_TOKEN_LEAKED
+        raise
+    finally:
+        try:
+            leaked = remove_claude_token(worktree, events.mark) or leaked
+        except OSError:
+            if not leaked:
+                raise
+        if leaked:
+            events.erase()
+            errors.erase()
+            raise ProviderError(CLAUDE_TOKEN_LEAKED)
+
+
 def run(attempt_dir, worktree, manifest, prompt, verify, cancelled):
     """Pass the bounded report bytes to the verifier before publishing evidence."""
     deadline = time.monotonic() + manifest["timeout_seconds"]
     state, details = "failed", {}
     session = None
+    token_scope = None
     set_status(attempt_dir, manifest, "starting")
     try:
         with runtime(attempt_dir, worktree, manifest) as runtime_value, \
@@ -992,6 +1131,9 @@ def run(attempt_dir, worktree, manifest, prompt, verify, cancelled):
             alive = runtime_value[5] if len(runtime_value) > 5 else (lambda: True)
             if manifest["provider"] == "grok" and hasattr(alive, "summary"):
                 session = alive
+            if isinstance(allowed_tools, ClaudeTokenScope):
+                token_scope = allowed_tools
+                errors = GuardedLog(errors, token_scope.mark)
 
             def stopped():
                 if not alive():
@@ -1039,14 +1181,20 @@ def run(attempt_dir, worktree, manifest, prompt, verify, cancelled):
                     else:
                         input_file.write(prompt)
                         input_file.seek(0)
-                        phase, rc = execute([*prefix, *command], fds, input_file, (events, errors), turn.feed,
-                                            deadline, stopped, tick)
+                        if token_scope is None:
+                            phase, rc = execute([*prefix, *command], fds, input_file, (events, errors),
+                                                turn.feed, deadline, stopped, tick)
+                        else:
+                            phase, rc = claude_token_turn([*prefix, *command], fds, input_file,
+                                                          GuardedLog(events, token_scope.mark), errors,
+                                                          turn, worktree, deadline, stopped, tick)
                 if rc is not None:
                     details["returncode"] = rc
                 if phase != "exited":
                     state = phase
                 elif rc != 0:
                     raise ProviderError((session.reason() if session is not None else None)
+                                        or (CLAUDE_TOKEN_REJECTED if turn.claude_rejected else None)
                                         or "provider exited nonzero")
                 else:
                     report = grok_finish(turn, session) if session is not None else turn.finish()
@@ -1074,7 +1222,10 @@ def run(attempt_dir, worktree, manifest, prompt, verify, cancelled):
                         details.update(verification=evidence, report_sha256=hashlib.sha256(report).hexdigest())
                         state = "complete"
     except ProviderError as error:
-        if cancelled():
+        if token_scope is not None and str(error) == CLAUDE_TOKEN_LEAKED:
+            # The owner must learn of a leak, also after a stop or a timeout.
+            details["reason"] = CLAUDE_TOKEN_LEAKED
+        elif cancelled():
             state = "interrupted"
         elif time.monotonic() >= deadline:
             state = "timed_out"

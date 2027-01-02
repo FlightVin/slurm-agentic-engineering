@@ -42,7 +42,7 @@ grok --permission-mode default
 The four lines start OpenAI Codex, Claude Code, the Antigravity CLI and Grok Build. In Antigravity,
 press Shift+Tab until the status bar shows no mode name (`default` mode), so it asks before
 commands. Grok Build asks before each `ae` command, because `.grok/config.toml` holds ask rules
-([`docs/PLATFORMS.md`](docs/PLATFORMS.md#grok-build)). `bin/ae-grok` is a shortcut for that start.
+([`docs/PLATFORMS.md`](docs/PLATFORMS.md#grok-build)). `bin/ae-grok` is a shortcut for that start, and `bin/ae-codex` for the Codex start.
 
 Codex defaults to supervised execution with approval for Babel commands and workspace commits.
 For unattended CLI work in an isolated environment, see [Full access for one study](docs/PLATFORMS.md#full-access-for-one-study).
