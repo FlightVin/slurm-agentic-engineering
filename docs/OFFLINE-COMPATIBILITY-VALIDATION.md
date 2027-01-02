@@ -323,3 +323,20 @@ Reviewer agents examined the diff in three rounds. No round found an escape from
 namespace, a path to the real key or a regression for other platforms. The confirmed findings
 were fixed, among them cleanup of deep trees, the Grok report preview and launcher rules.
 The fixes of the last round, all minor, were checked by tests and by this run.
+
+## 14. Personal defaults, saved Grok builds and ae-grok (2027-01-01)
+
+Tested commit: `ac3f927da081a5abd31ba641b2b11e4dbbf407ed`. The live results are in
+`LIVE-COMPATIBILITY-VALIDATION.md`.
+
+All 15 suites passed, with the same single `tomllib` skip. `tests/test_personal_defaults.py`
+adds 27 tests and `test-e2e-local.sh` adds 5 checks. The test helpers keep the operator's own
+defaults file out of every suite.
+
+The 59 observations of the Codex and Claude workers are identical to `a9a9aae`. The files
+shipped to compute, `CLAUDE.md`, `agent.md`, `.claude/`, `.codex/` and `.agents/` are unchanged.
+`.grok/config.toml` has one more ask rule, for `ae-grok`.
+
+The real Grok 2.0.31 client ran against a scripted model, with Always-approve as the personal
+default. Started through `bin/ae-grok` and through a link on `PATH` in the host root, it opened
+in the harness directory, loaded the contract and asked in ask mode before `ae submit`.

@@ -580,3 +580,32 @@ Peak GPUs used: 2. Peak concurrent CPU jobs: 2. All eight jobs of this commit an
 development jobs reached terminal accounting. The remote fixture root was removed.
 `bash tests/check-offline-phase.sh` still reports engine drift since `58e81aa`. That base
 was not moved. Engine commits keep `Babel-self-tests: due`.
+
+## 2027-01-01 Personal defaults and saved Grok builds
+
+Tested commit: `ac3f927da081a5abd31ba641b2b11e4dbbf407ed`. This section adds to the Grok
+production qualification. The worker code that runs on compute is identical to `0ffe3ce`.
+Every check ran from a clean private clone, and the SHA and cleanliness were confirmed before
+each submission, launch and harvest.
+
+The owner approved the three self-tests and one CPU job of at most 25 minutes for one inspect
+and one edit. The run used a disposable repository, remote and workspace, and the same
+hold-and-verify guard. The cluster had Grok 1.0.122 (6601fc1d2a9d).
+
+| check | evidence |
+|---|---|
+| Personal defaults | `ae init` copied `AE_WORKER_PROVIDER`, `AE_GROK_WORKER_AUTH_FILE` and `AE_GROK_WORKER_BIN=auto` from `~/.config/ae/defaults.sh` into the new workspace. |
+| Read-only check | Before setup, `ae doctor` reported the build as not saved yet and created nothing. |
+| Save at setup | `ae setup` saved a copy with mode 0500 in a 0700 directory. The copy was identical to the installed build. A second `ae setup` reused it. |
+| Readiness | `ae doctor` on the CPU standby named the saved build and reported `grok worker: ready`. |
+| Inspect | `ae launch` without `--provider` started Grok from the saved build. The turn completed and passed the verifier. The manifest held the path of the saved build. |
+| Save at launch | With the copy deleted, `ae launch` saved it again on the standby. |
+| Edit | Grok fixed two modules. The verifier, `ae checkpoint` and `ae accept --expected-head` succeeded, and the commit changed exactly those two files. No worker process remained. |
+| Shipped code | The seven Grok worker files matched the tested commit. |
+| Update of the installed build | In a private home on the standby, the saved copy stayed in use after the installed build changed to an unknown version. Without a copy, that version was refused. |
+| Self-tests | `ae-smoke`, `ae-smoke-dep` and `ae-smoke-gen` met their pass criteria, each with its matching job. |
+| Key | The real key appeared in none of 483 fixture and evidence files. |
+
+No check failed. The Claude worker and the Grok 5 worker stay as recorded above. Peak use was
+one GPU and two CPU jobs. All four jobs reached terminal accounting. The remote fixture root
+was removed, and the saved Grok build stays on the cluster.
